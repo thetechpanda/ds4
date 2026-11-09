@@ -13,6 +13,12 @@
 #include "third_party/iris/jpeg.h"
 #include "third_party/iris/png.h"
 
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#include <CoreGraphics/CoreGraphics.h>
+#include <ImageIO/ImageIO.h>
+#endif
+
 typedef struct {
     uint32_t state[8];
     uint64_t bytes;
@@ -232,6 +238,67 @@ static int ds4_oriented_rgb(
     return 1;
 }
 
+/* Pasted screenshots and clipboard images frequently arrive as WebP. macOS
+ * ImageIO decodes it with no new dependency: draw into RGBA8, premultiplied,
+ * over white so transparent pixels match what a JPEG viewer would show, then
+ * reuse the shared oriented-RGB path. */
+#ifdef __APPLE__
+static int ds4_decode_webp_imageio(
+        ds4_image *out,
+        const uint8_t *encoded,
+        size_t encoded_len,
+        char *error,
+        size_t error_cap) {
+    int ok = 0;
+    CFDataRef data = NULL;
+    CGImageSourceRef source = NULL;
+    CGImageRef image = NULL;
+    CGContextRef context = NULL;
+    data = CFDataCreate(NULL, encoded, (CFIndex)encoded_len);
+    if (data) source = CGImageSourceCreateWithData(data, NULL);
+    if (source) image = CGImageSourceCreateImageAtIndex(source, 0, NULL);
+    if (!image) {
+        ds4_image_error(error, error_cap, "invalid or unsupported WebP image");
+        goto webp_done;
+    }
+    size_t width = CGImageGetWidth(image);
+    size_t height = CGImageGetHeight(image);
+    if (width == 0 || height == 0 ||
+        width > DS4_IMAGE_MAX_DIMENSION || height > DS4_IMAGE_MAX_DIMENSION ||
+        width * height > DS4_IMAGE_MAX_PIXELS) {
+        ds4_image_error(error, error_cap, "WebP image exceeds the decoded image limits");
+        goto webp_done;
+    }
+    context = CGBitmapContextCreate(NULL, width, height, 8, 0,
+                                    CGColorSpaceCreateDeviceRGB(),
+                                    (CGBitmapInfo)(kCGImageAlphaPremultipliedLast |
+                                                   kCGBitmapByteOrder32Big));
+    if (!context) {
+        ds4_image_error(error, error_cap, "unable to allocate decoded WebP pixels");
+        goto webp_done;
+    }
+    CGContextSetRGBFillColor(context, 1.0, 1.0, 1.0, 1.0);
+    CGContextFillRect(context, CGRectMake(0, 0, (CGFloat)width, (CGFloat)height));
+    /* A plain draw already lands the image top row in buffer row 0: the
+     * context stores top-down memory, so the classic Cocoa flip idiom here
+     * would invert the picture. Verified pixel-exact against the PNG path. */
+    CGContextDrawImage(context, CGRectMake(0, 0, (CGFloat)width, (CGFloat)height), image);
+    const uint8_t *pixels = (const uint8_t *)CGBitmapContextGetData(context);
+    if (!pixels) {
+        ds4_image_error(error, error_cap, "unable to read decoded WebP pixels");
+        goto webp_done;
+    }
+    ok = ds4_oriented_rgb(out, pixels, (uint32_t)width, (uint32_t)height, 4, 1);
+    if (!ok) ds4_image_error(error, error_cap, "unable to allocate decoded WebP pixels");
+webp_done:
+    if (context) CFRelease(context);
+    if (image) CFRelease(image);
+    if (source) CFRelease(source);
+    if (data) CFRelease(data);
+    return ok;
+}
+#endif
+
 int ds4_image_decode_memory(
         ds4_image *out,
         const uint8_t *encoded,
@@ -274,6 +341,17 @@ int ds4_image_decode_memory(
         jpeg_free(decoded);
         if (!ok) ds4_image_error(error, error_cap, "unable to allocate decoded JPEG pixels");
         return ok;
+    }
+
+    if (encoded_len >= 12 &&
+        memcmp(encoded, "RIFF", 4) == 0 &&
+        memcmp(encoded + 8, "WEBP", 4) == 0) {
+#ifdef __APPLE__
+        return ds4_decode_webp_imageio(out, encoded, encoded_len, error, error_cap);
+#else
+        ds4_image_error(error, error_cap, "WebP images require the macOS ImageIO decoder");
+        return 0;
+#endif
     }
 
     ds4_image_error(error, error_cap, "image must be JPEG or PNG");
@@ -389,50 +467,91 @@ static double ds4_cubic(double x, double a) {
     return 0.0;
 }
 
+/* A tap weight depends only on the output coordinate and on which source
+ * sample it lands on, never on the pixel being accumulated, so ds4_cubic()
+ * was evaluated once per contributing pixel for a value that repeats across
+ * every output row and column. One weight row per output sample removes the
+ * repeated evaluation while keeping the accumulation identical, term by term
+ * and in the same order, so the filtered image is unchanged bit for bit. */
 typedef struct {
-    const uint8_t *src;
-    float *dst;
-    uint32_t src_width, src_height, dst_width, dst_height, dst_stride;
-    uint32_t first_y, end_y;
-} ds4_resize_rows;
+    int    *first;    /* First source sample feeding each output sample. */
+    int    *count;    /* Taps per output sample, after edge clamping. */
+    double *weight;   /* max_taps weights per output sample. */
+    int     max_taps;
+} ds4_resize_taps;
 
-static void *ds4_resize_bicubic_rows(void *context) {
-    const ds4_resize_rows *rows = context;
-    const uint8_t *src = rows->src;
-    float *dst = rows->dst;
-    const uint32_t src_width = rows->src_width, src_height = rows->src_height;
-    const uint32_t dst_width = rows->dst_width, dst_height = rows->dst_height;
-    const uint32_t dst_stride = rows->dst_stride;
-    double scale_x = (double)src_width / dst_width;
-    double scale_y = (double)src_height / dst_height;
-    double filter_x = scale_x >= 1.0 ? 1.0 / scale_x : 1.0;
-    double filter_y = scale_y >= 1.0 ? 1.0 / scale_y : 1.0;
-    double support_x = scale_x >= 1.0 ? 2.0 * scale_x : 2.0;
-    double support_y = scale_y >= 1.0 ? 2.0 * scale_y : 2.0;
+static void ds4_resize_taps_free(ds4_resize_taps *taps) {
+    free(taps->first);
+    free(taps->count);
+    free(taps->weight);
+    memset(taps, 0, sizeof(*taps));
+}
 
-    for (uint32_t dy = rows->first_y; dy < rows->end_y; dy++) {
-        double center_y = scale_y * ((double)dy + 0.5);
-        int y0 = (int)(center_y - support_y + 0.5);
-        int y1 = (int)(center_y + support_y + 0.5);
-        if (y0 < 0) y0 = 0;
-        if (y1 > (int)src_height) y1 = (int)src_height;
+static int ds4_resize_taps_build(
+        ds4_resize_taps *taps,
+        uint32_t src_n,
+        uint32_t dst_n) {
+    memset(taps, 0, sizeof(*taps));
+    double scale = (double)src_n / dst_n;
+    double filter = scale >= 1.0 ? 1.0 / scale : 1.0;
+    double support = scale >= 1.0 ? 2.0 * scale : 2.0;
+
+    /* A clamped window never spans more than floor(2*support)+1 samples. */
+    taps->max_taps = (int)(2.0 * support) + 2;
+    taps->first = malloc((size_t)dst_n * sizeof(*taps->first));
+    taps->count = malloc((size_t)dst_n * sizeof(*taps->count));
+    taps->weight = malloc((size_t)dst_n * taps->max_taps * sizeof(*taps->weight));
+    if (!taps->first || !taps->count || !taps->weight) {
+        ds4_resize_taps_free(taps);
+        return 0;
+    }
+    for (uint32_t d = 0; d < dst_n; d++) {
+        double center = scale * ((double)d + 0.5);
+        int i0 = (int)(center - support + 0.5);
+        int i1 = (int)(center + support + 0.5);
+        if (i0 < 0) i0 = 0;
+        if (i1 > (int)src_n) i1 = (int)src_n;
+        double *weight = taps->weight + (size_t)d * taps->max_taps;
+        for (int i = i0; i < i1; i++) {
+            weight[i - i0] = ds4_cubic(((double)i + 0.5 - center) * filter, -0.5);
+        }
+        taps->first[d] = i0;
+        taps->count[d] = i1 - i0;
+    }
+    return 1;
+}
+
+/* Returns 0 only when the tap tables cannot be allocated. */
+static int ds4_resize_rgb_bicubic(
+        const uint8_t *src,
+        uint32_t src_width,
+        uint32_t src_height,
+        float *dst,
+        uint32_t dst_width,
+        uint32_t dst_height,
+        uint32_t dst_stride) {
+    ds4_resize_taps xtaps, ytaps;
+    if (!ds4_resize_taps_build(&xtaps, src_width, dst_width)) return 0;
+    if (!ds4_resize_taps_build(&ytaps, src_height, dst_height)) {
+        ds4_resize_taps_free(&xtaps);
+        return 0;
+    }
+
+    for (uint32_t dy = 0; dy < dst_height; dy++) {
+        const double *weight_y = ytaps.weight + (size_t)dy * ytaps.max_taps;
+        int y0 = ytaps.first[dy], taps_y = ytaps.count[dy];
         for (uint32_t dx = 0; dx < dst_width; dx++) {
-            double center_x = scale_x * ((double)dx + 0.5);
-            int x0 = (int)(center_x - support_x + 0.5);
-            int x1 = (int)(center_x + support_x + 0.5);
-            if (x0 < 0) x0 = 0;
-            if (x1 > (int)src_width) x1 = (int)src_width;
+            const double *weight_x = xtaps.weight + (size_t)dx * xtaps.max_taps;
+            int x0 = xtaps.first[dx], taps_x = xtaps.count[dx];
             double sum[3] = {0, 0, 0};
             double weight_sum = 0;
-            for (int iy = y0; iy < y1; iy++) {
-                double wy = ds4_cubic(((double)iy + 0.5 - center_y) * filter_y,
-                                      -0.5);
-                for (int ix = x0; ix < x1; ix++) {
-                    double wx = ds4_cubic(((double)ix + 0.5 - center_x) * filter_x,
-                                          -0.5);
-                    double weight = wx * wy;
-                    const uint8_t *pixel = src +
-                        ((size_t)iy * src_width + (uint32_t)ix) * 3;
+            for (int ky = 0; ky < taps_y; ky++) {
+                double wy = weight_y[ky];
+                const uint8_t *row =
+                    src + ((size_t)(y0 + ky) * src_width + (uint32_t)x0) * 3;
+                for (int kx = 0; kx < taps_x; kx++) {
+                    double weight = weight_x[kx] * wy;
+                    const uint8_t *pixel = row + (size_t)kx * 3;
                     sum[0] += pixel[0] * weight;
                     sum[1] += pixel[1] * weight;
                     sum[2] += pixel[2] * weight;
@@ -448,44 +567,10 @@ static void *ds4_resize_bicubic_rows(void *context) {
             }
         }
     }
-    return NULL;
-}
 
-static void ds4_resize_rgb_bicubic(
-        const uint8_t *src,
-        uint32_t src_width,
-        uint32_t src_height,
-        float *dst,
-        uint32_t dst_width,
-        uint32_t dst_height,
-        uint32_t dst_stride) {
-    enum { MAX_WORKERS = 8 };
-    /* Separate output row ranges use the original horizontal and vertical
-     * coordinates, including when the destination is a padded canvas. */
-    const uint64_t work = (uint64_t)(src_width > dst_width ? src_width : dst_width) *
-                          (src_height > dst_height ? src_height : dst_height);
-    uint32_t workers = work / 65536u < MAX_WORKERS ? (uint32_t)(work / 65536u) : MAX_WORKERS;
-    if (workers > dst_height) workers = dst_height;
-    ds4_resize_rows whole = {src, dst, src_width, src_height, dst_width, dst_height,
-                             dst_stride, 0, dst_height};
-    if (workers < 2u) {
-        ds4_resize_bicubic_rows(&whole);
-        return;
-    }
-    ds4_resize_rows rows[MAX_WORKERS];
-    pthread_t threads[MAX_WORKERS - 1];
-    uint32_t started = 0;
-    for (; started + 1u < workers; started++) {
-        rows[started] = whole;
-        rows[started].first_y = (uint64_t)dst_height * started / workers;
-        rows[started].end_y = (uint64_t)dst_height * (started + 1u) / workers;
-        if (pthread_create(&threads[started], NULL, ds4_resize_bicubic_rows, &rows[started])) break;
-    }
-    whole.first_y = (uint64_t)dst_height * started / workers;
-    ds4_resize_bicubic_rows(&whole);
-    for (uint32_t i = 0; i < started; i++) {
-        if (pthread_join(threads[i], NULL)) abort();
-    }
+    ds4_resize_taps_free(&xtaps);
+    ds4_resize_taps_free(&ytaps);
+    return 1;
 }
 
 int ds4_image_preprocess_glm53(
@@ -540,9 +625,12 @@ int ds4_image_preprocess_glm53(
                 dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2];
             }
         }
-    } else {
-        ds4_resize_rgb_bicubic(image->rgb, image->width, image->height,
-                               canvas, content_width, content_height, target_width);
+    } else if (!ds4_resize_rgb_bicubic(image->rgb, image->width, image->height,
+                                       canvas, content_width, content_height,
+                                       target_width)) {
+        free(canvas);
+        ds4_image_error(error, error_cap, "unable to resize image");
+        return 0;
     }
 
     for (uint32_t y = 0; y < target_height; y++) {
@@ -864,8 +952,13 @@ static int ds4_image_preprocess_deepseek(
     }
 
     float *resized = canvas + ((size_t)offset_y * best_width + offset_x) * 3u;
-    ds4_resize_rgb_bicubic(image->rgb, image->width, image->height,
-                           resized, content_width, content_height, best_width);
+    if (!ds4_resize_rgb_bicubic(image->rgb, image->width, image->height,
+                                resized, content_width, content_height,
+                                best_width)) {
+        free(canvas);
+        ds4_image_error(error, error_cap, "unable to resize image");
+        return 0;
+    }
     for (size_t i = 0; i < canvas_values; i++) {
         canvas[i] = canvas[i] / 127.5f - 1.0f;
     }

@@ -128,7 +128,7 @@ static bool reference_mtp_input(ds4_qwen4_gpu_graph *g, const ds4_model *m, cons
         ds4_gpu_tensor_free(R_row);
         ds4_gpu_tensor_free(e_row);
     }
-    if (ok) ok = qwen4_gemv(g->mtp_proj, m, l->nextn_eh_proj, g->mtp_cat, T * (hc + 1u));
+    if (ok) ok = qwen4_gemv(g, g->mtp_proj, m, l->nextn_eh_proj, g->mtp_cat, T * (hc + 1u));
     for (uint32_t t = 0; t < T && ok; t++) {
         ds4_gpu_tensor *proj_row = ds4_gpu_tensor_view(g->mtp_proj, t * proj_bytes, proj_bytes);
         ds4_gpu_tensor *R_row = ds4_gpu_tensor_view(g->mtp_R, t * hc * emb_bytes, hc * emb_bytes);
@@ -171,7 +171,7 @@ static bool reference_mtp_steps(ds4_qwen4_gpu_graph *g, const ds4_model *m, cons
         ok = last && qwen4_graph_hc_mix(g, m, l->nextn_hc_head_norm, l->nextn_hc_head_down, l->nextn_hc_head_up, NULL, 1) &&
              (gathered ? ds4_gpu_qwen4_matmul_q8_0_weights_tensor(g->logits, g->draft_head, (uint32_t)w->output->dim[0],
                                                                   head_rows, g->mixed) != 0
-                       : qwen4_gemv_rows(g->logits, m, w->output, g->mixed, 1, head_rows));
+                       : qwen4_gemv_rows(g, g->logits, m, w->output, g->mixed, 1, head_rows));
     }
     g->R = R_save;
     if (ok && gpu_argmax) ok = ds4_gpu_qwen4_argmax_tensor(g->mtp_argmax, g->mtp_argmax_tmp,
@@ -461,30 +461,20 @@ static void check_payload_modes(ds4_session *live, ds4_session *reference,
     for (unsigned i = 0; i < n; i++) free_frontier(frames + i);
     ds4_session_snapshot_free(&plain);
 
-    /* A real V2 payload stored the predictor row count, but neither the
-     * tail flag nor its hidden row. The target tensors follow immediately. */
-    const size_t cut = (DS4_SESSION_PAYLOAD_U32_FIELDS + (size_t)prefix->len +
-                        DS4_N_VOCAB + 1u) * sizeof(uint32_t);
-    const size_t removed = sizeof(uint32_t) + (size_t)DS4_N_EMBD * DS4_N_HC * sizeof(float);
-    uint32_t flag;
-    need(cut + removed < snapshot->len, "V3 tail bounds");
-    memcpy(&flag, snapshot->ptr + cut, sizeof(flag));
-    need(flag == 1u, "V3 snapshot has a predictor tail");
-    ds4_session_snapshot old = {.len = snapshot->len - removed, .cap = snapshot->len - removed};
+    /* The old tag cannot describe the deferred final row. Reject it before
+     * any tensor writes instead of interpreting its high-water mark as KV. */
+    ds4_session_snapshot old = {.len = snapshot->len, .cap = snapshot->len};
     old.ptr = malloc((size_t)old.len);
-    need(old.ptr != NULL, "V2 payload allocation");
-    memcpy(old.ptr, snapshot->ptr, cut);
-    memcpy(old.ptr + cut, snapshot->ptr + cut + removed, (size_t)old.len - cut);
-    const uint32_t tag = DS4_QWEN4_PAYLOAD_V2;
+    need(old.ptr != NULL, "old payload allocation");
+    memcpy(old.ptr, snapshot->ptr, (size_t)old.len);
+    uint32_t tag = 0;
+    memcpy(&tag, old.ptr + 12u * sizeof(uint32_t), sizeof(tag));
+    need(tag == DS4_QWEN4_PAYLOAD_TAG, "payload family tag location");
+    tag = 0x51573802u;
     memcpy(old.ptr + 12u * sizeof(uint32_t), &tag, sizeof(tag));
-    need(ds4_session_load_snapshot(live, &old, error, sizeof(error)) == 0 &&
-         ds4_session_load_snapshot(reference, snapshot, error, sizeof(error)) == 0,
-         "load V2 target checkpoint");
-    exact("V2 saved target logits", live->logits, reference->logits, (size_t)DS4_N_VOCAB * sizeof(float));
-    need(!live->qwen4_graph.mtp_tail_valid && live->qwen4_graph.mtp_pos == 0, "V2 predictor needs replay");
-    const unsigned old_frames = reference_sync(reference, prefix, 0, frames);
-    checked_sync(live, prefix, frames, old_frames);
-    for (unsigned i = 0; i < old_frames; i++) free_frontier(frames + i);
+    need(ds4_session_load_snapshot(live, &old, error, sizeof(error)) != 0,
+         "reject legacy nextn payload without a retained row");
+    error[0] = '\0';
     ds4_session_snapshot_free(&old);
     puts("PASS MTP on/off payload compatibility, prefix replay and legacy-tag rejection");
 }
@@ -710,6 +700,7 @@ typedef struct {
     uint32_t last_rows, tail_pos;
     int tail_next;
     bool tail_valid, tail_cached, verify;
+    qwen4_projection_phase phase;
     void *positions;
 } predictor_seed;
 
@@ -763,7 +754,7 @@ static predictor_seed save_predictor(ds4_session *s, uint32_t batch, uint32_t id
     predictor_seed seed = {.state = capture(s, batch), .last_rows = g->mtp_last_rows,
         .tail_pos = g->mtp_tail_pos, .tail_next = g->mtp_tail_next_token,
         .tail_valid = g->mtp_tail_valid, .tail_cached = g->mtp_tail_cached,
-        .verify = g->verify_rows_exact};
+        .verify = g->verify_rows_exact, .phase = g->projection_phase};
     finite_frontier(&seed.state);
     finite_f32("actual trunk rows", seed.state.residual,
                seed.state.residual_bytes / sizeof(float));
@@ -820,6 +811,7 @@ static void restore_predictor(ds4_session *s, const predictor_seed *seed,
     g->mtp_last_rows = seed->last_rows;
     g->mtp_tail_pos = seed->tail_pos; g->mtp_tail_next_token = seed->tail_next;
     g->mtp_tail_valid = seed->tail_valid; g->mtp_tail_cached = seed->tail_cached;
+    g->projection_phase = seed->phase;
     g->verify_rows_exact = probe ? verify : seed->verify;
     ds4_gpu_qwen4_set_verify_rows_exact(g->verify_rows_exact);
 }

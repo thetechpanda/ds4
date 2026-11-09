@@ -712,36 +712,35 @@ fail:
 static int png_abs(int x) { return x < 0 ? -x : x; }
 
 static int png_unfilter_row(uint8_t *row, const uint8_t *prev_row,
-                            int filter, int width, int channels) {
-    int bpp = channels;
+                            int filter, size_t row_bytes, int bpp) {
 
     switch (filter) {
         case 0:  /* None */
             break;
         case 1:  /* Sub */
-            for (int i = bpp; i < width * channels; i++) {
+            for (size_t i = (size_t)bpp; i < row_bytes; i++) {
                 row[i] = row[i] + row[i - bpp];
             }
             break;
         case 2:  /* Up */
             if (prev_row) {
-                for (int i = 0; i < width * channels; i++) {
+                for (size_t i = 0; i < row_bytes; i++) {
                     row[i] = row[i] + prev_row[i];
                 }
             }
             break;
         case 3:  /* Average */
-            for (int i = 0; i < width * channels; i++) {
-                int a = (i >= bpp) ? row[i - bpp] : 0;
+            for (size_t i = 0; i < row_bytes; i++) {
+                int a = (i >= (size_t)bpp) ? row[i - bpp] : 0;
                 int b = prev_row ? prev_row[i] : 0;
                 row[i] = row[i] + (a + b) / 2;
             }
             break;
         case 4:  /* Paeth */
-            for (int i = 0; i < width * channels; i++) {
-                int a = (i >= bpp) ? row[i - bpp] : 0;
+            for (size_t i = 0; i < row_bytes; i++) {
+                int a = (i >= (size_t)bpp) ? row[i - bpp] : 0;
                 int b = prev_row ? prev_row[i] : 0;
-                int c = (prev_row && i >= bpp) ? prev_row[i - bpp] : 0;
+                int c = (prev_row && i >= (size_t)bpp) ? prev_row[i - bpp] : 0;
                 int p = a + b - c;
                 int pa = png_abs(p - a);
                 int pb = png_abs(p - b);
@@ -774,7 +773,7 @@ png_image *png_load_mem(const uint8_t *data, size_t len) {
     if (memcmp(data, expected, 8) != 0) return NULL;
 
     int width = 0, height = 0, color_type = -1, bit_depth = 0;
-    int source_channels = 0;
+    int source_channels = 0, interlace = 0;
     int seen_ihdr = 0, seen_idat = 0, seen_iend = 0;
     uint8_t *idat_data = NULL;
     size_t idat_len = 0;
@@ -811,9 +810,10 @@ png_image *png_load_mem(const uint8_t *data, size_t len) {
             }
             bit_depth = chunk_data[8];
             if (chunk_data[10] != 0 || chunk_data[11] != 0 ||
-                chunk_data[12] != 0) {
+                chunk_data[12] > 1) {
                 goto fail;
             }
+            interlace = chunk_data[12];
             width = (int)parsed_width;
             height = (int)parsed_height;
             color_type = chunk_data[9];
@@ -828,7 +828,9 @@ png_image *png_load_mem(const uint8_t *data, size_t len) {
             if (color_type == 3) {
                 if (bit_depth != 1 && bit_depth != 2 &&
                     bit_depth != 4 && bit_depth != 8) goto fail;
-            } else if (bit_depth != 8) {
+            } else if (bit_depth != 8 && bit_depth != 16 &&
+                       !(color_type == 0 && (bit_depth == 1 ||
+                         bit_depth == 2 || bit_depth == 4))) {
                 goto fail;
             }
             seen_ihdr = 1;
@@ -882,64 +884,86 @@ png_image *png_load_mem(const uint8_t *data, size_t len) {
         default: goto fail;
     }
 
-    /* Decompress */
-    size_t row_payload = color_type == 3
-        ? ((size_t)width * (size_t)bit_depth + 7) / 8
-        : (size_t)width * (size_t)source_channels;
-    size_t row_bytes = 1 + row_payload;
-    if ((size_t)height > SIZE_MAX / row_bytes) goto fail;
-    size_t raw_len = (size_t)height * row_bytes;
+    /* Adam7 passes use the same filtering and sample unpacking as a plain
+     * image. Each pass starts with no previous row; empty passes have no data. */
+    static const int x_start[7] = {0, 4, 0, 2, 0, 1, 0};
+    static const int y_start[7] = {0, 0, 4, 0, 2, 0, 1};
+    static const int x_step[7] = {8, 8, 4, 4, 2, 2, 1};
+    static const int y_step[7] = {8, 8, 8, 4, 4, 2, 2};
+    int passes = interlace ? 7 : 1;
+    size_t pass_width[7], pass_height[7], row_payload[7];
+    size_t raw_len = 0;
+    int bits_per_pixel = source_channels * bit_depth;
+    int filter_bpp = (bits_per_pixel + 7) / 8;
+    for (int p = 0; p < passes; p++) {
+        int xs = interlace ? x_start[p] : 0;
+        int ys = interlace ? y_start[p] : 0;
+        int dx = interlace ? x_step[p] : 1;
+        int dy = interlace ? y_step[p] : 1;
+        pass_width[p] = width > xs ? (size_t)(width - xs + dx - 1) / dx : 0;
+        pass_height[p] = height > ys ? (size_t)(height - ys + dy - 1) / dy : 0;
+        row_payload[p] = (pass_width[p] * bits_per_pixel + 7) / 8;
+        if (!pass_width[p] || !pass_height[p]) continue;
+        if (pass_height[p] > (SIZE_MAX - raw_len) / (1 + row_payload[p])) goto fail;
+        raw_len += pass_height[p] * (1 + row_payload[p]);
+    }
     uint8_t *raw = png_inflate_zlib(idat_data, idat_len, raw_len);
     free(idat_data);
     idat_data = NULL;
-
     if (!raw) return NULL;
 
-    /* Create image and apply filters */
     png_image *img = png_create(width, height, channels);
     if (!img) {
         free(raw);
         return NULL;
     }
 
-    uint8_t *prev_row = NULL;
-
-    for (int y = 0; y < height; y++) {
-        uint8_t *row_data = raw + (size_t)y * row_bytes;
-        int filter = row_data[0];
-        uint8_t *row = row_data + 1;
-
-        int filter_width = color_type == 3 ? (int)row_payload : width;
-        int filter_channels = color_type == 3 ? 1 : source_channels;
-        if (!png_unfilter_row(row, prev_row, filter,
-                              filter_width, filter_channels)) {
-            png_free(img);
-            free(raw);
-            return NULL;
-        }
-
-        uint8_t *dst = img->data + (size_t)y * (size_t)width * (size_t)channels;
-        if (color_type == 3) {
-            for (int x = 0; x < width; x++) {
-                size_t bit = (size_t)x * (size_t)bit_depth;
-                unsigned shift = 8u - (unsigned)bit_depth -
-                                 (unsigned)(bit & 7u);
-                size_t index = (row[bit >> 3] >> shift) &
-                               ((1u << bit_depth) - 1u);
-                if (index >= palette_entries) {
-                    png_free(img);
-                    free(raw);
-                    return NULL;
-                }
-                dst[(size_t)x * channels + 0] = palette[index * 3 + 0];
-                dst[(size_t)x * channels + 1] = palette[index * 3 + 1];
-                dst[(size_t)x * channels + 2] = palette[index * 3 + 2];
-                if (channels == 4) dst[(size_t)x * 4 + 3] = palette_alpha[index];
+    size_t offset = 0;
+    for (int p = 0; p < passes; p++) {
+        if (!pass_width[p] || !pass_height[p]) continue;
+        uint8_t *prev_row = NULL;
+        for (size_t y = 0; y < pass_height[p]; y++) {
+            int filter = raw[offset];
+            uint8_t *row = raw + offset + 1;
+            offset += 1 + row_payload[p];
+            if (!png_unfilter_row(row, prev_row, filter, row_payload[p], filter_bpp)) {
+                png_free(img);
+                free(raw);
+                return NULL;
             }
-        } else {
-            memcpy(dst, row, (size_t)width * (size_t)channels);
+            size_t oy = interlace ? y_start[p] + y * y_step[p] : y;
+            if (!interlace && bit_depth == 8 && color_type != 3) {
+                memcpy(img->data + oy * width * channels, row, row_payload[p]);
+                prev_row = row;
+                continue;
+            }
+            for (size_t x = 0; x < pass_width[p]; x++) {
+                size_t ox = interlace ? x_start[p] + x * x_step[p] : x;
+                uint8_t *dst = img->data + (oy * width + ox) * channels;
+                if (color_type == 3 || bit_depth < 8) {
+                    size_t bit = x * bit_depth;
+                    unsigned shift = 8u - (unsigned)bit_depth - (unsigned)(bit & 7u);
+                    unsigned sample = (row[bit >> 3] >> shift) & ((1u << bit_depth) - 1u);
+                    if (color_type == 3) {
+                        if (sample >= palette_entries) {
+                            png_free(img);
+                            free(raw);
+                            return NULL;
+                        }
+                        memcpy(dst, palette + sample * 3, 3);
+                        if (channels == 4) dst[3] = palette_alpha[sample];
+                    } else {
+                        dst[0] = (uint8_t)(sample * 255u / ((1u << bit_depth) - 1u));
+                    }
+                } else {
+                    /* The public image representation is 8-bit. Strip the
+                     * low byte of 16-bit samples after byte-wise unfiltering. */
+                    for (int c = 0; c < channels; c++)
+                        dst[c] = row[(x * channels + c) * (bit_depth / 8)];
+                }
+            }
+            prev_row = row;
         }
-        prev_row = row;
     }
 
     free(raw);

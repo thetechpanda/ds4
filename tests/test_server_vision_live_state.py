@@ -19,11 +19,16 @@ Sections:
             (reported in the server log) -- never the long image-conditioned
             conversation, and neither by an unrelated request nor by a new
             image conversation.
+  responses-tool-users  Qwen tool outputs followed by user messages retain the
+                        validated live frontier; checks 0/1/9 users and guards.
   tool-409  A tool-result-only continuation has no replayable history, so when
             its live frontier cannot be rebuilt the server must answer 409
             instead of generating from a context-free prompt.
+  responses-final  Qwen streaming tool/result/final-answer replay with six
+                   retained images. Checks final reasoning preserved, omitted,
+                   or not requested (--reasoning-replay). Needs one idle slot.
 
-Both sections are real-model checks; they assert on usage counters (cached
+These sections are real-model checks; they assert on usage counters (cached
 tokens), the server log, and HTTP status, not on generated text quality.
 """
 
@@ -32,6 +37,7 @@ import base64
 import json
 from pathlib import Path
 import re
+import time
 import urllib.error
 import urllib.request
 
@@ -108,6 +114,13 @@ def logged_evictions(path):
 
 def eviction_section(args):
     """Image/text conversations must keep their resident checkpoints."""
+    # Other suites may share the server log, so only evictions logged from here
+    # on belong to this section.
+    baseline = len(logged_evictions(args.log))
+
+    def new_evictions():
+        return logged_evictions(args.log)[baseline:]
+
     # A: long image conversation -- the expensive checkpoint that must survive.
     history = [{"role": "system", "content": "Answer briefly."},
                {"role": "user", "content": [
@@ -126,20 +139,22 @@ def eviction_section(args):
     alien = [{"role": "user", "content": "Reply with exactly ALIEN."}]
     alien1, cached, usage = chat(args, alien, "alien1")
     assert cached == 0, "alien1: an unrelated request reused a checkpoint"
-    assert not logged_evictions(args.log), \
+    assert not new_evictions(), \
         "an unrelated request evicted a checkpoint while empty slots existed"
-    _, _, alien_usage = continue_chat(
-        args, alien, alien1, "alien1-again", "Reply with exactly ALIEN.",
-        usage["total_tokens"])
+    _, _, alien_usage = continue_chat(args, alien, alien1, "alien1-again",
+                                      "Reply with exactly ALIEN.",
+                                      usage["total_tokens"])
+    alien_frontier = alien_usage["total_tokens"]
 
     a3, cached, usage = continue_chat(args, a2_messages, a2, "A3-image",
                                       "Reply with exactly STILL.", a2_frontier)
     a_frontier = usage["total_tokens"]
     a3_messages = a2_messages + [a2, {"role": "user", "content": "Reply with exactly STILL."}]
 
-    # Include every competing resident: the alien conversation can be smaller
-    # than short0, depending on the model's tokenizer and generated answer.
-    short_frontiers = [alien_usage["total_tokens"]]
+    # Fill the remaining slots.  The forced eviction below is unambiguous
+    # because the expected victim counts every fresh resident checkpoint,
+    # including the unrelated conversation above.
+    short_frontiers = []
     for label, count in (("short0", 8), ("short1", 512)):
         messages = [{"role": "user",
                      "content": words(count) + " Reply with exactly OK."}]
@@ -148,15 +163,15 @@ def eviction_section(args):
         _, cached, usage = continue_chat(args, messages, answer, label + "-again",
                                         "Reply with exactly OK.", usage["total_tokens"])
         short_frontiers.append(usage["total_tokens"])
-    shortest = min(short_frontiers)
+    shortest = min(short_frontiers + [alien_frontier])
 
     # Every slot is occupied now: the next unrelated request must evict the
     # shortest fresh checkpoint, and the log must say so.
-    before = len(logged_evictions(args.log))
+    before = len(new_evictions())
     _, cached, _ = chat(args, [{"role": "user", "content": "Reply with exactly ALIEN2."}],
                         "alien2")
     assert cached == 0, "alien2: an unrelated request reused a checkpoint"
-    evictions = logged_evictions(args.log)
+    evictions = new_evictions()
     if args.log:
         print("  eviction victims: %s (shortest fresh=%d, image=%d)" % (
             evictions, shortest, a_frontier), flush=True)
@@ -176,8 +191,7 @@ def eviction_section(args):
     continue_chat(args, a3_messages, a3, "A4-image",
                   "Reply with exactly FINAL.", a_frontier)
     if args.log:
-        evictions = logged_evictions(args.log)
-        assert all(count < a_frontier for count in evictions), \
+        assert all(count < a_frontier for count in new_evictions()), \
             "a new image conversation evicted the resident image conversation"
     print("PASS: live-state routing kept image and text checkpoints resident", flush=True)
 
@@ -244,16 +258,216 @@ def tool_409_section(args):
           "unreconstructable and reuse it otherwise", flush=True)
 
 
+def responses_final_section(args):
+    """Replay the Responses wire shape used by Pi without an SDK dependency.
+
+    A tool result adds four images to the first two, then a completed final
+    answer is followed by a user turn with no new images. Tool-ID reuse can
+    leave canonical token/image offsets different from the sampled live KV;
+    final reasoning replay must still match the Responses-visible frontier.
+    """
+    tools = [{"type": "function", "name": "bg_status",
+              "description": "Check a background task.", "strict": False,
+              "parameters": {"type": "object", "properties": {
+                  "taskId": {"type": "string"}}, "required": ["taskId"],
+                  "additionalProperties": False}}]
+    history = [{"role": "developer", "content":
+                "Respond briefly. When explicitly asked to check a task, call "
+                "bg_status. After a completed task result, give a brief final "
+                "answer. Read images only when asked."},
+               {"role": "user", "content": [
+                   {"type": "input_text", "text": "Check task demo with bg_status."},
+                   image_part("text.png", "responses"),
+                   image_part("spatial.png", "responses")]}]
+    previous_input = []
+    frontier = 0
+
+    def run(label):
+        nonlocal previous_input, frontier
+        serialized = [json.dumps(item, sort_keys=True) for item in history]
+        assert serialized[:len(previous_input)] == previous_input, \
+            label + ": preceding input changed"
+        previous_input = serialized
+        reasoning = {"effort": "medium"}
+        if args.reasoning_replay != "summary-off":
+            reasoning["summary"] = "auto"
+        body = {"model": args.model, "input": history, "tools": tools,
+                "reasoning": reasoning, "stream": True, "store": False,
+                "temperature": 0, "max_output_tokens": 4096}
+        request = urllib.request.Request(
+            args.url.rstrip("/") + "/v1/responses",
+            data=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json"})
+        started = time.monotonic()
+        first_delta = None
+        reply = None
+        with urllib.request.urlopen(request, timeout=300) as stream:
+            for raw in stream:
+                if not raw.startswith(b"data:"):
+                    continue
+                data = raw[5:].strip()
+                if data == b"[DONE]":
+                    continue
+                event = json.loads(data)
+                kind = event.get("type", "")
+                if first_delta is None and kind.endswith(".delta"):
+                    first_delta = time.monotonic() - started
+                assert kind not in ("error", "response.failed"), event
+                if kind in ("response.completed", "response.incomplete"):
+                    reply = event["response"]
+        assert reply and reply.get("status") == "completed", (label, reply)
+        usage = reply["usage"]
+        cached = usage.get("input_tokens_details", {}).get("cached_tokens", 0)
+        print(json.dumps({"mode": args.reasoning_replay, "turn": label,
+                          "input_items": len(history), "cached_tokens": cached,
+                          "input_tokens": usage["input_tokens"],
+                          "evaluated_tokens": usage["input_tokens"] - cached,
+                          "first_delta_seconds": first_delta,
+                          "wall_seconds": time.monotonic() - started}), flush=True)
+        assert cached >= frontier, (label, "lost live frontier", cached, frontier)
+        frontier = usage["input_tokens"] + usage["output_tokens"]
+        return reply["output"]
+
+    first = run("tool-call-with-images")
+    calls = [item for item in first if item.get("type") == "function_call"]
+    assert len(calls) == 1 and calls[0]["name"] == "bg_status", first
+    history.extend(first)
+    # Synthetic tool result: no background task is launched or executed.
+    history.append({"type": "function_call_output", "call_id": calls[0]["call_id"],
+                    "output": [{"type": "input_text", "text":
+                                "Task demo completed successfully. Give a brief final answer now."}]
+                    + [image_part(name, "responses") for name in
+                       ("text.png", "spatial.png", "text.png", "spatial.png")]})
+    final = run("tool-result-to-final")
+    assert any(item.get("type") == "message" for item in final), final
+    assert not any(item.get("type") == "function_call" for item in final), final
+    if args.reasoning_replay != "summary-off":
+        assert any(item.get("type") == "reasoning" and item.get("summary")
+                   for item in final), "final answer did not emit a reasoning summary"
+    if args.reasoning_replay == "omit":
+        final = [item for item in final if item.get("type") != "reasoning"]
+    history.extend(final)
+    history.append({"role": "user", "content": [{"type": "input_text", "text":
+                    "Continue the active /goal until completion or a genuine blocker. "
+                    "Current goal #9: Check task demo with bg_status.\n\n[goal-continuation:9]"}]})
+    log_offset = args.log.stat().st_size if args.log else 0
+    run("continue-after-final")
+    if args.log:
+        with args.log.open("rb") as log:
+            log.seek(log_offset)
+            lines = log.read().decode(errors="replace")
+        assert re.search(r"responses live continuation .*match=visible-prefix", lines), \
+            "final continuation did not use the Responses-visible live tier: " + lines[-2000:]
+    print("PASS: final-answer replay retains six image prefixes (" +
+          args.reasoning_replay + ")", flush=True)
+
+def responses_tool_users_section(args):
+    """Omit tool-turn reasoning to require ID reuse, rather than visible replay.
+
+    Each case obtains a fresh real tool-call frontier with one retained image.
+    No tool is executed. Only new results/users are appended; negative controls
+    deliberately change the earlier parent or image. No server is launched.
+    """
+    assert args.log, "responses-tool-users requires --log to verify the reuse tier"
+    tools = [{"type": "function", "name": "echo", "description": "Echo a note.",
+              "parameters": {"type": "object", "properties": {
+                  "note": {"type": "string"}}, "required": ["note"],
+                  "additionalProperties": False}}]
+    failures = []
+
+    def run(history, label):
+        offset = args.log.stat().st_size if args.log else 0
+        started = time.monotonic()
+        status, reply = post(args.url, "/v1/responses", {
+            "model": args.model, "input": history, "tools": tools,
+            "reasoning": {"effort": "medium", "summary": "auto"},
+            "stream": False, "store": False, "temperature": 0,
+            "max_output_tokens": 1024})
+        wall = time.monotonic() - started
+        assert status == 200 and reply.get("status") == "completed", (
+            label, status, json.dumps(reply)[:500])
+        usage = reply["usage"]
+        cached = usage.get("input_tokens_details", {}).get("cached_tokens", 0)
+        log = ""
+        if args.log:
+            with args.log.open("rb") as source:
+                source.seek(offset)
+                log = source.read().decode(errors="replace")
+        match = re.search(r"responses live continuation .*match=([^ ]+)", log)
+        prefill = re.search(r"prompt done ([0-9.]+)s", log)
+        print(json.dumps({"case": label, "cached_tokens": cached,
+                          "input_tokens": usage["input_tokens"],
+                          "evaluated_tokens": usage["input_tokens"] - cached,
+                          "output_tokens": usage["output_tokens"],
+                          "wall_seconds": wall,
+                          "prefill_seconds": float(prefill[1]) if prefill else None,
+                          "tier": match[1] if match else None}), flush=True)
+        return reply, cached, log
+
+    for count, change in ((0, None), (1, None), (9, None),
+                          (1, "parent"), (1, "image")):
+        label = "users-%d%s" % (count, "-changed-" + change if change else "")
+        parent = [{"role": "developer", "content":
+                   "When asked, call echo exactly once. After its result, call "
+                   "no tool; reply with the newest NOTICE marker, or OK if none. "
+                   "Do not describe the image."},
+                  {"role": "user", "content": [
+                      {"type": "input_text", "text": "Call echo with note=ready."},
+                      image_part("text.png", "responses")]}]
+        first, _, _ = run(parent, label + "-call")
+        calls = [item for item in first["output"] if item.get("type") == "function_call"]
+        assert len(calls) == 1 and calls[0]["name"] == "echo", label
+        assert any(item.get("type") == "reasoning" and item.get("summary")
+                   for item in first["output"]), "need emitted reasoning to omit"
+        frontier = first["usage"]["input_tokens"] + first["usage"]["output_tokens"]
+        history = json.loads(json.dumps(parent))
+        history.extend(item for item in first["output"]
+                       if item.get("type") != "reasoning")
+        history.append({"type": "function_call_output", "call_id": calls[0]["call_id"],
+                        "output": "Echo result: ready. Reply briefly now."})
+        for i in range(count):
+            history.append({"role": "user", "content": [{"type": "input_text",
+                "text": "Background notification %d: NOTICE%d." % (i + 1, i + 1)}]})
+        assert history[:len(parent)] == parent
+        if change == "parent":
+            history[0]["content"] += " Changed earlier instruction: preserve this edit."
+        elif change == "image":
+            history[1]["content"][1] = image_part("spatial.png", "responses")
+        reply, cached, log = run(history, label + "-result")
+        should_reuse = change is None
+        if should_reuse and cached < frontier:
+            failures.append("%s: cached=%d below frontier=%d" % (label, cached, frontier))
+        if should_reuse and args.log and not re.search(
+                r"responses live continuation .*match=tool-output-ids", log):
+            failures.append(label + ": missing tool-output-ID tier")
+        if not should_reuse and (cached != 0 or "match=tool-output-ids" in log):
+            failures.append(label + ": changed parent/image reused the old frontier")
+        if should_reuse and count:
+            text = " ".join(part.get("text", "") for item in reply["output"]
+                            if item.get("type") == "message"
+                            for part in item.get("content", []))
+            if "NOTICE%d" % count not in text:
+                failures.append(label + ": final user notification not reflected in answer")
+    assert not failures, "\n".join(failures)
+    print("PASS: tool results retain queued users and reject changed parent/image", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", default="http://127.0.0.1:8080")
     parser.add_argument("--model", default="deepseek-v4-flash")
-    parser.add_argument("--section", choices=["eviction", "tool-409"], required=True)
+    parser.add_argument("--section", choices=["eviction", "tool-409", "responses-final", "responses-tool-users"], required=True)
+    parser.add_argument("--reasoning-replay", choices=["preserve", "omit", "summary-off"],
+                        default="preserve", help="Responses final-answer replay mode")
     parser.add_argument("--log", type=Path,
-                        help="server stderr log, for the eviction assertions")
+                        help="server log for eviction and Responses reuse assertions")
     args = parser.parse_args()
     if args.section == "eviction":
         eviction_section(args)
+    elif args.section == "responses-final":
+        responses_final_section(args)
+    elif args.section == "responses-tool-users":
+        responses_tool_users_section(args)
     else:
         tool_409_section(args)
 

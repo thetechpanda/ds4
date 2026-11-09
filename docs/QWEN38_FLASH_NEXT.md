@@ -158,30 +158,31 @@ default. The 1024-token example above saves memory on smaller Macs.
 
 Use the same model options with `ds4-agent` or `ds4-server`.
 Add `--mtp` for speculative decoding using the built-in MTP weights.
-`DS4_QWEN4_MTP_PREFILL` controls how prefill prepares the predictor’s prompt history.
+`DS4_QWEN4_MTP_PREFILL` controls preparation of the predictor's prompt history:
 
 | Value | Predictor history for new prompt rows |
 | --- | --- |
-| `auto` (default) | Prepare it only with SSD streaming |
-| `on` (also `1`) | Prepare it for both resident and SSD streaming runs |
+| `on` (default, also `1`) | Prepare it for both resident and SSD streaming runs |
 | `off` (also `0`) | Skip historical projections and initialize those cache rows to zero |
+| `auto` | Prepare it only with SSD streaming |
 
-To prepare the full predictor history when the weights fit in RAM, run
+For example, this opts into streaming-only preparation:
 
 ```sh
-DS4_QWEN4_MTP_PREFILL=on ./ds4 -m gguf/Qwen3.8-Flash-Next-Q2.gguf --mtp --ctx 8192
+DS4_QWEN4_MTP_PREFILL=auto ./ds4 -m gguf/Qwen3.8-Flash-Next-Q2.gguf --mtp --ctx 8192
 ```
 
 Use `on` for resident workloads where the decode
 benefit outweighs the prefill cost, and compare total wall time on your prompts.
 `off` and resident `auto` keep MTP drafts and target verification enabled, but
 the cold predictor history can change drafts and reduce their acceptance rate.
-Zero keys still participate in predictor attention. Target prefill caches and logits are unchanged.
+Zero keys still participate in predictor attention; this is not equivalent to
+the fully prepared history. Target prefill caches and logits are unchanged.
 Decode continues to prepare real predictor rows. Each prefill chunk also
 retains its final row for real preparation at the next boundary, keeping
 checkpoint restore consistent with uninterrupted prefill.
-The setting applies to newly prefilled rows. Reused or restored checkpoints
-retain their existing predictor cache contents.
+The setting applies to newly prefilled rows;
+reused or restored checkpoints retain their existing predictor cache contents.
 Without `--mtp`, this setting has no effect.
 
 `ds4-bench` benchmarks ordinary decoding; it does not accept `--mtp`.
@@ -236,6 +237,80 @@ about 7% more decode throughput after widening the decode gates, with matching
 outputs; it did not validate M2/M3, other M4 variants, or SSD performance.
 See the [M4 Max test report](https://github.com/antirez/ds4/pull/1056#issuecomment-5922543210).
 Device eligibility therefore does not imply a measured speedup on every chip.
+## API client setup and diagnosis
+
+Check the complete serving and client configuration before comparing answer
+quality. The following single-session Metal example uses Q4 on a machine with
+enough memory for its resident weights and a native 262144-token context:
+
+```sh
+unset DS4_QWEN4_YARN_FACTOR
+./ds4-server -m gguf/Qwen3.8-Flash-Next-Q4.gguf \
+  --host 127.0.0.1 --port 8000 --ctx 262144 --tokens 131072 \
+  --prefill-chunk 1024 --mtp --mtp-exact-sampling \
+  --kv-disk-dir /tmp/ds4-qwen38-native-kv --kv-disk-space-mb 8192
+```
+
+This is a large-memory example, not a replacement for the smaller-Mac or
+Spark settings above. The cache budget is a disk quota. Use a separate cache
+directory when changing context scaling, and check startup logs for the loaded
+model, backend, context, prefill chunk and cache options. `GET /v1/models`
+also reports the served model IDs and context length. Add the matching
+`--vision` encoder from the vision section when sending images.
+
+For example, a Chat Completions client can make the sampling and output
+allowance explicit:
+
+```sh
+curl --fail-with-body http://127.0.0.1:8000/v1/chat/completions \
+  -H 'Content-Type: application/json' --data-binary @- <<'JSON'
+{
+  "model": "qwen3.8-flash-next",
+  "messages": [{"role": "user", "content": "What is 17 + 23?"}],
+  "reasoning_effort": "low",
+  "temperature": 1.0,
+  "top_p": 0.95,
+  "top_k": 20,
+  "min_p": 0.0,
+  "max_tokens": 4096,
+  "stream": false
+}
+JSON
+```
+
+These sampling values were used by a local API integration; they are not a
+controlled demonstration of better answer quality. At nonzero temperature,
+`--mtp` alone uses opportunistic acceptance. Add `--mtp-exact-sampling` when
+the comparison needs the target sampling distribution, as described in
+[speculative decoding](SPECULATIVE_DECODING.md#sampling-and-reproducibility).
+Exact sampling does not promise identical text across execution schedules.
+
+For multi-turn Chat Completions, retain the returned assistant `content`,
+`reasoning_content` and `tool_calls` when constructing the next request.
+Preserve tool-call IDs and pair them with their tool results. A streaming
+client must accumulate reasoning and tool-call deltas as well as visible
+content. Do not turn a reasoning-only response into an empty assistant turn.
+Reasoning can remain internal to the client while still being replayed.
+The Qwen renderer already accepts supplied assistant reasoning; changing
+whether it is replayed changes the rendered history and can affect reuse.
+
+`max_tokens` covers reasoning and visible output together. Inspect
+`finish_reason`: `length` means the allowance was exhausted, not that the
+model completed an answer. Budget the complete rendered input, including
+tools and replayed reasoning, plus the output allowance within `--ctx`.
+Use the native context first when investigating quality; longer windows and
+YaRN are a separate comparison with their own memory and quality costs.
+
+Diagnose latency separately from answer quality. Inspect cached-token usage
+and the server's prefill/cache logs. A fast decode rate can coexist with a
+long wait for the first token if the entire prompt is evaluated again.
+Place stable instructions, tool schemas and completed history before changing
+per-turn evidence when the application's message semantics permit it; cache
+reuse still requires a matching retained checkpoint and compatible state.
+Compare the same prompts, model quant, reasoning effort, sampling settings
+and context scaling, and record cold and warm timings separately. See
+[disk KV cache](SERVER.md#disk-kv-cache) and [contributing](../CONTRIBUTING.md)
+for cache controls and regression requirements.
 
 ## DGX Spark performance
 
@@ -376,11 +451,18 @@ make tests/test_qwen4_generation
   --ssd-streaming --chunk 128 --ctx 8192 --tokens 5760
 ```
 
-Resident and SSD inference use the same arithmetic for prompt projections,
-attention and shared experts. `make test-qwen4-resident-arithmetic` checks
-these operations against the resident reference without loading a GGUF.
-On a Mac that can hold the model, add `--prefill-reference` to the streamed
-generation test to compare every vocabulary score with a resident run.
+Resident Metal prefill preserves main's FP32 small-batch projections and
+split-K reductions. SSD streaming keeps its original half/unsplit prefill
+reference and the parent attention policy across internal partitions. Applying
+the SSD reference to resident GDN alpha/beta changed prompt state and later
+greedy tokens; these policies are now scoped to the graph's streaming mode.
+The decode tuning shared by M1-M4 is retained.
+
+`make test-qwen4-resident-arithmetic` compares actual-shaped resident
+projections and internal attention partitions with an independent main
+`0aaea5a` dispatch reference, without a GGUF. It also checks the SSD reference
+and ordinary decode. `test_qwen4_generation --prefill-reference` selects the
+legacy unsplit SSD reference and requires `--ssd-streaming`.
 
 Omit `--ssd-streaming` on a machine that can keep the model resident. The
 test checks explicit chunk precedence, progress frontiers, greedy tokens and

@@ -911,6 +911,7 @@ static void test_attn_mm_keys(uint32_t T, uint32_t pos0, bool sparse, uint32_t k
     ds4_gpu_tensor *gk = ds4_gpu_tensor_alloc(kvn * 2), *gv = ds4_gpu_tensor_alloc(kvn * 2);
     ds4_gpu_tensor *gsel = ds4_gpu_tensor_alloc((uint64_t)T * sel_stride * 4), *gcnt = ds4_gpu_tensor_alloc(T * 4);
     ds4_gpu_tensor *go_ref = upload(NULL, qn), *go_new = upload(NULL, qn);
+    ds4_gpu_tensor *go_cls = upload(NULL, qn);
     ds4_gpu_tensor *partial = split ? ds4_gpu_tensor_alloc((uint64_t)T*H*64*(D+2)*4) : NULL;
     require_ok(!split || partial, "attention partial allocation");
     require_ok(gk && gv && gsel && gcnt && ds4_gpu_tensor_write(gk, 0, kc, kvn * 2) && ds4_gpu_tensor_write(gv, 0, vc, kvn * 2) &&
@@ -919,7 +920,10 @@ static void test_attn_mm_keys(uint32_t T, uint32_t pos0, bool sparse, uint32_t k
     require_ok(ds4_gpu_qwen4_attn_decode_tensor(go_ref, gq, ggate, gk, gv, gsel, gcnt, NULL, T, H, Hkv, D, pos0, sparse, sel_stride, 0.0625f), "attn reference");
     unsetenv("DS4_QWEN4_NO_ATTN_MM");
     require_ok(ds4_gpu_qwen4_attn_decode_tensor(go_new, gq, ggate, gk, gv, gsel, gcnt, partial, T, H, Hkv, D, pos0, sparse, sel_stride, 0.0625f), "attn mm");
-    float *ref = download(go_ref, qn), *got = download(go_new, qn);
+    setenv("DS4_QWEN4_NO_ATTN_MM_NAX", "1", 1);
+    require_ok(ds4_gpu_qwen4_attn_decode_tensor(go_cls, gq, ggate, gk, gv, gsel, gcnt, partial, T, H, Hkv, D, pos0, sparse, sel_stride, 0.0625f), "attn classic mm");
+    unsetenv("DS4_QWEN4_NO_ATTN_MM_NAX");
+    float *ref = download(go_ref, qn), *got = download(go_new, qn), *cls = download(go_cls, qn);
     double worst = 0.0, scale = 0.0;
     for (uint64_t i = 0; i < qn; i++) {
         require_ok(isfinite(got[i]) && isfinite(ref[i]), "finite attention output");
@@ -927,10 +931,23 @@ static void test_attn_mm_keys(uint32_t T, uint32_t pos0, bool sparse, uint32_t k
         if (d > worst) worst = d;
         if (fabs(ref[i]) > scale) scale = fabs(ref[i]);
     }
+    double worst_cls = 0.0, scale_cls = 0.0;
+    for (uint64_t i = 0; i < qn; i++) {
+        require_ok(isfinite(cls[i]), "finite classic attention output");
+        const double d = fabs((double)got[i] - cls[i]);
+        if (d > worst_cls) worst_cls = d;
+        if (fabs(cls[i]) > scale_cls) scale_cls = fabs(cls[i]);
+    }
     char name[96];
     snprintf(name, sizeof(name), "attn mm T=%u H=%u pos0=%u %s%s", T, H, pos0, sparse ? "sparse" : "dense", split ? " split" : "");
 #ifdef __APPLE__
     require_ok(worst <= 4e-3 * scale, name);
+    /* The default path may run the tensor-unit (NAX) tiles, which drift from
+     * the classic simdgroup kernel by about an ulp (tensor accumulation
+     * order).  The kill switch must select the classic kernel bit-exactly
+     * wherever the mm gate is closed (short tails, key splits). */
+    require_ok(worst_cls <= 2e-3 * fmax(scale_cls, 1e-8), "attn nax vs classic mm");
+    if (split || T <= 8u) require_ok(worst_cls == 0.0, "non-mm paths are kill-switch invariant");
 #else
     require_ok(worst <= 3e-5 * scale, name);
     /* Check selected rows against the definition, independently of both GPU
@@ -972,10 +989,11 @@ static void test_attn_mm_keys(uint32_t T, uint32_t pos0, bool sparse, uint32_t k
     printf("  %-44s CPU max|d|=%.2e scalar=%.2e (scale %.2e)\n", name, cpu_error, scalar_error, cpu_scale);
 #endif
     if (T <= 8u && !split) require_ok(worst == 0.0, "short attention tails keep decode arithmetic");
-    printf("  %-44s ok  max|d|=%.2e (scale %.2e)\n", name, worst, scale);
-    free(ref); free(got); free(q); free(gate); free(kc); free(vc); free(sel); free(cnt);
+    printf("  %-44s ok  max|d|=%.2e (scale %.2e)  mm-vs-classic %.2e\n", name, worst, scale, worst_cls);
+    free(ref); free(got); free(cls); free(q); free(gate); free(kc); free(vc); free(sel); free(cnt);
     ds4_gpu_tensor_free(gq); ds4_gpu_tensor_free(ggate); ds4_gpu_tensor_free(gk); ds4_gpu_tensor_free(gv);
     ds4_gpu_tensor_free(gsel); ds4_gpu_tensor_free(gcnt); ds4_gpu_tensor_free(go_ref); ds4_gpu_tensor_free(go_new);
+    ds4_gpu_tensor_free(go_cls);
     ds4_gpu_tensor_free(partial);
 }
 
@@ -2530,6 +2548,74 @@ static void test_hc_norm_reuse_case(arena_t *a, uint32_t type, uint32_t E,
     free(R);
 }
 
+/* Deferred HC write: kernel_qwen4_hc_combine_norm_rows must reproduce the
+ * eager kernel_qwen4_hc_combine followed by kernel_qwen4_hc_norm byte for
+ * byte - the residual after the write, xn and the inject partials. */
+static void test_hc_defer_rows_case(arena_t *a, uint32_t type, uint32_t E, uint32_t hc, uint32_t T) {
+    const uint32_t CH = DS4_QWEN4_HC_CHUNKS, n_inject = hc;
+    const uint64_t dim = (uint64_t)E * hc;
+    const float eps = 1e-6f;
+    require_ok(hc == 4u && n_inject <= 4u && (dim % 32u) == 0u, "HC defer fixture shape");
+    (void)arena_alloc(a, 16u);
+    double *shadow;
+    const uint64_t gamma_off = arena_f32(a, dim, &shadow, 0.5f, 1.5f);
+    free(shadow);
+    const uint64_t inject_off = type == 8u ? arena_q8_0(a, n_inject, dim, &shadow, 0.05f)
+                             : type == 1u ? arena_f16(a, (uint64_t)n_inject * dim, &shadow, 0.05f)
+                                          : arena_f32(a, (uint64_t)n_inject * dim, &shadow, -0.05f, 0.05f);
+    free(shadow);
+    const uint64_t n = (uint64_t)T * dim, blk_n = (uint64_t)T * E;
+    const uint64_t inj_n = (uint64_t)T * hc * CH * n_inject;
+    float *R1 = malloc(n * sizeof(float)), *R2 = malloc(n * sizeof(float));
+    float *blk = malloc(blk_n * sizeof(float)), *inj = malloc(inj_n * sizeof(float));
+    require_ok(R1 && R2 && blk && inj, "HC defer host allocations");
+    for (uint64_t i = 0; i < n; i++) R1[i] = R2[i] = frand() * (i % 5u ? 1.0f : 16.0f);
+    for (uint64_t i = 0; i < blk_n; i++) blk[i] = frand() * 2.0f;
+    for (uint64_t i = 0; i < inj_n; i++) inj[i] = frand();
+    ds4_gpu_tensor *gR1 = upload(R1, n), *gR2 = upload(R2, n);
+    ds4_gpu_tensor *gblk = upload(blk, blk_n), *ginj = upload(inj, inj_n);
+    ds4_gpu_tensor *gxn1 = upload(NULL, n), *gxn2 = upload(NULL, n);
+    ds4_gpu_tensor *ginj1 = upload(NULL, inj_n), *ginj2 = upload(NULL, inj_n);
+    require_ok(gR1 && gR2 && gblk && ginj && gxn1 && gxn2 && ginj1 && ginj2, "HC defer tensors");
+    require_ok(ds4_gpu_qwen4_hc_combine_tensor(gR1, gblk, ginj, T, E, hc) &&
+               ds4_gpu_qwen4_hc_norm_tensor(gxn1, ginj1, gR1, a->base, a->size, gamma_off, inject_off, type,
+                                            T, E, hc, n_inject, eps),
+               "HC defer eager combine + norm");
+    require_ok(ds4_gpu_qwen4_hc_combine_norm_rows_tensor(gR2, gxn2, ginj2, gblk, ginj, a->base, a->size,
+                                                         gamma_off, inject_off, type, T, E, hc, n_inject, eps),
+               "HC defer fused combine-norm");
+    float *r1 = download(gR1, n), *r2 = download(gR2, n);
+    float *x1 = download(gxn1, n), *x2 = download(gxn2, n);
+    float *p1 = download(ginj1, inj_n), *p2 = download(ginj2, inj_n);
+    const bool ok = memcmp(r1, r2, n * sizeof(float)) == 0 &&
+                    memcmp(x1, x2, n * sizeof(float)) == 0 &&
+                    memcmp(p1, p2, inj_n * sizeof(float)) == 0;
+    char name[96];
+    snprintf(name, sizeof(name), "hc defer type=%u E=%u hc=%u T=%u: byte-exact R/xn/inj", type, E, hc, T);
+    require_ok(ok, name);
+    printf("  %-44s ok\n", name);
+    free(r1); free(r2); free(x1); free(x2); free(p1); free(p2);
+    free(R1); free(R2); free(blk); free(inj);
+    ds4_gpu_tensor_free(gR1); ds4_gpu_tensor_free(gR2); ds4_gpu_tensor_free(gblk); ds4_gpu_tensor_free(ginj);
+    ds4_gpu_tensor_free(gxn1); ds4_gpu_tensor_free(gxn2); ds4_gpu_tensor_free(ginj1); ds4_gpu_tensor_free(ginj2);
+}
+
+static void test_hc_defer_rows(arena_t *a) {
+    const uint32_t types[] = {0u, 1u, 8u};
+    const uint32_t shapes[][3] = {
+        {2560u, 4u, 4u},
+        {2560u, 4u, 9u},
+        {2560u, 4u, 256u},
+        {264u, 4u, 3u},
+        {40u, 4u, 5u},
+    };
+    for (uint32_t type = 0; type < sizeof(types) / sizeof(types[0]); type++) {
+        for (uint32_t shape = 0; shape < sizeof(shapes) / sizeof(shapes[0]); shape++) {
+            test_hc_defer_rows_case(a, types[type], shapes[shape][0], shapes[shape][1], shapes[shape][2]);
+        }
+    }
+}
+
 static void test_hc_norm_reuse(arena_t *a) {
     const char *value = getenv("DS4_QWEN4_HC_NORM_REUSE");
     char *saved = value ? strdup(value) : NULL;
@@ -3421,6 +3507,218 @@ static void test_raw16_prefetch(arena_t *a) {
     printf("all raw16 prefetch fixture guards passed; compare dumps with the baseline shader\n");
 }
 
+/* Cache-only and dense-prefix preparation must reproduce the outputs they
+ * retain from full preparation, including half stores and three-axis RoPE,
+ * without touching neighboring cache rows or a skipped indexer query. */
+static void test_attention_cache_prep(arena_t *a) {
+    enum { H = 24, Hkv = 2, D = 256, Hi = 4, Di = 128, cap = 132, guard = 32 };
+    const uint32_t batches[] = {1u, 2u, 3u, 128u};
+    double *shadow = NULL;
+    const uint64_t gq = arena_f32(a, D, &shadow, .5f, 1.5f); free(shadow);
+    const uint64_t gk = arena_f32(a, D, &shadow, .5f, 1.5f); free(shadow);
+    const uint64_t giq = arena_f32(a, Di, &shadow, .5f, 1.5f); free(shadow);
+    uint32_t positions[cap][4];
+    for (unsigned p = 0; p < cap; p++) {
+        positions[p][0] = 101u + p * 3u;
+        positions[p][1] = 307u + p * 5u;
+        positions[p][2] = 911u + p * 7u;
+        positions[p][3] = 0;
+    }
+    ds4_gpu_tensor *pos3 = ds4_gpu_tensor_alloc(sizeof(positions));
+    require_ok(pos3 && ds4_gpu_tensor_write(pos3, 0, positions, sizeof(positions)), "MTP cache mRoPE positions");
+    float freq[32];
+    for (unsigned i = 0; i < 32u; i++) freq[i] = powf(10000000.f, -(float)i / 32.f) * .875f;
+    for (unsigned rope = 0; rope < 2u; rope++) {
+        ds4_gpu_qwen4_set_rope(rope ? freq : NULL, rope ? 32u : 0u, rope ? 1.125f : 1.f);
+        for (unsigned batch = 0; batch < sizeof(batches) / sizeof(batches[0]); batch++) {
+            const uint32_t T = batches[batch];
+            const uint64_t counts[5] = {T * H * 2u * D, T * Hkv * D, T * Hkv * D, T * Hi * Di, T * Di};
+            float *input[5]; ds4_gpu_tensor *in[5];
+            for (unsigned i = 0; i < 5u; i++) { input[i] = rand_vec(counts[i], 1.f); in[i] = upload(input[i], counts[i]); }
+            ds4_gpu_tensor *q = upload(NULL, T * H * D), *gate = upload(NULL, T * H * D);
+            ds4_gpu_tensor *iq = upload(NULL, T * Hi * Di);
+            const uint64_t row_bytes[3] = {Hkv * D * 2u, Hkv * D * 2u, Di * 4u};
+            ds4_gpu_tensor *back[2][3], *cache[2][3];
+            unsigned char *seed[3], *got[3], *want[3];
+            for (unsigned i = 0; i < 3u; i++) {
+                const uint64_t bytes = cap * row_bytes[i] + 2u * guard;
+                seed[i] = malloc((size_t)bytes); got[i] = malloc((size_t)bytes); want[i] = malloc((size_t)bytes);
+                require_ok(seed[i] && got[i] && want[i], "MTP cache byte buffers");
+                memset(seed[i], 0x55 + (int)i, (size_t)bytes);
+                for (unsigned side = 0; side < 2u; side++) {
+                    back[side][i] = ds4_gpu_tensor_alloc(bytes);
+                    cache[side][i] = ds4_gpu_tensor_view(back[side][i], guard, cap * row_bytes[i]);
+                    require_ok(back[side][i] && cache[side][i], "guarded MTP cache allocation");
+                }
+            }
+            for (unsigned where = 0; where < 2u; where++) {
+                const uint32_t pos = where ? cap - T : 3u;
+                for (unsigned side = 0; side < 2u; side++) for (unsigned i = 0; i < 3u; i++)
+                    require_ok(ds4_gpu_tensor_write(back[side][i], 0, seed[i], cap * row_bytes[i] + 2u * guard),
+                               "poison complete MTP cache and guards");
+                require_ok(ds4_gpu_begin_commands() &&
+                    ds4_gpu_qwen4_attn_prep_tensor(q, gate, cache[0][0], cache[0][1], iq, cache[0][2],
+                        in[0], in[1], in[2], in[3], in[4], pos3, a->base, a->size, gq, gk, giq,
+                        T, H, Hkv, D, 64u, Hi, Di, pos, cap, 10000000.f, 1.e-6f) &&
+                    ds4_gpu_qwen4_attn_cache_prep_tensor(cache[1][0], cache[1][1], cache[1][2],
+                        in[1], in[2], in[4], pos3, a->base, a->size, gk,
+                        T, Hkv, D, 64u, Di, pos, cap, 10000000.f, 1.e-6f) &&
+                    ds4_gpu_end_commands(), "full and cache-only attention preparation");
+                for (unsigned i = 0; i < 3u; i++) {
+                    const uint64_t bytes = cap * row_bytes[i] + 2u * guard;
+                    const uint64_t begin = guard + pos * row_bytes[i], end = begin + T * row_bytes[i];
+                    require_ok(ds4_gpu_tensor_read(back[0][i], 0, want[i], bytes) &&
+                               ds4_gpu_tensor_read(back[1][i], 0, got[i], bytes), "MTP cache comparison read");
+                    require_ok(!memcmp(got[i], want[i], (size_t)bytes), "MTP K/V/IK bitwise full-prep oracle");
+                    require_ok(!memcmp(got[i], seed[i], (size_t)begin) &&
+                               !memcmp(got[i] + end, seed[i] + end, (size_t)(bytes - end)),
+                               "MTP cache untouched prefix, suffix and allocation guards");
+                    require_ok(memcmp(got[i] + begin, seed[i] + begin, (size_t)(end - begin)) != 0,
+                               "MTP cache rows actually written");
+                }
+                /* Reuse the full-prep oracle, but poison every destination
+                 * again so omitted or misnumbered writes cannot pass. */
+                const uint64_t q_count = (uint64_t)T * H * D;
+                const uint64_t iq_count = (uint64_t)T * Hi * Di;
+                const float sentinel = 127.25f;
+                float *want_q = download(q, q_count), *want_gate = download(gate, q_count);
+                require_ok(ds4_gpu_tensor_fill_f32(q, sentinel, q_count) &&
+                           ds4_gpu_tensor_fill_f32(gate, sentinel, q_count) &&
+                           ds4_gpu_tensor_fill_f32(iq, sentinel, iq_count), "dense-prefix output sentinels");
+                for (unsigned i = 0; i < 3u; i++)
+                    require_ok(ds4_gpu_tensor_write(back[1][i], 0, seed[i], cap * row_bytes[i] + 2u * guard),
+                               "reset dense-prefix cache and guards");
+                require_ok(ds4_gpu_begin_commands() &&
+                    ds4_gpu_qwen4_attn_prep_tensor(q, gate, cache[1][0], cache[1][1], iq, cache[1][2],
+                        in[0], in[1], in[2], in[3], in[4], pos3, a->base, a->size, gq, gk, giq,
+                        T, H, Hkv, D, 64u, 0u, Di, pos, cap, 10000000.f, 1.e-6f) &&
+                    ds4_gpu_end_commands(), "attention preparation with zero indexer heads");
+                float *got_q = download(q, q_count), *got_gate = download(gate, q_count);
+                float *got_iq = download(iq, iq_count);
+                check_exact_f32("dense-prefix Q full-prep oracle", got_q, want_q, q_count);
+                check_exact_f32("dense-prefix gate full-prep oracle", got_gate, want_gate, q_count);
+                for (uint64_t i = 0; i < iq_count; i++)
+                    require_ok(got_iq[i] == sentinel, "dense-prefix indexer query output stays untouched");
+                for (unsigned i = 0; i < 3u; i++) {
+                    const uint64_t bytes = cap * row_bytes[i] + 2u * guard;
+                    require_ok(ds4_gpu_tensor_read(back[1][i], 0, got[i], bytes), "dense-prefix cache read");
+                    require_ok(!memcmp(got[i], want[i], (size_t)bytes),
+                               "dense-prefix K/V/IK and guards match full prep bitwise");
+                }
+                free(got_iq); free(got_gate); free(got_q); free(want_gate); free(want_q);
+            }
+            require_ok(!ds4_gpu_qwen4_attn_cache_prep_tensor(cache[1][0], cache[1][0], cache[1][2],
+                in[1], in[2], in[4], pos3, a->base, a->size, gk, T, Hkv, D, 64u, Di, 3u, cap, 1.e7f, 1.e-6f),
+                "MTP cache rejects overlapping K/V outputs");
+            require_ok(!ds4_gpu_qwen4_attn_cache_prep_tensor(cache[1][0], cache[1][1], cache[1][2],
+                in[1], in[2], in[4], pos3, a->base, a->size, gk, T, Hkv, D, 64u, Di, cap, cap, 1.e7f, 1.e-6f),
+                "MTP cache rejects an out-of-range row");
+            require_ok(!ds4_gpu_qwen4_attn_cache_prep_tensor(cache[1][0], cache[1][1], cache[1][2],
+                in[1], in[2], in[4], pos3, a->base, a->size, gk, T, Hkv, D, 63u, Di, 3u, cap, 1.e7f, 1.e-6f),
+                "MTP cache rejects odd rotary width");
+            for (unsigned i = 0; i < 5u; i++) {
+                float *unchanged = download(in[i], counts[i]);
+                check_exact_f32("MTP cache input remains unchanged", unchanged, input[i], counts[i]);
+                free(unchanged); free(input[i]); ds4_gpu_tensor_free(in[i]);
+            }
+            for (unsigned i = 0; i < 3u; i++) {
+                for (unsigned side = 0; side < 2u; side++) {
+                    ds4_gpu_tensor_free(cache[side][i]); ds4_gpu_tensor_free(back[side][i]);
+                }
+                free(want[i]); free(got[i]); free(seed[i]);
+            }
+            ds4_gpu_tensor_free(iq); ds4_gpu_tensor_free(gate); ds4_gpu_tensor_free(q);
+            printf("  Attention prep T=%u rope=%u: cache-only and zero-indexer-head outputs, guards and inputs exact\n",
+                   T, rope);
+        }
+    }
+    uint32_t unchanged[cap][4];
+    require_ok(ds4_gpu_tensor_read(pos3, 0, unchanged, sizeof(unchanged)) &&
+               !memcmp(positions, unchanged, sizeof(positions)), "MTP cache positions remain unchanged");
+    ds4_gpu_qwen4_set_rope(NULL, 0u, 1.f);
+    ds4_gpu_tensor_free(pos3);
+}
+
+static void test_mtp_project(arena_t *a) {
+    enum { E = 2560, hc = 4, guard = 13 };
+    const uint32_t width = 2u * E, blocks = width / 32u;
+    const uint64_t weight_bytes = (uint64_t)E * blocks * 34u;
+    double *shadow = NULL;
+    const uint64_t finite_off = arena_q8_0(a, E, width, &shadow, .05f); free(shadow);
+    const uint64_t special_off = arena_alloc(a, weight_bytes);
+    memcpy(a->base + special_off, a->base + finite_off, (size_t)weight_bytes);
+    /* Non-finite scales occur once in each half. Even an inactive half must
+     * retain zero*Inf/NaN behavior; it cannot blindly skip those blocks. */
+    const uint16_t scales[] = {0x7c00u, 0xfc00u, 0x7e00u, 0xfe00u};
+    for (unsigned r = 0; r < 4u; r++) {
+        const uint64_t block = (uint64_t)r * blocks + (r & 1u ? E / 32u : 0u);
+        memcpy(a->base + special_off + block * 34u, scales + r, sizeof(scales[r]));
+    }
+    const char *env_name = "DS4_METAL_Q8_MV_EXT_MAX_TOKENS";
+    const char *incoming = getenv(env_name);
+    char *saved = incoming ? strdup(incoming) : NULL;
+    require_ok(!incoming || saved, "save EH matvec threshold");
+    for (uint32_t T = 1u; T <= 3u; T++) {
+        const uint32_t rows = T * (hc + 1u);
+        const uint64_t input_n = (uint64_t)rows * width, output_n = (uint64_t)rows * E;
+        float *cat = calloc((size_t)input_n, sizeof(float));
+        float *want = malloc((size_t)(output_n + guard) * sizeof(float));
+        float *got = malloc((size_t)(output_n + guard) * sizeof(float));
+        require_ok(cat && want && got, "EH projection comparison allocation");
+        ds4_gpu_tensor *x = upload(NULL, input_n), *ref = upload(NULL, output_n + guard);
+        ds4_gpu_tensor *out = upload(NULL, output_n + guard);
+        for (unsigned mode = 0; mode < 4u; mode++) {
+            for (uint32_t r = 0; r < rows; r++) {
+                const uint32_t active = r % (hc + 1u) ? E : 0u;
+                for (uint32_t c = 0; c < width; c++) {
+                    const bool nonzero = c >= active && c < active + E;
+                    cat[(uint64_t)r * width + c] = mode == 1u ? 0.f : mode == 2u ?
+                        ((c + r) & 1u ? -0.f : 0.f) : nonzero ? frand() : 0.f;
+                }
+            }
+            require_ok(ds4_gpu_tensor_write(x, 0, cat, input_n * sizeof(float)), "EH zero-half input");
+            const uint64_t off = mode == 3u ? special_off : finite_off;
+            for (unsigned fallback = 0; fallback < 2u; fallback++) {
+                require_ok(setenv(env_name, fallback ? "2" : "16", 1) == 0, "select EH matvec/fallback path");
+                require_ok(ds4_gpu_tensor_fill_f32(ref, 127.25f, output_n + guard) &&
+                    ds4_gpu_tensor_fill_f32(out, 127.25f, output_n + guard) &&
+                    ds4_gpu_begin_commands() &&
+                    ds4_gpu_qwen4_matmul_q8_0_tensor(ref, a->base, a->size, off, width, E, x, rows) &&
+                    ds4_gpu_qwen4_mtp_project_tensor(out, x, a->base, a->size, off, E, hc, T) &&
+                    ds4_gpu_end_commands() &&
+                    ds4_gpu_tensor_read(ref, 0, want, (output_n + guard) * sizeof(float)) &&
+                    ds4_gpu_tensor_read(out, 0, got, (output_n + guard) * sizeof(float)),
+                    "original and zero-skipping EH projection");
+                unsigned special = 0;
+                for (uint64_t i = 0; i < output_n + guard; i++) {
+                    uint32_t a_bits, b_bits;
+                    memcpy(&a_bits, got + i, sizeof(a_bits)); memcpy(&b_bits, want + i, sizeof(b_bits));
+                    if ((b_bits & 0x7fffffffu) > 0x7f800000u) {
+                        require_ok((a_bits & 0x7fffffffu) > 0x7f800000u, "EH preserves NaN classification");
+                        special++;
+                    } else {
+                        require_ok(a_bits == b_bits, "EH finite/Inf output and signed-zero bits");
+                        special += (b_bits & 0x7fffffffu) == 0x7f800000u;
+                    }
+                }
+                require_ok(mode == 3u ? special > 0u : special == 0u, "EH exceptional scales actually exercised");
+                for (uint64_t i = output_n; i < output_n + guard; i++)
+                    require_ok(got[i] == 127.25f, "EH projection allocation guard");
+            }
+            float *unchanged = download(x, input_n);
+            require_ok(!memcmp(unchanged, cat, (size_t)input_n * sizeof(float)), "EH input including zeros remains unchanged");
+            free(unchanged);
+        }
+        require_ok(!ds4_gpu_qwen4_mtp_project_tensor(out, x, a->base, a->size, finite_off, E, hc, 0u),
+                   "EH rejects zero tokens");
+        ds4_gpu_tensor_free(out); ds4_gpu_tensor_free(ref); ds4_gpu_tensor_free(x);
+        free(got); free(want); free(cat);
+        printf("  MTP EH T=%u: full Q8 oracle, zero/signed-zero, non-finite scales and fallback exact\n", T);
+    }
+    require_ok((saved ? setenv(env_name, saved, 1) : unsetenv(env_name)) == 0, "restore EH matvec threshold");
+    free(saved);
+}
+
 /* MTP input staging: cat rows [rms(e)*g_e | 0] and [0 | rms(R_s)*g_h_s]
  * (full-row or per-stream RMS), then R_out = proj[0] + proj[1+s]. */
 static void test_mtp(arena_t *a, uint32_t E, uint32_t hc) {
@@ -3881,6 +4179,8 @@ static int bench_p_router_f32(void *ud) { bench_ctx *c = ud; return ds4_gpu_matm
 static int bench_p_router_mm(void *ud) { bench_ctx *c = ud; return ds4_gpu_qwen4_dense_mm_tensor(c->t[19], c->t[18], c->a->base, c->a->size, c->off[11], 0u, 256, 2560, 512); }
 static int bench_p_topk(void *ud) { bench_ctx *c = ud; return ds4_gpu_qwen4_router_topk_tensor(c->t[16], c->t[1], c->t[19], c->t[18], c->a->base, c->a->size, c->off[2], 0u, 2560, c->t[17], 256, 512, 10); }
 static int bench_p_hc_norm(void *ud) { bench_ctx *c = ud; return ds4_gpu_qwen4_hc_norm_tensor(c->t[1], c->t[3], c->t[19], c->a->base, c->a->size, c->off[2], c->off[4], 1u, 256, 2560, 4, 4, 1e-6f); }
+static int bench_p_hc_combine256(void *ud) { bench_ctx *c = ud; return ds4_gpu_qwen4_hc_combine_tensor(c->t[19], c->t[18], c->t[3], 256, 2560, 4); }
+static int bench_p_hc_cn_rows(void *ud) { bench_ctx *c = ud; return ds4_gpu_qwen4_hc_combine_norm_rows_tensor(c->t[19], c->t[1], c->t[3], c->t[18], c->t[22], c->a->base, c->a->size, c->off[2], c->off[4], 1u, 256, 2560, 4, 4, 1e-6f); }
 static int bench_p_hc_down_f16(void *ud) { bench_ctx *c = ud; return ds4_gpu_matmul_f16_tensor(c->t[17], c->a->base, c->a->size, c->off[3], 10240, 320, c->t[1], 256); }
 static int bench_p_hc_down_mm(void *ud) { bench_ctx *c = ud; return ds4_gpu_qwen4_dense_mm_tensor(c->t[17], c->t[1], c->a->base, c->a->size, c->off[3], 1u, 256, 10240, 320); }
 static int bench_p_hc_up_f16(void *ud) { bench_ctx *c = ud; return ds4_gpu_matmul_f16_tensor(c->t[1], c->a->base, c->a->size, c->off[5], 320, 10240, c->t[17], 256); }
@@ -4113,6 +4413,8 @@ static void bench_dispatch(arena_t *a) {
     bench_run("router f32 512x2560 T=256 (dense mm)", bench_p_router_mm, &c, 20);
     bench_run("router_topk T=256", bench_p_topk, &c, 20);
     bench_run("hc_norm T=256", bench_p_hc_norm, &c, 20);
+    bench_run("hc_combine T=256", bench_p_hc_combine256, &c, 20);
+    bench_run("hc combine+norm rows T=256", bench_p_hc_cn_rows, &c, 20);
     bench_run("hc down f16 320x10240 T=256 (DS4)", bench_p_hc_down_f16, &c, 20);
     bench_run("hc down f16 320x10240 T=256 (dense mm)", bench_p_hc_down_mm, &c, 20);
     bench_run("hc up f16 10240x320 T=256 (DS4)", bench_p_hc_up_f16, &c, 20);
@@ -4407,7 +4709,6 @@ int main(void) {
         munmap(arena.base, arena.size);
         return 0;
     }
-#ifdef __APPLE__
     if (run_prep) {
         test_attention_cache_prep(&arena);
         ds4_gpu_cleanup();
@@ -4415,19 +4716,9 @@ int main(void) {
         puts("all Qwen attention preparation kernel tests passed");
         return 0;
     }
-#else
-    if (run_prep) {
-        fputs("Qwen cache-only preparation is a Metal kernel\n", stderr);
-        ds4_gpu_cleanup();
-        munmap(arena.base, arena.size);
-        return 2;
-    }
-#endif
     if (run_mtp) {
-#ifdef __APPLE__
         test_attention_cache_prep(&arena);
         test_mtp_project(&arena);
-#endif
         test_mtp(&arena, 2560u, 4u);
         test_mtp(&arena, 64u, 4u);
         ds4_gpu_cleanup();
@@ -4613,12 +4904,11 @@ int main(void) {
     test_multi_gemv(&arena, 2560, 2);
     test_multi_gemv(&arena, 64, 3);
     printf("mtp\n");
-#ifdef __APPLE__
     test_attention_cache_prep(&arena);
     test_mtp_project(&arena);
-#endif
     test_mtp(&arena, 2560, 4);
     test_mtp(&arena, 64, 4);
+    test_hc_defer_rows(&arena);
     test_hc_norm_reuse(&arena);
     test_gdn_prefill_dispatch();
     printf("all qwen4 kernel tests passed\n");

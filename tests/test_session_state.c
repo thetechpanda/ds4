@@ -290,7 +290,6 @@ static void test_text_observations(void) {
     v->token = calloc((size_t)v->n_vocab, sizeof(*v->token));
     assert(v->token);
     table_init(&v->token_to_id, v->n_vocab);
-    table_init(&v->merge_rank, 0);
     for (int i = 0; i < 256; i++) {
         char *p = bytes[i];
         utf8_put(&p, gpt2_byte_to_codepoint((uint8_t)i));
@@ -304,6 +303,7 @@ static void test_text_observations(void) {
         v->token[256+i] = (ds4_str){special[i], strlen(special[i])};
         table_put(&v->token_to_id, v->token[256+i], 256+i);
     }
+    vocab_index(v, NULL, 0);
     v->user_id = 256;
     v->observation_id = 257;
     v->tool_response_start_id = 258;
@@ -418,6 +418,62 @@ static void test_text_observations(void) {
 }
 
 #ifndef DS4_NO_GPU
+static void test_dspark_rollback_misses(void) {
+    ds4_engine e = {.backend = DS4_BACKEND_METAL};
+    ds4_session *s = calloc(1, sizeof(*s));
+    assert(s);
+    s->engine = &e;
+    for (int i = 0; i < 132; i++) ds4_tokens_push(&s->checkpoint, i);
+    char err[128];
+    for (int mode = 0; mode < 6; mode++) {
+        s->checkpoint.len = 132;
+        s->checkpoint_valid = true;
+        s->dspark_rollback_start = 127;
+        s->dspark_rollback_end = 132;
+        s->dspark_draft_valid = true;
+        s->dspark_draft_len = 4;
+        /* A bad cache window makes restoration fail before submitting work. */
+        s->dspark_rollback.dspark_cache_len = 1;
+        int pos = 129;
+        if (mode == 0) pos = 127; /* No saved logits at the frontier. */
+        if (mode == 1) pos = 126; /* Before the snapshot. */
+        if (mode == 2) s->dspark_rollback_end = 131; /* Not this block. */
+        if (mode == 3) ds4_session_dspark_capture_invalidate(s);
+        if (mode == 4) {
+            ds4_spec_frontier reused;
+            s->graph.dspark_cache_len = 1;
+            assert(!spec_frontier_snapshot(&reused, s));
+            assert(s->dspark_rollback_end == 0);
+            s->graph.dspark_cache_len = 0;
+        }
+        /* mode 5 enters restore and fails: history must still be truncated. */
+        ds4_session_rewind(s, pos);
+        assert(s->checkpoint.len == pos && !s->checkpoint_valid);
+        assert(!s->dspark_rollback_end && !s->dspark_draft_valid);
+        assert(!s->dspark_draft_len && ds4_session_argmax(s) == -1);
+        for (int i = 0; i < pos; i++) assert(s->checkpoint.v[i] == i);
+    }
+    /* Both payload loaders expire the rollback handle before any other check. */
+    s->dspark_rollback_end = 132;
+    assert(ds4_session_load_payload(s, NULL, 0, err, sizeof(err)) == 1);
+    assert(s->dspark_rollback_end == 0);
+    s->dspark_rollback_end = 132;
+    assert(ds4_session_load_layer_payload(s, NULL, 0, NULL, 0, 0, 1, err, sizeof(err)) == 1);
+    assert(s->dspark_rollback_end == 0);
+    ds4_session_free(s);
+}
+
+static void test_dspark_rollback_replay_fits(void) {
+    assert(dspark_rollback_replay_fits(0, 1, 0, 1));
+    assert(!dspark_rollback_replay_fits(0, 2, 0, 1));
+    assert(dspark_rollback_replay_fits(5, 10, 128, 10));
+    assert(!dspark_rollback_replay_fits(5, 11, 128, 10));
+    assert(dspark_rollback_replay_fits(128, 138, 128, 138));
+    assert(dspark_rollback_replay_fits(129, 139, 128, 138));
+    assert(!dspark_rollback_replay_fits(129, 140, 128, 138));
+    assert(!dspark_rollback_replay_fits(200, 100, 100, 1000));
+}
+
 static void test_glm_attention_budget(void) {
     const ds4_shape saved_shape = g_ds4_shape;
     g_ds4_shape = DS4_SHAPE_GLM53;
@@ -813,17 +869,64 @@ static void test_dspark_tp_split_reserve(void) {
     g_ds4_shape = saved_shape;
 }
 
+/* A text-only tool conversation has no image state on either side, so the
+ * vision checks have nothing to compare.  The terminal rewind invalidates the
+ * KV checkpoint, and the client's following request carries only the tool
+ * output -- which is the shape that must still be served.  Gate these on
+ * checkpoint_valid and the continuation is refused with a 409 even though the
+ * history it replays is correct. */
+static void test_text_only_continuation_after_rewind(void) {
+    ds4_engine e = { .backend = DS4_BACKEND_CPU };
+    ds4_session *s = calloc(1, sizeof(*s));
+    assert(s);
+    s->engine = &e;
+    s->ctx_size = 1024;
+    for (int i = 0; i < 260; i++) ds4_tokens_push(&s->checkpoint, i);
+    s->checkpoint_valid = true;
+    assert(s->checkpoint_image_count == 0);
+    assert(ds4_session_rebase_vision_state(s, NULL, 0));
+    assert(ds4_session_vision_prefix_matches(s, NULL, 0));
+
+    ds4_session_rewind(s, 128);
+    assert(!s->checkpoint_valid);
+    assert(s->checkpoint_image_count == 0);
+    assert(ds4_session_rebase_vision_state(s, NULL, 0));
+    assert(ds4_session_vision_prefix_matches(s, NULL, 0));
+
+    /* The zero-image shortcut must not weaken the guard: a checkpoint that does
+     * hold an image still refuses a request that supplies none. */
+    ds4_vision_identity stored = {
+        .token_start = 200, .token_count = 4, .fingerprint = {7}};
+    s->checkpoint_images = &stored;
+    s->checkpoint_image_count = 1;
+    assert(!ds4_session_rebase_vision_state(s, NULL, 0));
+    assert(!ds4_session_vision_prefix_matches(s, NULL, 0));
+
+    /* ...and a request that supplies one is still gated on the checkpoint. */
+    ds4_vision_span span = {
+        .token_start = 0, .embedding = {.token_count = 4, .fingerprint = {7}}};
+    assert(!ds4_session_rebase_vision_state(s, &span, 1));
+    assert(!ds4_session_vision_prefix_matches(s, &span, 1));
+
+    s->checkpoint_images = NULL;
+    s->checkpoint_image_count = 0;
+    ds4_session_free(s);
+}
+
 int main(void) {
     test_dspark_tp_verify_flags();
     test_dspark_tp_split_reserve();
     test_vision_prefix();
     test_vision_fingerprint_prefix();
+    test_text_only_continuation_after_rewind();
     test_rewind();
     test_session_memory();
     test_payload_tokens();
     test_snapshot_bytes();
     test_text_observations();
 #ifndef DS4_NO_GPU
+    test_dspark_rollback_misses();
+    test_dspark_rollback_replay_fits();
     test_glm_attention_budget();
     test_glm_mtp_boundary();
 #ifdef __APPLE__

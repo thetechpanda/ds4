@@ -28,6 +28,8 @@
 /tests/test_metal_tp_spec
 /tests/test_metal_tp_cancel
 /tests/test_metal_moe_prefill
+/tests/test_metal_q2_decode_exact
+/tests/test_metal_q8_decode_shape
 /tests/test_metal_ssd_experts
 /tests/test_metal_ssd_reuse
 /tests/test_metal_command_memory
@@ -45,6 +47,7 @@
 /tests/test_cuda_dspark_moe
 /tests/test_session_state
 /tests/test_session_state_gpu
+/tests/test_tokenizer
 /tests/test_tp_commands
 /tests/test_tp_rdma
 /tests/test_tp_tcp
@@ -94,6 +97,7 @@
 /tests/test_deepseek4_vision_image
 /tests/test_image_decode
 /tests/test_deepseek41_metal
+/tests/test_fp8_kv_max
 /tests/test_deepseek41_cuda
 /tests/test_cuda_q8_rows
 /tests/test_cuda_reductions
@@ -103,10 +107,14 @@
 /tests/test_cuda_ssd_repack
 /tests/test_deepseek41_gguf
 /tests/test_qwen4_ngrams
+/tests/test_chat_markers
 /tests/test_qwen4_ngram_state
 /tests/test_qwen4_mtp_prefill
 /tests/test_qwen4_mtp_policy
 /tests/test_qwen4_ple_prefetch
+/tests/test_qwen4_mtp_prefill
+/tests/test_qwen4_mtp_policy
+/tests/test_qwen_tool_disk_key
 /tests/test_deepseek41_graph
 /tests/test_v41_indexer_score
 /tests/test_deepseek41_prefill
@@ -128,7 +136,11 @@ __pycache__/
 /tests/test_metal_qwen4_moe_mid
 
 /tests/test_metal_qwen4_moe_down
+/gguf-workspace
 /tests/test_metal_qwen4_mxfp4_stage
 /tests/test_metal_q8_gemv_reference
 /tests/test_metal_qwen4_moe_half
 /tests/test_qwen4_resident_arithmetic
+/tests/test_kvstore_near_tail
+/tests/test_qwen4_prompt_checkpoint
+/tests/test_q8_row_batch
