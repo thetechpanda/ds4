@@ -1,0 +1,462 @@
+diff --git a/.gitignore b/.gitignore
+index aa51705171f31a4ce2f2bac72feadb41b04b53bb..f88aae504a80b0a68cb8d0a3559e6cfd9a2114c6 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -141,3 +141,4 @@ __pycache__/
+ /tests/test_qwen4_resident_arithmetic
+ /tests/test_kvstore_near_tail
+ /tests/test_qwen4_prompt_checkpoint
++/tests/test_q8_row_batch
+diff --git a/Makefile b/Makefile
+index 9e2801c369ee6e38016889c9f1a86e2b8b346b29..4191fb7c05980f342ec1cbcafee9deadf64011a3 100644
+--- a/Makefile
++++ b/Makefile
+@@ -329,6 +329,16 @@ tests/test_q8_prefill_variants: tests/test_q8_prefill_variants.o $(CORE_OBJS)
+ test-q8-prefill-variants: tests/test_q8_prefill_variants
+ 	./tests/test_q8_prefill_variants
+ 
++tests/test_q8_row_batch.o: tests/test_q8_row_batch.c ds4_gpu.h
++	$(CC) $(CFLAGS) -fno-fast-math -I. -c -o $@ $<
++
++tests/test_q8_row_batch: tests/test_q8_row_batch.o $(CORE_OBJS)
++	$(CC) $(CFLAGS) -o $@ $^ $(METAL_LDLIBS)
++
++.PHONY: test-q8-row-batch
++test-q8-row-batch: tests/test_q8_row_batch
++	./tests/test_q8_row_batch
++
+ tests/test_metal_ssd_experts.o: tests/test_metal_ssd_experts.c ds4_gpu.h
+ 	$(CC) $(CFLAGS) -fno-fast-math -I. -c -o $@ $<
+ 
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 81a7fbdaf5e5de46f81ebc617150a08227c49a63..73f08e653eed850d62af85118fa0a285d053a5c8 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -20204,8 +20204,29 @@ int ds4_gpu_matmul_q8_0_decode_rows_exact_tensor(
+         args.ne1 = (int32_t)n_rows;
+         args.nr0 = dispatch.nr0;
+ 
++        /* 2..8 exact activation rows share one weight read per threadgroup.
++         * Measured rows 2..6: out 512/1280 lose 3..21% (per-row arithmetic
++         * dominates) while out 2304+ win 10..49%, so keep the per-row kernel
++         * below 2048 output rows.  DS4_METAL_Q8_ROWS_LEGACY=1 forces the old
++         * path for A/B timing. */
++        const bool rows_kernel =
++            n_rows >= 2u && n_rows <= 8u && out_dim >= 2048u &&
++            ds4_gpu_env_bool("DS4_METAL_Q8_ROWS_LEGACY") <= 0;
++        char rows_fn[64];
++        const char *fn_name = dispatch.function_name;
++        NSUInteger row_groups = (NSUInteger)n_rows;
++        NSUInteger smem = dispatch.smem;
++        if (rows_kernel) {
++            snprintf(rows_fn, sizeof(rows_fn),
++                     "kernel_mul_mv_q8_0_f32_rows%u", n_rows);
++            fn_name = rows_fn;
++            row_groups = 1;
++            smem = 32u * (NSUInteger)dispatch.nr0 *
++                   (NSUInteger)n_rows * sizeof(float);
++        }
++
+         id<MTLComputePipelineState> pipeline =
+-            ds4_gpu_get_mul_mv_pipeline(dispatch.function_name, dispatch.nsg);
++            ds4_gpu_get_mul_mv_pipeline(fn_name, dispatch.nsg);
+         if (!pipeline) return 0;
+ 
+         int owned = 0;
+@@ -20217,12 +20238,12 @@ int ds4_gpu_matmul_q8_0_decode_rows_exact_tensor(
+         [enc setBuffer:wbuf offset:(NSUInteger)inner_offset atIndex:1];
+         [enc setBuffer:xbuf offset:ds4_gpu_tensor_offset(x) atIndex:2];
+         [enc setBuffer:outbuf offset:ds4_gpu_tensor_offset(out) atIndex:3];
+-        [enc setThreadgroupMemoryLength:dispatch.smem atIndex:0];
++        [enc setThreadgroupMemoryLength:smem atIndex:0];
+         [enc dispatchThreadgroups:
+                 MTLSizeMake(((NSUInteger)out_dim +
+                              (NSUInteger)dispatch.nr0 - 1u) /
+                                 (NSUInteger)dispatch.nr0,
+-                            (NSUInteger)n_rows,
++                            row_groups,
+                             1)
+              threadsPerThreadgroup:
+                 MTLSizeMake(32, (NSUInteger)dispatch.nsg, 1)];
+diff --git a/metal/dense.metal b/metal/dense.metal
+index 62d0f8b05e6778139120ecd888e03178deae11a0..15df24b111ace928959ee89e6f20887f8d818995 100644
+--- a/metal/dense.metal
++++ b/metal/dense.metal
+@@ -157,6 +157,62 @@ static inline void helper_q8_mv_reduce_and_write(
+     }
+ }
+ 
++/* Reduction for the small-row Q8_0 matvec: one independent copy of the
++ * single-row simd_sum -> threadgroup -> simd_sum tree per (output row,
++ * activation row).  Keeping the tree per row is what makes every result
++ * bit-identical to kernel_mul_mv_q8_0_f32_impl. */
++template<short NR0, short NACT>
++static inline void helper_mv_reduce_and_write_rows(
++        device float * dst_f32,
++        float sumf[NR0][NACT],
++        const int r0,
++        const int r1,
++        const int ne01,
++        const int ne11,
++        const int ne0,
++        ushort tiisg,
++        ushort sgitg,
++        threadgroup char * shmem) {
++    constexpr short NW = N_SIMDWIDTH;
++
++    threadgroup float * shmem_f32[NR0][NACT];
++
++    for (short row = 0; row < NR0; ++row) {
++        for (short a = 0; a < NACT; ++a) {
++            shmem_f32[row][a] = (threadgroup float *) shmem + NW*(row*NACT + a);
++
++            if (sgitg == 0) {
++                shmem_f32[row][a][tiisg] = 0.0f;
++            }
++
++            sumf[row][a] = simd_sum(sumf[row][a]);
++        }
++    }
++
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    for (short row = 0; row < NR0; ++row) {
++        for (short a = 0; a < NACT; ++a) {
++            if (tiisg == 0) {
++                shmem_f32[row][a][sgitg] = sumf[row][a];
++            }
++        }
++    }
++
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    for (short row = 0; row < NR0; ++row) {
++        for (short a = 0; a < NACT; ++a) {
++            float tot = simd_sum(shmem_f32[row][a][tiisg]);
++
++            if (tiisg == 0 && sgitg == 0 &&
++                r0 + row < ne01 && r1 + a < ne11) {
++                dst_f32[(uint64_t)(r1 + a)*ne0 + r0 + row] = tot;
++            }
++        }
++    }
++}
++
+ template<short NR0, typename args_t, bool GLM53_KDA_OUTPUT = false>
+ void kernel_mul_mv_q8_0_f32_impl(
+         args_t args,
+@@ -289,6 +345,127 @@ kernel void kernel_mul_mv_q8_0_f32_nr4(
+     kernel_mul_mv_q8_0_f32_impl<4, constant ds4_metal_args_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
+ }
+ 
++/* Exact-row Q8_0 matvec for small decode batches (2..8 activation rows).
++ *
++ * The single-row kernel launches one threadgroup per activation row, so a
++ * broad dense projection re-reads the same weight row once per activation.
++ * This variant keeps NR0 output rows per threadgroup but evaluates NACT
++ * activation rows there, loading each 8-value weight slice once and reusing
++ * it.  Every activation row keeps the original K walk, the original
++ * per-thread accumulation order and the original reduction tree; only the
++ * weight load is shared.  The host picks NACT == rows, so each activation
++ * row appears in exactly one threadgroup. */
++template<short NR0, short NACT>
++void kernel_mul_mv_q8_0_f32_rows_impl(
++        constant ds4_metal_args_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        threadgroup  char * shmem,
++        uint3  tgpig,
++        ushort tiisg,
++        ushort sgitg) {
++    const short NSG = FC_mul_mv_nsg;
++
++    constexpr short NW = N_SIMDWIDTH;
++    constexpr short NQ = 8;
++
++    const int nb = args.ne00/QK8_0;
++
++    const int r0 = tgpig.x*NR0;
++    const int r1 = tgpig.y*NACT;
++    const int im = tgpig.z;
++
++    const uint i12 = im%args.ne12;
++    const uint i13 = im/args.ne12;
++
++    device const block_q8_0 * ax[NR0];
++    FOR_UNROLL (short row = 0; row < NR0; ++row) {
++        const uint64_t offset0 = (r0 + row)*args.nb01 + (i12/args.r2)*args.nb02 + (i13/args.r3)*args.nb03;
++
++        ax[row] = (device const block_q8_0 *) ((device char *) src0 + offset0);
++    }
++
++    float sumf[NR0][NACT];
++    FOR_UNROLL (short row = 0; row < NR0; ++row) {
++        FOR_UNROLL (short a = 0; a < NACT; ++a) {
++            sumf[row][a] = 0.f;
++        }
++    }
++
++    const short ix = tiisg/(NW/NQ);
++    const short il = tiisg%(NW/NQ);
++
++    const int ib0 = sgitg*NQ + ix;
++
++    const int act_count = args.ne11 - r1 < (int)NACT ? args.ne11 - r1 : (int)NACT;
++
++    for (int ib = ib0; ib < nb; ib += NSG*NQ) {
++        /* One weight slice per output row, reused by every activation row. */
++        int8_t qv[NR0][NQ];
++        float d[NR0];
++        FOR_UNROLL (short row = 0; row < NR0; ++row) {
++            device const int8_t * qs = ax[row][ib].qs + il*NQ;
++            FOR_UNROLL (short i = 0; i < NQ; ++i) {
++                qv[row][i] = qs[i];
++            }
++            d[row] = ax[row][ib].d;
++        }
++
++        FOR_UNROLL (short a = 0; a < NACT; ++a) {
++            if (a >= act_count) break;
++
++            const uint64_t offset1 = (r1 + a)*args.nb11 + (i12)*args.nb12 + (i13)*args.nb13;
++            device const float * yb = (device const float *) (src1 + offset1) + ib*QK8_0 + il*NQ;
++
++            float yl[NQ];
++            FOR_UNROLL (short i = 0; i < NQ; ++i) {
++                yl[i] = yb[i];
++            }
++
++            FOR_UNROLL (short row = 0; row < NR0; ++row) {
++                float sumq = 0.f;
++                FOR_UNROLL (short i = 0; i < NQ; ++i) {
++                    sumq += qv[row][i] * yl[i];
++                }
++
++                sumf[row][a] += sumq*d[row];
++            }
++        }
++    }
++
++    device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1;
++
++    helper_mv_reduce_and_write_rows<NR0, NACT>(
++        dst_f32, sumf, r0, r1, args.ne01, args.ne11, args.ne0,
++        tiisg, sgitg, shmem);
++}
++
++#define DS4_Q8_0_ROWS_KERNEL(NACT) \
++[[host_name("kernel_mul_mv_q8_0_f32_rows" #NACT)]] \
++kernel void kernel_mul_mv_q8_0_f32_rows##NACT( \
++        constant ds4_metal_args_mul_mv & args, \
++        device const char * src0, \
++        device const char * src1, \
++        device       char * dst, \
++        threadgroup  char * shmem [[threadgroup(0)]], \
++        uint3  tgpig[[threadgroup_position_in_grid]], \
++        ushort tiisg[[thread_index_in_simdgroup]], \
++        ushort sgitg[[simdgroup_index_in_threadgroup]]) { \
++    kernel_mul_mv_q8_0_f32_rows_impl<N_R0_Q8_0, NACT>( \
++        args, src0, src1, dst, shmem, tgpig, tiisg, sgitg); \
++}
++
++DS4_Q8_0_ROWS_KERNEL(2)
++DS4_Q8_0_ROWS_KERNEL(3)
++DS4_Q8_0_ROWS_KERNEL(4)
++DS4_Q8_0_ROWS_KERNEL(5)
++DS4_Q8_0_ROWS_KERNEL(6)
++DS4_Q8_0_ROWS_KERNEL(7)
++DS4_Q8_0_ROWS_KERNEL(8)
++
++#undef DS4_Q8_0_ROWS_KERNEL
++
+ // Q8_0 matvec whose output is this rank's TP partial in its slab slot: same
+ // K walk and reduction tree as kernel_mul_mv_q8_0_f32_impl, plus the checked
+ // poll-gate flag published by the last-arriving threadgroup (see
+diff --git a/tests/test_q8_row_batch.c b/tests/test_q8_row_batch.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..28b658e1289004dd805818cbc9d8eca88ebd727e
+--- /dev/null
++++ b/tests/test_q8_row_batch.c
+@@ -0,0 +1,181 @@
++/*
++ * Q8_0 exact-row batch matvec gate.
++ *
++ * ds4_gpu_matmul_q8_0_decode_rows_exact_tensor() serves 2..8 activation rows
++ * (DSpark verification and other small exact batches).  This test pins the
++ * contract that every row matches the single-row kernel bit for bit, for odd
++ * output dimensions (the final NR0 tile is partial) and for K sizes that do
++ * not fill a whole NSG*NQ block window.
++ */
++#define _DARWIN_C_SOURCE
++#include "ds4_gpu.h"
++
++#include <math.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++static void require_ok(int ok, const char *what) {
++    if (!ok) {
++        fprintf(stderr, "Q8 row batch test failed: %s\n", what);
++        exit(1);
++    }
++}
++
++static uint32_t test_seed = 0x5eed1234u;
++
++static uint32_t rnd(void) {
++    test_seed ^= test_seed << 13;
++    test_seed ^= test_seed >> 17;
++    test_seed ^= test_seed << 5;
++    return test_seed;
++}
++
++static uint64_t align_up(uint64_t value, uint64_t alignment) {
++    return (value + alignment - 1u) / alignment * alignment;
++}
++
++static void fill_weights(void *map, uint64_t weight_bytes) {
++    uint8_t *p = (uint8_t *)map;
++    for (uint64_t off = 0; off < weight_bytes; off += 34u) {
++        /* Finite positive half scales in a narrow, exact-power-of-two band. */
++        const uint16_t scale = (uint16_t)(0x1800u + (rnd() % 32u) * 0x100u);
++        memcpy(p + off, &scale, sizeof(scale));
++        for (unsigned i = 2; i < 34; i++) p[off + i] = (uint8_t)(rnd() & 0xffu);
++    }
++}
++
++static void run_shape(uint32_t in_dim, uint32_t out_dim) {
++    const uint64_t blocks = in_dim / 32u;
++    const uint64_t row_bytes = blocks * 34u;
++    const uint64_t weight_bytes = (uint64_t)out_dim * row_bytes;
++    const uint64_t page = (uint64_t)sysconf(_SC_PAGESIZE);
++    const uint64_t map_bytes = align_up(weight_bytes + row_bytes, page);
++
++    void *map = NULL;
++    require_ok(posix_memalign(&map, (size_t)page, (size_t)map_bytes) == 0,
++               "posix_memalign model map");
++    memset(map, 0, (size_t)map_bytes);
++    fill_weights(map, weight_bytes);
++    require_ok(ds4_gpu_set_model_map(map, map_bytes) != 0, "set model map");
++
++    for (uint32_t rows = 1; rows <= 8; rows++) {
++        const uint64_t x_floats = (uint64_t)rows * in_dim;
++        const uint64_t out_floats = (uint64_t)rows * out_dim;
++        const uint64_t guard_floats = 64u;
++        ds4_gpu_tensor *x = ds4_gpu_tensor_alloc(x_floats * sizeof(float));
++        ds4_gpu_tensor *ref = ds4_gpu_tensor_alloc((out_floats + guard_floats) * sizeof(float));
++        ds4_gpu_tensor *act = ds4_gpu_tensor_alloc((out_floats + guard_floats) * sizeof(float));
++        require_ok(x && ref && act, "tensor alloc");
++
++        float *input = (float *)malloc((size_t)(x_floats * sizeof(float)));
++        float *ref_host = (float *)malloc((size_t)((out_floats + guard_floats) * sizeof(float)));
++        float *act_host = (float *)malloc((size_t)((out_floats + guard_floats) * sizeof(float)));
++        require_ok(input && ref_host && act_host, "host alloc");
++
++        for (uint64_t i = 0; i < x_floats; i++)
++            input[i] = (float)((int)(rnd() % 2049u) - 1024) / 1024.0f;
++        require_ok(ds4_gpu_tensor_write(x, 0, input, x_floats * sizeof(float)) != 0,
++                   "write activations");
++        require_ok(ds4_gpu_tensor_fill_f32(ref, NAN, out_floats + guard_floats) != 0,
++                   "fill ref guard");
++        require_ok(ds4_gpu_tensor_fill_f32(act, NAN, out_floats + guard_floats) != 0,
++                   "fill act guard");
++
++        /* Reference: the ordinary single-row kernel, once per activation row. */
++        for (uint32_t r = 0; r < rows; r++) {
++            ds4_gpu_tensor *xr = ds4_gpu_tensor_view(
++                    x, (uint64_t)r * in_dim * sizeof(float),
++                    (uint64_t)in_dim * sizeof(float));
++            ds4_gpu_tensor *orr = ds4_gpu_tensor_view(
++                    ref, (uint64_t)r * out_dim * sizeof(float),
++                    (uint64_t)out_dim * sizeof(float));
++            require_ok(xr && orr, "row views");
++            require_ok(ds4_gpu_matmul_q8_0_tensor(
++                    orr, map, map_bytes, 0, in_dim, out_dim, xr, 1) != 0,
++                    "single-row reference");
++            ds4_gpu_tensor_free(xr);
++            ds4_gpu_tensor_free(orr);
++        }
++
++        /* Actual: the exact-row batch entry point. */
++        require_ok(ds4_gpu_matmul_q8_0_decode_rows_exact_tensor(
++                act, map, map_bytes, 0, in_dim, out_dim, x, rows) != 0,
++                "row batch matvec");
++
++        require_ok(ds4_gpu_tensor_read(
++                ref, 0, ref_host, (out_floats + guard_floats) * sizeof(float)) != 0,
++                "read ref");
++        require_ok(ds4_gpu_tensor_read(
++                act, 0, act_host, (out_floats + guard_floats) * sizeof(float)) != 0,
++                "read act");
++
++        for (uint32_t r = 0; r < rows; r++) {
++            const uint64_t base = (uint64_t)r * out_dim;
++            for (uint32_t i = 0; i < out_dim; i++) {
++                if (memcmp(&ref_host[base + i], &act_host[base + i],
++                           sizeof(float)) != 0) {
++                    fprintf(stderr,
++                            "Mismatch in=%u out=%u rows=%u row=%u col=%u "
++                            "ref=%.9g act=%.9g\n",
++                            in_dim, out_dim, rows, r, i,
++                            (double)ref_host[base + i],
++                            (double)act_host[base + i]);
++                    exit(1);
++                }
++            }
++        }
++        for (uint64_t i = out_floats; i < out_floats + guard_floats; i++) {
++            require_ok(isnan(ref_host[i]) && isnan(act_host[i]),
++                       "output guard overwritten");
++        }
++
++        ds4_gpu_tensor_free(x);
++        ds4_gpu_tensor_free(ref);
++        ds4_gpu_tensor_free(act);
++        free(input);
++        free(ref_host);
++        free(act_host);
++    }
++
++    printf("PASS Q8_0 row batch in=%u out=%u rows=1..8\n", in_dim, out_dim);
++    free(map);
++}
++
++int main(void) {
++    require_ok(ds4_gpu_init() != 0, "Metal init");
++
++    static const struct {
++        uint32_t in_dim;
++        uint32_t out_dim;
++    } shapes[] = {
++        {  32,    1},
++        {  32,    3},
++        {  64,    5},
++        {  96,    7},
++        { 128,   17},
++        { 160,   31},
++        { 256,   63},
++        { 512,   65},
++        {1024,  127},
++        {2560,  129},
++        {4096,  513},
++        {2560, 4097},
++        /* The host enables the shared-load kernel at out_dim >= 2048.  Cover
++         * the real V4.1 projection shapes, the partial last tile, and K
++         * smaller than one NSG*NQ block window. */
++        {1280, 32768},
++        {2304,  5120},
++        {5120,  2304},
++        {  32,  4097},
++        {  96,  2304},
++    };
++
++    for (unsigned i = 0; i < sizeof(shapes) / sizeof(shapes[0]); i++)
++        run_shape(shapes[i].in_dim, shapes[i].out_dim);
++
++    ds4_gpu_cleanup();
++    return 0;
++}
