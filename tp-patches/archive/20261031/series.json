@@ -1,0 +1,303 @@
+{
+  "version": 1,
+  "base": "c97964b8aa77034a8e17afb10ca7a686c40ab511",
+  "target_tree": "072ba38b37850f9f364c68799b8db50d7a21c243",
+  "steps": [
+    {
+      "kind": "local",
+      "file": "0001-local-bundle-before-pr1147.patch",
+      "sha256": "5b0e843220b47e544003ad0abed0d03516cdee29f5eb66cdf51a5c69a29712ca",
+      "tree": "2ac9873416876607e03d8a68e0d34938f4d29d23",
+      "through": "7c53feea67b94bb8af3cb935200dec13bddae459",
+      "role": "local-bundle",
+      "reason": "Retained local feature and fix commits before the next PR source step"
+    },
+    {
+      "kind": "remote",
+      "pr": 1147,
+      "commit": "7172b249a8bbcf1df069b06f7596f3edbae54e0c",
+      "head_at_audit": "7172b249a8bbcf1df069b06f7596f3edbae54e0c",
+      "tree": "e02fcea731850f047d1accd0bdbdecacc46c2711",
+      "local_equivalent": "2d65a5f643c618004668a8d004011f6d80b38b63"
+    },
+    {
+      "kind": "local",
+      "file": "0003-local-bundle-before-pr1177.patch",
+      "sha256": "524cd1856a6ccabf8af0b89fbd23d635407de9f572a307a8580ecd27e5f21177",
+      "tree": "632d24c4c8b96e8ca811cbab45c0c2bde28d4ef1",
+      "through": "a591c2cab884b08b9eeebe0aa775fd1e638f7e0c",
+      "role": "local-bundle",
+      "reason": "Retained local feature and fix commits before the next PR source step"
+    },
+    {
+      "kind": "remote",
+      "pr": 1177,
+      "commit": "71268a1e988bcbbcf71c7cc34683c0986b2ebfe4",
+      "head_at_audit": "71268a1e988bcbbcf71c7cc34683c0986b2ebfe4",
+      "tree": "dc9644657c64cb48a0ed13df28345f78251b8467",
+      "local_equivalent": "169ce44ad829723276ad590820feb08178932345"
+    },
+    {
+      "kind": "local",
+      "file": "0005-local-bundle-before-pr1156.patch",
+      "sha256": "4038c95b24b4851c1340eb6117a7c685d2a9d14efe624f3e907423364bf8b68a",
+      "tree": "0d1df3ae85528122254cd975fbd898f99faee771",
+      "through": "c1bd1e17382ac7e0e444dc88b6b6403e9cd1183d",
+      "role": "local-bundle",
+      "reason": "Retained local feature and fix commits before the next PR source step"
+    },
+    {
+      "kind": "remote",
+      "pr": 1156,
+      "commit": "f63ae1d8b691e3789ba6e3762cbbc2b26e199451",
+      "head_at_audit": "f63ae1d8b691e3789ba6e3762cbbc2b26e199451",
+      "tree": "ad7a8354d768fd8d346358f42a564f01bb19815b",
+      "local_equivalent": "e70ad9eedf1bd70fda276f46deb25f7331e9b581"
+    },
+    {
+      "kind": "local",
+      "file": "0007-local-bundle-before-pr1175.patch",
+      "sha256": "ea649261b7f9383585de97843f05026e05a8dde49ea2b4915678947629135531",
+      "tree": "a8a8cb92a6ab70675d3e78c949d9a069de3d4382",
+      "through": "62efcd9fdfcfe914241f1f1b3a77369f4092f9b5",
+      "role": "local-bundle",
+      "reason": "Retained local feature and fix commits before the next PR source step"
+    },
+    {
+      "kind": "remote",
+      "pr": 1175,
+      "commit": "bc41bb517bff6177bdb9183dcbd50d335db20efd",
+      "head_at_audit": "4e113c7a742bd40f15ffa508a6204f0f3b2c9411",
+      "tree": "c5a2f7c196eecf2f7150275db5b7cb1dbfe26959",
+      "local_equivalent": "c747f239cba3707e47e8ae9494031511856d4ca4"
+    },
+    {
+      "kind": "local",
+      "file": "0009-local-bundle-before-pr1169.patch",
+      "sha256": "c1223927eb4a735890f29f6265277a2a6ac8de176c7aa4482632eee4a662df42",
+      "tree": "8547e0c22464358be8be7c3fbb1ac473bfa03060",
+      "through": "97ba95121605e1fccf3fea9671b9b4e39cb21603",
+      "role": "local-bundle",
+      "reason": "Retained local feature and fix commits before the next PR source step"
+    },
+    {
+      "kind": "remote",
+      "pr": 1169,
+      "commit": "83b3e88ab81b160ae5a01c978284430242601535",
+      "head_at_audit": "83b3e88ab81b160ae5a01c978284430242601535",
+      "tree": "6b6f2b6089df9f8889516c5873665f55f6913174",
+      "local_equivalent": "6173a4a5f070403d7a525869ad7eb29e3fbe0135"
+    },
+    {
+      "kind": "local",
+      "role": "bug-fix",
+      "reason": "Restore tests after the rebase",
+      "file": "0011-fix-post-rebase-tests.patch",
+      "sha256": "14c8e9fa8c3815f02e3002cf9f2f10ec1cd64c7db24b94c21232353ea8800146",
+      "tree": "a065456bc51e9211ab34ca2274a54ccc60faee21",
+      "through": "dfdffb63cb2563ecae451963962c9c479e9a29fc"
+    },
+    {
+      "kind": "local",
+      "role": "optimization",
+      "reason": "Reuse Q8 weights for decode rows",
+      "file": "0012-opt-q8-row-reuse.patch",
+      "sha256": "f3db74e84bb2b352fab04e07fdce6956df3c755c97e8cfaeca2847ad6b162826",
+      "tree": "eb814cac21bca51b4374390bd57c2215b48c39d7",
+      "through": "94fe50a5c86327fe053ecfaf3c9825ab57208f94"
+    },
+    {
+      "kind": "local",
+      "role": "bug-fix",
+      "reason": "Order MTP boundary before prefetched staging",
+      "file": "0013-fix-mtp-prefetch-boundary.patch",
+      "sha256": "70ba22dc5b584de7d07e780b46c8f98f0bbe3228793179e5df3ad6b7016cc8f1",
+      "tree": "5aeecfdbfdcdacf0c46bd088e0135f205f8586b5",
+      "through": "8769aab3e770779723384a62aa76a8dc6d164a25"
+    },
+    {
+      "kind": "local",
+      "role": "bug-fix",
+      "reason": "Link Qwen memory test with Darwin image frameworks",
+      "file": "0014-fix-qwen-memory-link.patch",
+      "sha256": "27f69786a8e27e70073efb2f953ebd9e288a26a388f86aab87c0754efa22412d",
+      "tree": "d1395360cfa61ab7bca9f0cc3f6778dac9be1e7f",
+      "through": "669977dd9f059597428c92ac2b4c22f35ac4f24c"
+    },
+    {
+      "kind": "remote",
+      "pr": 1175,
+      "commit": "4e113c7a742bd40f15ffa508a6204f0f3b2c9411",
+      "head_at_audit": "4e113c7a742bd40f15ffa508a6204f0f3b2c9411",
+      "paths": [
+        "ds4_server.c"
+      ],
+      "local_equivalent": "bd69c84cbfa8cbc3e270f3bf364ba12f9f676d85"
+    },
+    {
+      "kind": "local",
+      "role": "integration",
+      "reason": "Combine PR #1175 tests with local Responses final-answer test",
+      "file": "0016-reconcile-pr1175-tests.patch",
+      "sha256": "a91eff188c8944146e37473b2d611e9b055f618c07cd6cac3cd851d270dcd39e",
+      "tree": "a610197318361ebfc072f6627c7ce54df7615730",
+      "through": "bd69c84cbfa8cbc3e270f3bf364ba12f9f676d85"
+    },
+    {
+      "kind": "local",
+      "role": "bug-fix",
+      "reason": "Adapt PR #1059 deeper disk-cache selection to this branch",
+      "upstream_pr": 1059,
+      "upstream_commit": "0e4d448b1fd258b100a4ae2d9e9a1b6f108bb968",
+      "file": "0017-fix-longer-disk-cache-hit.patch",
+      "sha256": "d35e568735df1bfe8805ee2a2e6feea1a8c4a3d4072f7a0be7596c7a05632fd4",
+      "tree": "5e91dc329b267b6fc9017c0d2bcb48d9bb339d19",
+      "through": "68bf2b2eed34780b826b1a33027d6c142ce1758f"
+    },
+    {
+      "kind": "local",
+      "role": "feature",
+      "reason": "Add native token-mean embeddings and versioned model IDs",
+      "file": "0018-add-native-embeddings.patch",
+      "sha256": "c2ba5edb93f6db6cf4b415509acf374ab6c8e16035ebbbcb2b869fb86a9b462d",
+      "tree": "072ba38b37850f9f364c68799b8db50d7a21c243",
+      "through": "3716dcb3506051ba3cc6bb25799bb1f0f0c1f770"
+    }
+  ],
+  "tracked_heads": {
+    "1056": "8d543ecc95605e8062aaedd75261f22d557e580d",
+    "1059": "0e4d448b1fd258b100a4ae2d9e9a1b6f108bb968",
+    "1147": "7172b249a8bbcf1df069b06f7596f3edbae54e0c",
+    "1154": "a3f3744c329980324345053d19cb2dc5c40829e2",
+    "1156": "f63ae1d8b691e3789ba6e3762cbbc2b26e199451",
+    "1169": "83b3e88ab81b160ae5a01c978284430242601535",
+    "1175": "4e113c7a742bd40f15ffa508a6204f0f3b2c9411",
+    "1177": "71268a1e988bcbbcf71c7cc34683c0986b2ebfe4",
+    "1200": "06d48c0dcff4a9f47ca7e6722cc7759998d5644b",
+    "1206": "c7a0d8aac82a07ff894c631a862c2e44130198ba",
+    "1212": "a05decc495c8cf54a79a78f56ef9569c0ffc4339",
+    "1286": "ecfa7a1e060ef643de055a4a6ed79a6de96cdc41"
+  },
+  "local_fixes": [
+    {
+      "commit": "4c8757e8a664f8e88016e9b1564681a5d0877b8d",
+      "subject": "fix: tool recovery on incomplete call, more logs",
+      "step": "0001-local-bundle-before-pr1147.patch"
+    },
+    {
+      "commit": "9e6ee4eff83e558fbb3e95f33551c8ed6b7d7154",
+      "subject": "server: rewind stop-boundary draft tokens instead of leaking them",
+      "step": "0001-local-bundle-before-pr1147.patch"
+    },
+    {
+      "commit": "db930259e9d7ab63909fd20705195f9504369c37",
+      "subject": "server: serve a text-only continuation after a terminal rewind",
+      "step": "0001-local-bundle-before-pr1147.patch"
+    },
+    {
+      "commit": "cf6fb026813d1fbf92036bf0a37cfb1adacd5d6d",
+      "subject": "Harden DSpark rewind fast path against stale handles",
+      "step": "0001-local-bundle-before-pr1147.patch"
+    },
+    {
+      "commit": "cdecef751ce1826e7416cf562a3ca9c61a06b7d3",
+      "subject": "tests: fix eviction victim accounting in the live-state probe",
+      "step": "0001-local-bundle-before-pr1147.patch"
+    },
+    {
+      "commit": "2f02e84ee6159677948dcfcfaab496318c64523b",
+      "subject": "Fix batched prefill decode starvation",
+      "step": "0001-local-bundle-before-pr1147.patch"
+    },
+    {
+      "commit": "13c30abf1de3e182b17ebd74a86669baaedf93c8",
+      "subject": "Keep chat marker strings in message content out of the special-token path",
+      "step": "0001-local-bundle-before-pr1147.patch"
+    },
+    {
+      "commit": "a2e700323938fbac43e7407de118b736d25fd6e3",
+      "subject": "Fix PNG decode variants and multimodal tool cache reuse",
+      "step": "0003-local-bundle-before-pr1177.patch"
+    },
+    {
+      "commit": "ec3010b85af82483b418721387a926f563850158",
+      "subject": "server: recover text prefixes after history rewrites",
+      "step": "0003-local-bundle-before-pr1177.patch"
+    },
+    {
+      "commit": "62efcd9fdfcfe914241f1f1b3a77369f4092f9b5",
+      "subject": "server: unterminated tool call defers to parse-failure recovery",
+      "step": "0007-local-bundle-before-pr1175.patch"
+    },
+    {
+      "commit": "4a07ccab61d1d5078767b03445a963c3818f2701",
+      "subject": "Replace invalid UTF-8 with U+FFFD in server JSON output",
+      "step": "0009-local-bundle-before-pr1169.patch"
+    },
+    {
+      "commit": "0c2c47cdd28d1f48683129ca22d7db9452bca5ab",
+      "subject": "Avoid nearest_int overflow after a collapsed weighted quant fit",
+      "step": "0009-local-bundle-before-pr1169.patch"
+    },
+    {
+      "commit": "06f5de7bed844e04973c9f19528590d3b029adba",
+      "subject": "Preserve bounded cold cache prefixes for long API prompts",
+      "step": "0009-local-bundle-before-pr1169.patch"
+    },
+    {
+      "commit": "7c2b1a3d0fb65e95c937224494470ded2b4cdb67",
+      "subject": "agent: stop a turn after repeated invalid tool calls",
+      "step": "0009-local-bundle-before-pr1169.patch"
+    },
+    {
+      "commit": "498b4facb3150c7996dd73fa7d1988017cd93094",
+      "subject": "Fix Qwen tool-turn disk keys for reasoning-echo histories",
+      "step": "0009-local-bundle-before-pr1169.patch"
+    },
+    {
+      "commit": "1c248fd234a408c880de841abbdcb50af422f9e1",
+      "subject": "server: let the memory-text tier survive images (fixes #1214)",
+      "step": "0009-local-bundle-before-pr1169.patch"
+    },
+    {
+      "commit": "fff9c632ef638e2c4e856c2a674488d60d9ac4f6",
+      "subject": "Keep the disk KV checkpoint the next request loads when storing an evict snapshot",
+      "step": "0009-local-bundle-before-pr1169.patch"
+    },
+    {
+      "commit": "7db0ad8e312e00e2693057e272f077c0b5225327",
+      "subject": "Drop the evict-snapshot grace period and tighten protection tests",
+      "step": "0009-local-bundle-before-pr1169.patch"
+    },
+    {
+      "commit": "685d231d2e0924b679c85a6abde71b4d74407bc8",
+      "subject": "server: preserve Qwen Responses final-answer cache reuse",
+      "step": "0009-local-bundle-before-pr1169.patch"
+    },
+    {
+      "commit": "1cfd53075d575bf9e1496bbbc7f166455019c04f",
+      "subject": "fix(qwen4): keep CUDA builds linking with the deferred HC write",
+      "step": "0009-local-bundle-before-pr1169.patch"
+    },
+    {
+      "commit": "dfdffb63cb2563ecae451963962c9c479e9a29fc",
+      "subject": "Fix post-rebase test integration",
+      "step": "0011-fix-post-rebase-tests.patch"
+    },
+    {
+      "commit": "8769aab3e770779723384a62aa76a8dc6d164a25",
+      "subject": "Keep MTP boundary before prefetched Qwen input staging",
+      "step": "0013-fix-mtp-prefetch-boundary.patch"
+    },
+    {
+      "commit": "669977dd9f059597428c92ac2b4c22f35ac4f24c",
+      "subject": "Link Qwen memory test with Darwin image frameworks",
+      "step": "0014-fix-qwen-memory-link.patch"
+    },
+    {
+      "commit": "68bf2b2eed34780b826b1a33027d6c142ce1758f",
+      "subject": "kv cache: load the longer of the prompt-text and rendered-token disk hits",
+      "step": "0017-fix-longer-disk-cache-hit.patch"
+    }
+  ]
+}
