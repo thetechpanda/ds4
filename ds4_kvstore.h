@@ -25,12 +25,14 @@ typedef enum {
     DS4_KVSTORE_REASON_SHUTDOWN  = 4,
     DS4_KVSTORE_REASON_AGENT_SYSTEM  = 5,
     DS4_KVSTORE_REASON_AGENT_SESSION = 6,
+    DS4_KVSTORE_REASON_NEAR_TAIL = 7, /* Supplementary completed prompt frontier. */
 } ds4_kvstore_reason;
 
 typedef enum {
     DS4_KVSTORE_LOG_DEFAULT,
     DS4_KVSTORE_LOG_KVCACHE,
     DS4_KVSTORE_LOG_WARNING,
+    DS4_KVSTORE_LOG_DEBUG,  /* diagnostics the front end may drop */
 } ds4_kvstore_log_type;
 
 typedef struct {
@@ -86,6 +88,9 @@ typedef struct {
     uint8_t quant_bits;
     uint32_t ctx_size;
     bool reject_different_quant;
+    /* Prompt text of the request that will load from disk right after this
+     * store.  The checkpoint it would load is never chosen as a victim. */
+    const char *protect_text;
 } ds4_kvstore_eviction_context;
 
 typedef struct {
@@ -124,6 +129,11 @@ char *ds4_kvstore_render_tokens_text(ds4_engine *engine,
                                      size_t *out_len);
 bool ds4_kvstore_byte_prefix_match(const char *text, size_t text_len,
                                    const char *prefix, size_t prefix_len);
+/* The cached bytes have already been verified as a prefix of prompt_text. */
+size_t ds4_kvstore_text_suffix_offset(const char *cached_text, const char *prompt_text,
+                                      size_t prefix_bytes, uint8_t ext_flags,
+                                      const ds4_tokens *exact_prefix,
+                                      int eos_token, bool is_qwen);
 void ds4_kvstore_tokens_copy_prefix(ds4_tokens *dst, const ds4_tokens *src, int n);
 void ds4_kvstore_build_prompt_from_exact_prefix_and_text_suffix(
         ds4_engine *engine,
@@ -153,7 +163,7 @@ double ds4_kvstore_entry_eviction_score(const ds4_kvstore_entry *e,
                                         const ds4_tokens *live,
                                         uint64_t now,
                                         const ds4_kvstore_eviction_context *incoming);
-void ds4_kvstore_evict(ds4_kvstore *kc, const ds4_tokens *live,
+bool ds4_kvstore_evict(ds4_kvstore *kc, const ds4_tokens *live,
                        uint64_t extra_bytes,
                        const ds4_kvstore_eviction_context *incoming);
 int ds4_kvstore_find_text_prefix(ds4_kvstore *kc, const char *prompt_text,
@@ -168,6 +178,7 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
                                         const char *cache_text_override,
                                         uint8_t cache_text_ext,
                                         const char *cache_text_key,
+                                        const char *protect_text,
                                         const ds4_kvstore_trailer_hooks *hooks,
                                         char *err,
                                         size_t err_len);

@@ -260,6 +260,7 @@ void ds4_engine_close(ds4_engine *e);
 void ds4_engine_summary(ds4_engine *e);
 int ds4_engine_vocab_size(ds4_engine *e);
 uint32_t ds4_engine_prefill_chunk(ds4_engine *e);
+uint32_t ds4_engine_prefill_quantum(ds4_engine *e);
 int ds4_engine_power(ds4_engine *e);
 int ds4_engine_set_power(ds4_engine *e, int power_percent);
 const char *ds4_engine_model_name(ds4_engine *e);
@@ -382,10 +383,28 @@ int ds4_engine_metal_graph_prompt_test(ds4_engine *e, const ds4_tokens *prompt, 
 void ds4_tokens_push(ds4_tokens *tv, int token);
 void ds4_tokens_free(ds4_tokens *tv);
 void ds4_tokens_copy(ds4_tokens *dst, const ds4_tokens *src);
+void ds4_tokens_append(ds4_tokens *dst, const ds4_tokens *src);
 bool ds4_tokens_starts_with(const ds4_tokens *tokens, const ds4_tokens *prefix);
 
 void ds4_tokenize_text(ds4_engine *e, const char *text, ds4_tokens *out);
+/* Tokenize a rendered chat: marker strings such as <｜User｜> or <|user|> become
+ * special tokens.  Message content must go through ds4_chat_escape_markers()
+ * first so its markers stay plain text; raw prompts that are documented to
+ * carry markers are passed as is. */
 void ds4_tokenize_rendered_chat(ds4_engine *e, const char *text, ds4_tokens *out);
+/* Tokenizer-only engine (tests, tools): maps the GGUF and loads its vocabulary;
+ * no weights, no backend.  family is "deepseek4", "deepseek41", "glm" or
+ * "qwen4" to force the chat syntax for a tokenizer-only GGUF, or NULL to read
+ * it from a real model file.  Returns 0 on success. */
+int ds4_engine_open_vocab_only(ds4_engine **out, const char *model_path, const char *family);
+void ds4_engine_close_vocab_only(ds4_engine *e);
+#define DS4_CHAT_ESCAPE '\x01'
+/* Returns a malloc'd copy of text[0..len) in which every chat marker string is
+ * preceded by DS4_CHAT_ESCAPE (and a literal escape byte is doubled). */
+char *ds4_chat_escape_markers(const char *text, size_t len, size_t *out_len);
+/* Token to text in the form ds4_tokenize_rendered_chat() accepts: special
+ * tokens as their markers, marker strings inside plain tokens escaped. */
+char *ds4_tokens_render_chat_text(ds4_engine *e, const ds4_tokens *tokens, size_t *out_len);
 void ds4_chat_begin(ds4_engine *e, ds4_tokens *tokens);
 void ds4_encode_chat_prompt(
         ds4_engine *e,
@@ -398,6 +417,9 @@ void ds4_chat_append_think_prefix(ds4_engine *e, ds4_tokens *tokens, ds4_think_m
 void ds4_chat_append_message(ds4_engine *e, ds4_tokens *tokens, const char *role, const char *content);
 void ds4_chat_append_assistant_prefix(ds4_engine *e, ds4_tokens *tokens, ds4_think_mode think_mode);
 
+/* Decoded bytes of one token, owned by the engine and valid until it closes;
+ * not NUL-terminated.  ds4_token_text returns a malloc'd, terminated copy. */
+const char *ds4_token_bytes(ds4_engine *e, int token, size_t *len);
 char *ds4_token_text(ds4_engine *e, int token, size_t *len);
 int ds4_token_eos(ds4_engine *e);
 bool ds4_token_is_stop(ds4_engine *e, int token);
@@ -407,6 +429,7 @@ bool ds4_token_is_stop_for_think_mode(ds4_engine *e,
                                       ds4_think_mode mode);
 int ds4_token_user(ds4_engine *e);
 int ds4_token_assistant(ds4_engine *e);
+int ds4_token_im_start(ds4_engine *e); /* -1 unless ChatML (Qwen) */
 
 /* Tensor-parallel binding: allocates the GPU gate slab, registers it with
  * the transport and arms the per-layer gate machinery.  Call once, after
@@ -485,6 +508,15 @@ bool ds4_session_rebase_vision_state(const ds4_session *s,
 /* True while a session contains, or is actively syncing, image-conditioned
  * state. Such state must not be written to the text-keyed disk KV cache. */
 bool ds4_session_has_vision_state(const ds4_session *s);
+/* Number of images recorded in the live checkpoint (0 if none, or the
+ * checkpoint is invalid). */
+size_t ds4_session_checkpoint_image_count(const ds4_session *s);
+/* Token span of the i-th checkpoint image (0 <= i < count). Returns false
+ * (leaving the out-params untouched) if i is out of range or the checkpoint
+ * is invalid. */
+bool ds4_session_checkpoint_image_span(const ds4_session *s, size_t i,
+                                       uint32_t *token_start,
+                                       uint32_t *token_count);
 bool ds4_session_rewrite_requires_rebuild(int live_len, int canonical_len, int common);
 ds4_session_rewrite_result ds4_session_rewrite_from_common(
         ds4_session *s, const ds4_tokens *prompt, int common,

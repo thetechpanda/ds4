@@ -49,6 +49,10 @@
  * store. */
 #define KV_CACHE_CONTINUED_PREFIX_MIN_FACTOR 0.05
 #define KV_CACHE_CONTINUED_PREFIX_HIT_FACTOR 0.45
+/* Compaction or Forks can remove several recent turns. Keep a few earlier waypoints on
+ * the same transcript so its new prompt can still load a disk prefix. */
+#define KV_CACHE_RECENT_PREFIX_WAYPOINTS 4
+#define KV_CACHE_RECENT_PREFIX_SCORE_FACTOR 4.0
 /* Cold/evict/shutdown checkpoints are intentional anchors, not just automatic
  * waypoints in a single growing conversation. Give them a soft prior so they
  * survive comparable continued entries, while still allowing pressure and poor
@@ -179,6 +183,7 @@ uint8_t ds4_kvstore_reason_code(const char *reason) {
     if (!strcmp(reason, "shutdown")) return DS4_KVSTORE_REASON_SHUTDOWN;
     if (!strcmp(reason, "agent-system")) return DS4_KVSTORE_REASON_AGENT_SYSTEM;
     if (!strcmp(reason, "agent-session")) return DS4_KVSTORE_REASON_AGENT_SESSION;
+    if (!strcmp(reason, "near-tail")) return DS4_KVSTORE_REASON_NEAR_TAIL;
     return DS4_KVSTORE_REASON_UNKNOWN;
 }
 
@@ -428,7 +433,7 @@ bool ds4_kvstore_read_header(FILE *fp, ds4_kvstore_entry *e,
         h[2] != KV_CACHE_MAGIC2 || h[3] != KV_CACHE_VERSION) return false;
     if (h[20] != KV_CACHE_PAYLOAD_ABI) return false;
     e->quant_bits = h[4];
-    e->reason = h[5] <= DS4_KVSTORE_REASON_AGENT_SESSION ? h[5] :
+    e->reason = h[5] <= DS4_KVSTORE_REASON_NEAR_TAIL ? h[5] :
                 DS4_KVSTORE_REASON_UNKNOWN;
     e->ext_flags = h[6];
     e->model_id = h[7];
@@ -529,6 +534,72 @@ static bool kv_cache_incoming_supersedes_continued(
     return !strcmp(prefix_sha, e->sha);
 }
 
+static bool kv_cache_recent_prefix_waypoint(
+        const ds4_kvstore *kc, const ds4_kvstore_entry *e,
+        const ds4_kvstore_eviction_context *incoming) {
+    if (!kv_cache_incoming_supersedes_continued(e, incoming)) return false;
+    int newer = 0;
+    for (int i = 0; i < kc->len; i++) {
+        const ds4_kvstore_entry *other = &kc->entry[i];
+        if (other != e && other->tokens > e->tokens &&
+            kv_cache_incoming_supersedes_continued(other, incoming) &&
+            ++newer >= KV_CACHE_RECENT_PREFIX_WAYPOINTS)
+            return false;
+    }
+    return true;
+}
+
+static double kv_cache_eviction_score(const ds4_kvstore *kc,
+                                     const ds4_kvstore_entry *e,
+                                     const ds4_tokens *live, uint64_t now,
+                                     const ds4_kvstore_eviction_context *incoming) {
+    double score = ds4_kvstore_entry_eviction_score(e, live, now, incoming);
+    if (kv_cache_recent_prefix_waypoint(kc, e, incoming)) {
+        /* The base score discounts superseded continued checkpoints. Undo
+         * that discount for the nearest four, then favor their recency. */
+        double hits = (double)e->hits;
+        uint64_t used_at = e->last_used ? e->last_used : e->created_at;
+        if (!used_at) hits = 0.0;
+        else if (now > used_at) {
+            hits *= exp2(-(double)(now - used_at) /
+                         (double)DS4_KVSTORE_HIT_HALF_LIFE_SECONDS);
+            if (hits < KV_CACHE_MIN_EFFECTIVE_HITS) hits = 0.0;
+        }
+        double discount = KV_CACHE_CONTINUED_PREFIX_MIN_FACTOR +
+                          KV_CACHE_CONTINUED_PREFIX_HIT_FACTOR *
+                          (hits > 0.0 ? hits / (hits + 1.0) : 0.0);
+        score *= KV_CACHE_RECENT_PREFIX_SCORE_FACTOR / discount;
+    }
+    return score;
+}
+
+/* Index of the checkpoint a load of prompt_text would pick, or -1.  Uses the
+ * entries already in kc; callers refresh first. */
+static int kv_cache_best_text_prefix(const ds4_kvstore *kc,
+                                     const char *prompt_text,
+                                     int model_id, int quant_bits,
+                                     int ctx_size) {
+    const size_t prompt_bytes = strlen(prompt_text);
+    int best = -1;
+    for (int i = 0; i < kc->len; i++) {
+        ds4_kvstore_entry *e = &kc->entry[i];
+        if (e->text_bytes > prompt_bytes || e->text_bytes > SIZE_MAX) continue;
+        if ((int)e->tokens < kc->opt.min_tokens) continue;
+        if (e->model_id != (uint8_t)model_id) continue;
+        if ((uint32_t)ctx_size < e->ctx_size) continue;
+        if (kc->reject_different_quant && e->quant_bits != (uint8_t)quant_bits) continue;
+        if (best >= 0) {
+            ds4_kvstore_entry *b = &kc->entry[best];
+            if (e->text_bytes < b->text_bytes) continue;
+            if (e->text_bytes == b->text_bytes && e->tokens <= b->tokens) continue;
+        }
+        char sha[41];
+        ds4_kvstore_sha1_bytes_hex(prompt_text, (size_t)e->text_bytes, sha);
+        if (!strcmp(sha, e->sha)) best = i;
+    }
+    return best;
+}
+
 static bool kv_cache_reason_is_anchor(uint8_t reason) {
     return reason == DS4_KVSTORE_REASON_COLD ||
            reason == DS4_KVSTORE_REASON_EVICT ||
@@ -541,6 +612,8 @@ double ds4_kvstore_entry_eviction_score(
         uint64_t now,
         const ds4_kvstore_eviction_context *incoming) {
     if (!e || e->file_size == 0) return 0.0;
+    /* Supplementary snapshots must leave before any ordinary checkpoint. */
+    if (e->reason == DS4_KVSTORE_REASON_NEAR_TAIL) return 0.0;
     (void)live;
     double effective_hits = (double)e->hits;
     uint64_t used_at = e->last_used ? e->last_used : e->created_at;
@@ -564,26 +637,35 @@ double ds4_kvstore_entry_eviction_score(
     return score;
 }
 
-void ds4_kvstore_evict(ds4_kvstore *kc, const ds4_tokens *live,
+/* Returns false only when the budget cannot be met without deleting the
+ * checkpoint protected by incoming->protect_text; nothing is evicted then. */
+bool ds4_kvstore_evict(ds4_kvstore *kc, const ds4_tokens *live,
                        uint64_t extra_bytes,
                        const ds4_kvstore_eviction_context *incoming) {
-    if (!kc->enabled || kc->budget_bytes == 0) return;
-    if (extra_bytes > kc->budget_bytes) return;
+    if (!kc->enabled || kc->budget_bytes == 0) return true;
+    if (extra_bytes > kc->budget_bytes) return true;
     kv_cache_refresh(kc);
     const uint64_t now = (uint64_t)time(NULL);
     uint64_t total = 0;
     for (int i = 0; i < kc->len; i++) total += kc->entry[i].file_size;
     const uint64_t target = kc->budget_bytes - extra_bytes;
+    int protect = -1;
+    if (total > target && incoming && incoming->protect_text) {
+        protect = kv_cache_best_text_prefix(kc, incoming->protect_text,
+                                            incoming->model_id,
+                                            incoming->quant_bits,
+                                            (int)incoming->ctx_size);
+        if (protect >= 0 && kc->entry[protect].file_size > target)
+            return false;
+    }
     while (total > target && kc->len > 0) {
-        int victim = 0;
-        double victim_score =
-            ds4_kvstore_entry_eviction_score(&kc->entry[0], live, now,
-                                             incoming);
-        for (int i = 1; i < kc->len; i++) {
+        int victim = -1;
+        double victim_score = 0.0;
+        for (int i = 0; i < kc->len; i++) {
+            if (i == protect) continue;
             double score =
-                ds4_kvstore_entry_eviction_score(&kc->entry[i], live, now,
-                                                 incoming);
-            if (score < victim_score ||
+                kv_cache_eviction_score(kc, &kc->entry[i], live, now, incoming);
+            if (victim < 0 || score < victim_score ||
                 (score == victim_score &&
                  kc->entry[i].last_used < kc->entry[victim].last_used))
             {
@@ -591,6 +673,7 @@ void ds4_kvstore_evict(ds4_kvstore *kc, const ds4_tokens *live,
                 victim_score = score;
             }
         }
+        if (victim < 0) return false;
         ds4_kvstore_entry e = kc->entry[victim];
         if (unlink(e.path) == 0) {
             kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
@@ -609,7 +692,9 @@ void ds4_kvstore_evict(ds4_kvstore *kc, const ds4_tokens *live,
         memmove(kc->entry + victim, kc->entry + victim + 1,
                 (size_t)(kc->len - victim - 1) * sizeof(kc->entry[0]));
         kc->len--;
+        if (protect > victim) protect--;
     }
+    return true;
 }
 
 bool ds4_kvstore_open(ds4_kvstore *kc, const char *dir, uint64_t budget_mb,
@@ -659,15 +744,8 @@ void ds4_kvstore_close(ds4_kvstore *kc) {
 char *ds4_kvstore_render_tokens_text(ds4_engine *engine,
                                      const ds4_tokens *tokens,
                                      size_t *out_len) {
-    kv_buf b = {0};
-    for (int i = 0; i < tokens->len; i++) {
-        size_t len = 0;
-        char *piece = ds4_token_text(engine, tokens->v[i], &len);
-        kv_buf_append(&b, piece, len);
-        free(piece);
-    }
-    if (out_len) *out_len = b.len;
-    return kv_buf_take(&b);
+    /* Same form the server renders prompts in, so the byte keys agree. */
+    return ds4_tokens_render_chat_text(engine, tokens, out_len);
 }
 
 bool ds4_kvstore_byte_prefix_match(const char *text, size_t text_len,
@@ -676,16 +754,35 @@ bool ds4_kvstore_byte_prefix_match(const char *text, size_t text_len,
            (prefix_len == 0 || memcmp(text, prefix, prefix_len) == 0);
 }
 
+size_t ds4_kvstore_text_suffix_offset(const char *cached_text, const char *prompt_text,
+                                      size_t prefix_bytes, uint8_t ext_flags,
+                                      const ds4_tokens *exact_prefix,
+                                      int eos_token, bool is_qwen) {
+    /* Old Qwen tool-visible keys omitted EOS even when the exact payload had
+     * already committed it. Skip only that duplicated incoming boundary. Keys
+     * and payloads without committed EOS retain their original suffix. */
+    const char *end = "</tool_call>", *eos = "<|im_end|>";
+    if (!is_qwen || !(ext_flags & DS4_KVSTORE_EXT_THINKING_VISIBLE) ||
+        !exact_prefix || exact_prefix->len <= 0 || eos_token < 0 ||
+        exact_prefix->v[exact_prefix->len - 1] != eos_token ||
+        strncmp(prompt_text + prefix_bytes, eos, strlen(eos))) return prefix_bytes;
+    size_t n = prefix_bytes;
+    while (n && isspace((unsigned char)cached_text[n - 1])) n--;
+    if (n >= strlen(end) && !memcmp(cached_text + n - strlen(end), end, strlen(end)))
+        return prefix_bytes + strlen(eos);
+    return prefix_bytes;
+}
+
 void ds4_kvstore_tokens_copy_prefix(ds4_tokens *dst, const ds4_tokens *src, int n) {
     dst->len = 0;
     if (!src) return;
     if (n > src->len) n = src->len;
-    for (int i = 0; i < n; i++) ds4_tokens_push(dst, src->v[i]);
+    ds4_tokens_append(dst, &(ds4_tokens){ .v = src->v, .len = n, .cap = n });
 }
 
 static void tokens_append(ds4_tokens *dst, const ds4_tokens *src) {
     if (!dst || !src) return;
-    for (int i = 0; i < src->len; i++) ds4_tokens_push(dst, src->v[i]);
+    ds4_tokens_append(dst, src);
 }
 
 void ds4_kvstore_build_prompt_from_exact_prefix_and_text_suffix(
@@ -748,8 +845,10 @@ int ds4_kvstore_continued_store_target(const ds4_kvstore *kc, int live_tokens) {
     const int step = kv_cache_continued_step(kc);
     if (step <= 0) return 0;
     if (live_tokens < kc->opt.min_tokens) return 0;
-    if (live_tokens % step != 0) return 0;
-    if (live_tokens <= kc->continued_last_store_tokens) return 0;
+    /* Prefill callbacks can jump over an exact boundary, and a short request
+     * can end just beyond one. Store the current valid frontier once it crosses
+     * the next interval rather than requiring an exact modulo hit. */
+    if (live_tokens / step <= kc->continued_last_store_tokens / step) return 0;
     return live_tokens;
 }
 
@@ -926,6 +1025,101 @@ static void kv_cache_rewrite_trailer(ds4_kvstore *kc, const char *path,
     (void)ok;
 }
 
+/* Supplementary storage: no ordinary entry is removed to
+ * admit a tail. At most two published tails use at most one eighth of budget,
+ * capped at 16 GiB. Existing atomic publication completes before pruning.
+ * A replacement temporarily needs room for both old and new published files. */
+static bool kv_cache_refresh_checked(ds4_kvstore *kc) {
+    ds4_kvstore_clear(kc);
+    DIR *dir = opendir(kc->dir);
+    if (!dir) return false;
+    bool ok = true;
+    struct dirent *de;
+    for (;;) {
+        errno = 0;
+        de = readdir(dir);
+        if (!de) { if (errno) ok = false; break; }
+        char sha[41];
+        if (!ds4_kvstore_sha_hex_name(de->d_name, sha)) continue;
+        char *path = ds4_kvstore_path_join(kc->dir, de->d_name);
+        ds4_kvstore_entry entry = {0};
+        ok = ds4_kvstore_read_entry_file(path, sha, &entry);
+        free(path);
+        if (!ok) break;
+        kv_cache_push(kc, entry);
+    }
+    if (closedir(dir) != 0) ok = false;
+    return ok;
+}
+
+static uint64_t kv_cache_tail_budget(const ds4_kvstore *kc) {
+    const uint64_t cap = 16ull * 1024ull * 1024ull * 1024ull;
+    const uint64_t share = kc->budget_bytes / 8u;
+    return share < cap ? share : cap;
+}
+
+static bool kv_cache_tail_admit(ds4_kvstore *kc, uint64_t published, uint64_t required) {
+    if (!kc->budget_bytes || published > kv_cache_tail_budget(kc)) return false;
+    if (!kv_cache_refresh_checked(kc)) return false;
+    uint64_t total = 0;
+    for (int i = 0; i < kc->len; i++) {
+        if (UINT64_MAX - total < kc->entry[i].file_size) return false;
+        total += kc->entry[i].file_size;
+    }
+    return total <= kc->budget_bytes && required <= kc->budget_bytes - total;
+}
+
+static bool kv_cache_tail_prune(ds4_kvstore *kc, const char *keep) {
+    if (!kv_cache_refresh_checked(kc)) return false;
+    uint64_t bytes = 0;
+    int count = 0;
+    bool seen_keep = false;
+    for (int i = 0; i < kc->len; i++) {
+        if (kc->entry[i].reason != DS4_KVSTORE_REASON_NEAR_TAIL) continue;
+        if (!strcmp(kc->entry[i].path, keep)) seen_keep = true;
+        if (UINT64_MAX - bytes < kc->entry[i].file_size) return false;
+        bytes += kc->entry[i].file_size;
+        count++;
+    }
+    if (!seen_keep) return false;
+    while (count > 2 || bytes > kv_cache_tail_budget(kc)) {
+        int victim = -1;
+        for (int i = 0; i < kc->len; i++) {
+            ds4_kvstore_entry *e = &kc->entry[i];
+            if (e->reason != DS4_KVSTORE_REASON_NEAR_TAIL || !strcmp(e->path, keep)) continue;
+            if (victim < 0 || e->last_used < kc->entry[victim].last_used ||
+                (e->last_used == kc->entry[victim].last_used && strcmp(e->sha, kc->entry[victim].sha) < 0)) victim = i;
+        }
+        if (victim < 0) return false;
+        ds4_kvstore_entry *e = &kc->entry[victim];
+        if (unlink(e->path) != 0) return false;
+        kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
+                "%s: kv cache evicted reason=near-tail-bound tokens=%u size=%.2f MiB file=%s",
+                kv_log_name(kc), e->tokens, (double)e->file_size / (1024.0 * 1024.0), e->path);
+        bytes -= e->file_size;
+        count--;
+        ds4_kvstore_entry_free(e);
+        kc->entry[victim] = kc->entry[--kc->len];
+    }
+    return true;
+}
+
+static bool kv_cache_tail_promote(const char *path, uint8_t reason) {
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return false;
+    ds4_kvstore_entry entry = {0};
+    uint32_t text_bytes = 0;
+    bool ok = ds4_kvstore_read_header(fp, &entry, &text_bytes);
+    if (fclose(fp) != 0) ok = false;
+    if (!ok || entry.reason != DS4_KVSTORE_REASON_NEAR_TAIL) return ok;
+    fp = fopen(path, "r+b");
+    if (!fp) return false;
+    /* Only the policy reason changes. The exact payload/key are retained. */
+    ok = fseek(fp, 5, SEEK_SET) == 0 && fputc(reason, fp) != EOF && fflush(fp) == 0;
+    if (fclose(fp) != 0) ok = false;
+    return ok;
+}
+
 bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
                                         ds4_engine *engine,
                                         ds4_session *session,
@@ -935,6 +1129,7 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
                                         const char *cache_text_override,
                                         uint8_t cache_text_ext,
                                         const char *cache_text_key,
+                                        const char *protect_text,
                                         const ds4_kvstore_trailer_hooks *hooks,
                                         char *err,
                                         size_t err_len) {
@@ -1000,14 +1195,53 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
     char *path = ds4_kvstore_path_for_sha(kc, sha);
     const uint8_t reason_code = ds4_kvstore_reason_code(reason);
 
-    if (kv_cache_existing_compatible(kc, path, sha, text, text_len,
+    if (reason_code == DS4_KVSTORE_REASON_NEAR_TAIL) {
+        struct stat existing;
+        if (stat(path, &existing) == 0) {
+            /* Supplementary writes neither replace incompatible published
+             * anchors nor rewrite compatible payloads/trailers. */
+            ds4_kvstore_entry entry = {0};
+            bool compatible = ds4_kvstore_read_entry_file(path, sha, &entry) &&
+                entry.model_id == (uint8_t)model_id &&
+                (!kc->reject_different_quant || entry.quant_bits == (uint8_t)quant_bits) &&
+                entry.ctx_size <= (uint32_t)ds4_session_ctx(session) &&
+                kv_cache_file_text_matches(path, sha, text, text_len);
+            ds4_kvstore_entry_free(&entry);
+            free(text); free(path); ds4_tokens_free(&store_tokens);
+            return compatible;
+        }
+        if (errno != ENOENT) {
+            free(text); free(path); ds4_tokens_free(&store_tokens);
+            return false;
+        }
+    } else if (kv_cache_existing_compatible(kc, path, sha, text, text_len,
                                      model_id,
                                      quant_bits, ds4_session_ctx(session))) {
+        if (!kv_cache_tail_promote(path, reason_code)) {
+            kv_logf(kc, DS4_KVSTORE_LOG_WARNING, "%s: kv cache promotion failed file=%s", kv_log_name(kc), path);
+            free(text); free(path); ds4_tokens_free(&store_tokens);
+            return false;
+        }
         kv_cache_rewrite_trailer(kc, path, text, hooks);
         free(text);
         free(path);
         ds4_tokens_free(&store_tokens);
         return true;
+    }
+
+    if (reason_code == DS4_KVSTORE_REASON_NEAR_TAIL) {
+        uint64_t payload_est = ds4_session_payload_bytes(session);
+        uint64_t file_est = 0, required_est = 0;
+        if (!payload_est ||
+            !ds4_kvstore_file_size_fits(kc, (uint64_t)text_len, payload_est,
+                                       trailer_est_bytes, &file_est, &required_est) ||
+            !kv_cache_tail_admit(kc, file_est, required_est)) {
+            kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
+                    "%s: kv cache skipped tokens=%d reason=near-tail because supplementary admission has no room",
+                    kv_log_name(kc), store_tokens.len);
+            free(text); free(path); ds4_tokens_free(&store_tokens);
+            return false;
+        }
     }
 
     ds4_session_payload_file staged = {0};
@@ -1054,8 +1288,25 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
         .quant_bits = (uint8_t)quant_bits,
         .ctx_size = (uint32_t)ds4_session_ctx(session),
         .reject_different_quant = kc->reject_different_quant,
+        .protect_text = protect_text,
     };
-    ds4_kvstore_evict(kc, live_tokens, est_file_bytes, &incoming);
+    if (reason_code == DS4_KVSTORE_REASON_NEAR_TAIL) {
+        if (!kv_cache_tail_admit(kc, est_file_bytes, est_required_bytes)) {
+            kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
+                    "%s: kv cache skipped tokens=%d reason=near-tail because supplementary admission has no room",
+                    kv_log_name(kc), store_tokens.len);
+            ds4_session_payload_file_free(&staged);
+            free(text); free(path); ds4_tokens_free(&store_tokens);
+            return false;
+        }
+    } else if (!ds4_kvstore_evict(kc, live_tokens, est_file_bytes, &incoming)) {
+        kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
+                "%s: kv cache skipped tokens=%d reason=%s because making room would evict the checkpoint the next request loads",
+                kv_log_name(kc), store_tokens.len, reason);
+        ds4_session_payload_file_free(&staged);
+        free(text); free(path); ds4_tokens_free(&store_tokens);
+        return false;
+    }
 
     kv_buf tmpb = {0};
     kv_buf_printf(&tmpb, "%s.tmp.%ld", path, (long)getpid());
@@ -1110,8 +1361,26 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
         final_size_over_budget = true;
         ok = false;
     }
+    /* Trailer hooks may have changed size since the estimate. Recheck
+     * admission before publication, while all prior files remain intact. */
+    if (ok && reason_code == DS4_KVSTORE_REASON_NEAR_TAIL &&
+        !kv_cache_tail_admit(kc, final_file_bytes, final_required_bytes)) {
+        saved_errno = ENOSPC;
+        ok = false;
+    }
     if (ok && rename(tmp, path) != 0) {
         saved_errno = errno;
+        ok = false;
+    }
+    if (ok && reason_code == DS4_KVSTORE_REASON_NEAR_TAIL && !kv_cache_tail_prune(kc, path)) {
+        saved_errno = errno ? errno : EIO;
+        /* A failed bound operation cannot silently retain an unbounded tail.
+         * Only this newly published supplementary path may be rolled back. */
+        if (unlink(path) != 0 && errno != ENOENT) {
+            kv_logf(kc, DS4_KVSTORE_LOG_WARNING,
+                    "%s: kv cache near-tail rollback failed file=%s: %s",
+                    kv_log_name(kc), path, strerror(errno));
+        }
         ok = false;
     }
     const double save_ms = (kv_now_sec() - save_t0) * 1000.0;
@@ -1171,7 +1440,7 @@ bool ds4_kvstore_store_live_prefix(ds4_kvstore *kc,
                                    size_t err_len) {
     return ds4_kvstore_store_live_prefix_text(kc, engine, session, tokens,
                                               store_len, reason, NULL, 0, NULL,
-                                              hooks, err, err_len);
+                                              NULL, hooks, err, err_len);
 }
 
 bool ds4_kvstore_maybe_store_continued(ds4_kvstore *kc,
@@ -1193,28 +1462,121 @@ bool ds4_kvstore_maybe_store_continued(ds4_kvstore *kc,
     return false;
 }
 
+/* Printable excerpt of a key/prompt window for the divergence log: control
+ * bytes become '.', so a newline or tab shows up as a visible difference. */
+static void kv_excerpt(char *out, size_t out_len, const char *text,
+                       size_t text_len, size_t at) {
+    const size_t before = 24;
+    size_t start = at > before ? at - before : 0;
+    size_t n = 0;
+    for (size_t i = start; i < text_len && n + 1 < out_len; i++) {
+        unsigned char c = (unsigned char)text[i];
+        out[n++] = c < 0x20 || c == 0x7f ? '.' : (char)c;
+    }
+    out[n] = '\0';
+}
+
+/* Diagnostic for a lookup that skipped a longer candidate whose hash did not
+ * match: read that entry's key text and report where it first differs from
+ * the prompt.  This is the one-line answer to "why did my checkpoint not
+ * match after the restart" (issue #1053 asked for exactly this). */
+static void kv_log_longest_rejected(ds4_kvstore *kc, const char *prompt_text,
+                                    const ds4_kvstore_entry *e) {
+    if (!kc->log) return;
+    FILE *fp = fopen(e->path, "rb");
+    if (!fp) return;
+    ds4_kvstore_entry hdr = {0};
+    uint32_t text_bytes = 0;
+    char *text = NULL;
+    if (ds4_kvstore_read_header(fp, &hdr, &text_bytes) && text_bytes > 0 &&
+        text_bytes == e->text_bytes) {
+        text = kv_xmalloc((size_t)text_bytes);
+        if (fread(text, 1, text_bytes, fp) != text_bytes) {
+            free(text);
+            text = NULL;
+        }
+    }
+    fclose(fp);
+    if (!text) return;
+    size_t at = 0;
+    while (at < text_bytes && text[at] == prompt_text[at]) at++;
+    char key_x[72], prompt_x[72];
+    kv_excerpt(key_x, sizeof(key_x), text, text_bytes, at);
+    kv_excerpt(prompt_x, sizeof(prompt_x), prompt_text, strlen(prompt_text), at);
+    kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
+            "%s: kv cache lookup skipped longer entry tokens=%u text=%u key=%s "
+            "reason=key-diverges-at-byte=%zu key_text=\"%s\" prompt_text=\"%s\" file=%s",
+            kv_log_name(kc), e->tokens, e->text_bytes,
+            ds4_kvstore_key_kind(e->ext_flags), at, key_x, prompt_x, e->path);
+    free(text);
+}
+
+typedef struct {
+    uint64_t bytes;
+    int idx;
+} kv_text_candidate;
+
+static int kv_text_candidate_cmp(const void *a, const void *b) {
+    const kv_text_candidate *x = a, *y = b;
+    if (x->bytes != y->bytes) return x->bytes < y->bytes ? -1 : 1;
+    return x->idx - y->idx;
+}
+
+/* Find the entry whose text is the longest prefix of prompt_text (more tokens
+ * on ties, then the earlier entry).  Candidates are hashed in order of text
+ * length with one running SHA-1, finalizing a copy at each length, so the
+ * prompt is read once however many checkpoints the directory holds. */
 int ds4_kvstore_find_text_prefix(ds4_kvstore *kc, const char *prompt_text,
                                  int model_id, int quant_bits, int ctx_size) {
     if (!prompt_text) return -1;
     const size_t prompt_bytes = strlen(prompt_text);
     kv_cache_refresh(kc);
-    int best = -1;
+    kv_text_candidate *cand = kv_xmalloc((size_t)(kc->len ? kc->len : 1) * sizeof(cand[0]));
+    int n = 0;
     for (int i = 0; i < kc->len; i++) {
         ds4_kvstore_entry *e = &kc->entry[i];
-        if (e->text_bytes > prompt_bytes || e->text_bytes > SIZE_MAX) continue;
+        if (e->text_bytes > prompt_bytes) continue;
         if ((int)e->tokens < kc->opt.min_tokens) continue;
         if (e->model_id != (uint8_t)model_id) continue;
         if ((uint32_t)ctx_size < e->ctx_size) continue;
         if (kc->reject_different_quant && e->quant_bits != (uint8_t)quant_bits) continue;
-        if (best >= 0) {
-            ds4_kvstore_entry *b = &kc->entry[best];
-            if (e->text_bytes < b->text_bytes) continue;
-            if (e->text_bytes == b->text_bytes && e->tokens <= b->tokens) continue;
-        }
-        char sha[41];
-        ds4_kvstore_sha1_bytes_hex(prompt_text, (size_t)e->text_bytes, sha);
-        if (!strcmp(sha, e->sha)) best = i;
+        cand[n++] = (kv_text_candidate){ e->text_bytes, i };
     }
+    qsort(cand, (size_t)n, sizeof(cand[0]), kv_text_candidate_cmp);
+
+    int best = -1;
+    int longest_rejected = -1;
+    sha1_ctx running;
+    sha1_init(&running);
+    uint64_t hashed = 0;
+    char sha[41] = {0};
+    for (int k = 0; k < n; k++) {
+        const ds4_kvstore_entry *e = &kc->entry[cand[k].idx];
+        if (k == 0 || cand[k].bytes != hashed) {
+            sha1_update(&running, prompt_text + hashed, (size_t)(cand[k].bytes - hashed));
+            hashed = cand[k].bytes;
+            sha1_ctx done = running;
+            uint8_t digest[20];
+            sha1_final(&done, digest);
+            hex20(digest, sha);
+        }
+        if (strcmp(sha, e->sha)) {
+            if (longest_rejected < 0 ||
+                e->text_bytes > kc->entry[longest_rejected].text_bytes)
+                longest_rejected = cand[k].idx;
+            continue;
+        }
+        /* Ascending length order: a match is at least as long as best. */
+        if (best >= 0 && e->text_bytes == kc->entry[best].text_bytes &&
+            e->tokens <= kc->entry[best].tokens) continue;
+        best = cand[k].idx;
+    }
+    free(cand);
+    /* Only a rejected entry longer than the winner is worth explaining: it is
+     * the checkpoint the caller expected to hit. */
+    if (longest_rejected >= 0 &&
+        (best < 0 || kc->entry[longest_rejected].text_bytes > kc->entry[best].text_bytes))
+        kv_log_longest_rejected(kc, prompt_text, &kc->entry[longest_rejected]);
     return best;
 }
 
@@ -1235,7 +1597,12 @@ int ds4_kvstore_try_load_text(ds4_kvstore *kc,
     const size_t prompt_bytes = strlen(prompt_text);
     int idx = ds4_kvstore_find_text_prefix(kc, prompt_text, model_id, quant_bits,
                                            ds4_session_ctx(session));
-    if (idx < 0) return 0;
+    if (idx < 0) {
+        kv_logf(kc, DS4_KVSTORE_LOG_DEBUG,
+                "%s: kv cache text lookup miss prompt_bytes=%zu entries=%d",
+                kv_log_name(kc), prompt_bytes, kc->len);
+        return 0;
+    }
 
     ds4_kvstore_entry e = kc->entry[idx];
     char *path = kv_xstrdup(e.path);
@@ -1290,8 +1657,11 @@ int ds4_kvstore_try_load_text(ds4_kvstore *kc,
                  * the exact token history stored in the payload.  Build the
                  * prompt from that exact history and tokenize only the text
                  * suffix after the byte prefix. */
+                size_t suffix_off = ds4_kvstore_text_suffix_offset(
+                    cached_text, prompt_text, text_bytes, hdr.ext_flags,
+                    loaded_tokens, ds4_token_eos(engine), ds4_engine_is_qwen4(engine));
                 ds4_kvstore_build_prompt_from_exact_prefix_and_text_suffix(
-                    engine, loaded_tokens, prompt_text + text_bytes,
+                    engine, loaded_tokens, prompt_text + suffix_off,
                     effective_prompt);
             }
             if (hooks && hooks->load && (hdr.ext_flags & hooks->ext_flag)) {

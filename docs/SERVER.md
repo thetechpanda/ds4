@@ -104,7 +104,12 @@ Start with the matching language GGUF and `--vision FILE`; see
 OpenAI chat and Responses accept inline PNG/JPEG data URIs. Anthropic accepts
 base64 image sources. Remote URLs and server-side file paths are rejected.
 Image blocks preserve their order in the request. The limit is 16 images and
-a 64 MiB HTTP body.
+a 64 MiB HTTP body. Requests over that limit fail by default; agent loops
+that accumulate a screenshot per tool round can instead set the environment
+variable `DS4_VISION_KEEP_IMAGES=N` (1 <= N <= 1024) to opt into
+auto-reduction: the server keeps the last N images of the history and serves
+the request, replacing each dropped image sentinel in the transcript with a
+fixed text note.
 
 ## Disk KV cache
 
@@ -129,6 +134,13 @@ workloads, the controls are `--kv-cache-min-tokens`,
 `--kv-cache-cold-max-tokens`, `--kv-cache-continued-interval-tokens`,
 `--kv-cache-boundary-trim-tokens`, and `--kv-cache-boundary-align-tokens`.
 Check `./ds4-server --help` for their defaults.
+
+Marker strings such as `<｜User｜>`, `<|user|>` or `<think>` that appear inside
+message content are tokenized as ordinary text. Internally the rendered prompt
+carries a `0x01` byte in front of such a string; the tokenizer drops it, and
+cache keys derived from tokens carry it too, so prompt text and cache keys
+stay byte-identical. Set `DS4_SERVER_KV_DEBUG=1` to log disk cache lookups
+that find no matching prefix.
 
 Quantization variants may share compatible prefixes. Add
 `--kv-cache-reject-different-quant` for same-quant reuse only.

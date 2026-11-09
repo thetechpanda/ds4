@@ -14,9 +14,14 @@ import struct
 from qwen4_pack_to_qwen4exp import Reader, kv_bytes, w_str
 
 NGRAM = 'per_layer_token_embd.weight'
+TOKEN = 'token_embd.weight'
+OUTPUT = 'output.weight'
 SOURCE_PREFIX = 'model.language_model.layers.1.ple.ple_embedding.'
+TOKEN_SOURCE = 'model.language_model.embed_tokens.weight'
+OUTPUT_SOURCE = 'lm_head.weight'
 BLOCKS = {0: (1, 4), 1: (1, 2), 2: (32, 18), 3: (32, 20),
-          8: (32, 34), 10: (256, 84), 12: (256, 144), 16: (256, 66),
+          6: (32, 22), 8: (32, 34), 10: (256, 84), 12: (256, 144),
+          13: (256, 176), 14: (256, 210), 16: (256, 66),
           27: (1, 8), 30: (1, 2), 39: (32, 17)}
 
 
@@ -142,6 +147,60 @@ def copy_hash(src, dst, size):
     return digest.hexdigest()
 
 
+def token_layout(source):
+    """Read the original BF16 token embedding from the checkpoint dir."""
+    index = json.loads((source/'model.safetensors.index.json').read_text())['weight_map']
+    if TOKEN_SOURCE not in index:
+        raise ValueError('Token embedding not found in source checkpoint')
+    filename = index[TOKEN_SOURCE]
+    path = source / filename
+    if Path(filename).name != filename:
+        raise ValueError('Source shard must be a filename')
+    with path.open('rb') as fp:
+        raw = fp.read(8)
+        if len(raw) != 8:
+            raise ValueError('Truncated safetensors header')
+        header_size, = struct.unpack('<Q', raw)
+        header = json.loads(fp.read(header_size))
+    tensor = header[TOKEN_SOURCE]
+    if tensor['dtype'] != 'BF16' or len(tensor['shape']) != 2:
+        raise ValueError('Expected original BF16 token embedding')
+    start, end = [int(x) for x in tensor['data_offsets']]
+    if not 0 <= start < end <= path.stat().st_size - 8 - header_size:
+        raise ValueError('Invalid token embedding offsets')
+    size = end - start
+    if size != math.prod(tensor['shape']) * 2:
+        raise ValueError('Incorrect BF16 token embedding payload size')
+    return TOKEN_SOURCE, path, 8 + header_size + start, size, tensor['shape']
+
+
+def output_layout(source):
+    """Read the original BF16 output projection from the checkpoint dir."""
+    index = json.loads((source/'model.safetensors.index.json').read_text())['weight_map']
+    if OUTPUT_SOURCE not in index:
+        raise ValueError('Output projection not found in source checkpoint')
+    filename = index[OUTPUT_SOURCE]
+    path = source / filename
+    if Path(filename).name != filename:
+        raise ValueError('Source shard must be a filename')
+    with path.open('rb') as fp:
+        raw = fp.read(8)
+        if len(raw) != 8:
+            raise ValueError('Truncated safetensors header')
+        header_size, = struct.unpack('<Q', raw)
+        header = json.loads(fp.read(header_size))
+    tensor = header[OUTPUT_SOURCE]
+    if tensor['dtype'] != 'BF16' or len(tensor['shape']) != 2:
+        raise ValueError('Expected original BF16 output projection')
+    start, end = [int(x) for x in tensor['data_offsets']]
+    if not 0 <= start < end <= path.stat().st_size - 8 - header_size:
+        raise ValueError('Invalid output projection offsets')
+    size = end - start
+    if size != math.prod(tensor['shape']) * 2:
+        raise ValueError('Incorrect BF16 output projection payload size')
+    return OUTPUT_SOURCE, path, 8 + header_size + start, size, tensor['shape']
+
+
 def repack(template, source, output, revision):
     if not re.fullmatch('[0-9a-f]{40}', revision):
         raise ValueError('Source revision must be an immutable 40-character commit SHA')
@@ -154,6 +213,10 @@ def repack(template, source, output, revision):
             raise ValueError('Expected an active qwen4exp GGUF')
         ngram_geometry(model)
         shards, dims = source_layout(source, model)
+        token_name, token_path, token_off, token_size, token_src_shape = token_layout(source)
+        token_dims = [token_src_shape[1], token_src_shape[0]]  # GGUF stores [dims, vocab]
+        out_name, out_path, out_off, out_size, out_src_shape = output_layout(source)
+        out_dims = [out_src_shape[1], out_src_shape[0]]  # GGUF stores [dims, vocab]
         if 'qwen4exp.ple.row_count' not in model.kv:
             model.kv['qwen4exp.ple.row_count'] = dims[1]
             model.kv_types['qwen4exp.ple.row_count'] = 10
@@ -173,7 +236,7 @@ def repack(template, source, output, revision):
         align = lambda n, a=alignment: (n + a - 1) // a * a
         plan, offset = [], 0
         for name, (kind, shape, old_offset) in model.tensors.items():
-            if name == NGRAM:
+            if name == NGRAM or name == TOKEN or name == OUTPUT:
                 continue
             size = size_of(kind, shape)
             if model.data_start + old_offset + size > template.stat().st_size:
@@ -181,18 +244,24 @@ def repack(template, source, output, revision):
             plan.append((name, kind, shape, offset, size, old_offset))
             offset = align(offset + size)
 
-        prefix = b'GGUF' + struct.pack('<IQQ', 3, len(plan)+1, len(metadata))
+        token_pos = align(offset)
+        out_pos = align(token_pos + token_size)
+
+        prefix = b'GGUF' + struct.pack('<IQQ', 3, len(plan)+3, len(metadata))
         prefix += b''.join(kv_bytes(k, t, v) for k, (t, v) in metadata.items())
 
         def header(ngram_offset):
             data = bytearray(prefix)
-            for name, kind, shape, pos in [(n, k, s, o) for n, k, s, o, _, _ in plan] + [(NGRAM, 30, dims, ngram_offset)]:
+            for name, kind, shape, pos in ([(n, k, s, o) for n, k, s, o, _, _ in plan] +
+                                           [(TOKEN, 30, token_dims, token_pos)] +
+                                           [(OUTPUT, 30, out_dims, out_pos)] +
+                                           [(NGRAM, 30, dims, ngram_offset)]):
                 data += w_str(name) + struct.pack('<I', len(shape))
                 data += struct.pack('<'+'Q'*len(shape), *shape) + struct.pack('<IQ', kind, pos)
             return data
 
         data_start = align(len(header(0)))
-        table_start = align(data_start + offset, max(65536, alignment))
+        table_start = align(data_start + out_pos + out_size, max(65536, alignment))
         total = table_start + math.prod(dims) * 2
         output.parent.mkdir(parents=True, exist_ok=True)
         if shutil.disk_usage(output.parent).free < total + (16 << 30):
@@ -205,6 +274,18 @@ def repack(template, source, output, revision):
                 model.f.seek(model.data_start + old)
                 digest = copy_hash(model.f, dst, size)
                 records.append(dict(name=name, offset=data_start+pos, bytes=size, sha256=digest))
+            dst.seek(data_start + token_pos)
+            print('Copying original BF16', TOKEN, flush=True)
+            with token_path.open('rb') as src:
+                src.seek(token_off)
+                digest = copy_hash(src, dst, token_size)
+            records.append(dict(name=TOKEN, offset=data_start+token_pos, bytes=token_size, sha256=digest))
+            dst.seek(data_start + out_pos)
+            print('Copying original BF16', OUTPUT, flush=True)
+            with out_path.open('rb') as src:
+                src.seek(out_off)
+                digest = copy_hash(src, dst, out_size)
+            records.append(dict(name=OUTPUT, offset=data_start+out_pos, bytes=out_size, sha256=digest))
             dst.seek(table_start)
             for name, path, pos, size in shards:
                 print('Copying original BF16', name, flush=True)
@@ -225,6 +306,10 @@ def repack(template, source, output, revision):
                     raise ValueError('Output payload verification failed: ' + rec['name'])
         reread = Reader(str(pending))
         try:
+            if reread.tensors[TOKEN] != (30, token_dims, token_pos):
+                raise ValueError('Incorrect output token header')
+            if reread.tensors[OUTPUT] != (30, out_dims, out_pos):
+                raise ValueError('Incorrect output projection header')
             if reread.tensors[NGRAM] != (30, dims, table_start-data_start):
                 raise ValueError('Incorrect output n-gram header')
         finally:

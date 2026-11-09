@@ -4475,25 +4475,7 @@ kernel void kernel_glm_attention_indexed_batch_group2(
     }
 }
 
-/* Sparse queries reuse the same compact RoPE rows across tokens and heads. */
-kernel void kernel_glm_prepare_indexed_rope(
-        constant ds4_metal_args_glm_attention_indexed_batch &args,
-        device const char *rope,
-        device float2 *rotated,
-        uint idx [[thread_position_in_grid]]) {
-    const uint row = idx / 32u;
-    if (row >= args.cache_cap) return;
-    const uint r = 2u * (idx % 32u);
-    float corr_dims[2] = {0.0f, 0.0f};
-    if (args.qk_rope != 0u && args.ext_factor != 0.0f)
-        glm_rope_yarn_corr_dims((int)args.qk_rope, (int)args.n_ctx_orig,
-                args.freq_base, args.beta_fast, args.beta_slow, corr_dims);
-    rotated[idx] = glm_cache_load_rotated_rope_pair_f16_only(rope,
-            (uint64_t)row * args.qk_rope, r, row, args.qk_rope, args.freq_base,
-            args.freq_scale, args.ext_factor, args.attn_factor, corr_dims[0], corr_dims[1]);
-}
-
-template <bool assume_valid_rows, bool assume_valid_heads, bool rotated = false>
+template <bool assume_valid_rows, bool assume_valid_heads>
 static inline void glm_attention_indexed_batch_lora_group8_vec_body(
         constant ds4_metal_args_glm_attention_indexed_batch & args,
         device const char *q,
@@ -4682,7 +4664,7 @@ static inline void glm_attention_indexed_batch_lora_group8_vec_body(
     }
 }
 
-template <bool assume_valid_rows, bool assume_valid_heads, bool check_prefix = false, bool rotated = false>
+template <bool assume_valid_rows, bool assume_valid_heads, bool check_prefix = false>
 kernel void kernel_glm_attention_indexed_batch_lora_group8_vec_impl(
         constant ds4_metal_args_glm_attention_indexed_batch & args,
         device const char *q,
@@ -4717,7 +4699,7 @@ kernel void kernel_glm_attention_indexed_batch_lora_group8_vec_impl(
             return;
         }
     }
-    glm_attention_indexed_batch_lora_group8_vec_body<assume_valid_rows, assume_valid_heads, rotated>(
+    glm_attention_indexed_batch_lora_group8_vec_body<assume_valid_rows, assume_valid_heads>(
         args, q, qk_low, kv_lora_cache, k_rope_cache, selected, lora_out,
         scratch, tgpig, tid_u, lane_u, sg_u, active_rows);
 }
@@ -4736,10 +4718,6 @@ kernel_glm_attention_indexed_batch_lora_group8_vec_impl<true, false>;
 template [[host_name("kernel_glm_attention_indexed_batch_lora_group8_vec_valid_fullheads")]]
 kernel glm_attention_indexed_batch_lora_group8_vec_t
 kernel_glm_attention_indexed_batch_lora_group8_vec_impl<true, true>;
-
-template [[host_name("kernel_glm_attention_indexed_batch_lora_group8_vec_valid_rotated")]]
-kernel glm_attention_indexed_batch_lora_group8_vec_t
-kernel_glm_attention_indexed_batch_lora_group8_vec_impl<true, true, false, true>;
 
 template [[host_name("kernel_glm_attention_indexed_batch_lora_group8_vec_prefix_fullheads")]]
 kernel glm_attention_indexed_batch_lora_group8_vec_t
@@ -7205,6 +7183,147 @@ kernel void kernel_dsv4_indexer_scores_tiled_f32(
     }
 }
 
+// Wide-tile variant of kernel_dsv4_indexer_scores_tiled fed by half-packed
+// Q and K (packed once per call by the host with the exact half(float)
+// rounding this kernel used to apply during staging, so every staged value
+// is bit-identical). TN doubles to 64, which halves the number of comp
+// tiles and with it the dominant device-traffic term: the legacy kernel
+// re-reads the full f32 Q tile from device once per head per 32-row comp
+// tile (~8 GB per layer per 2048-token chunk at 64k context). Per (token,
+// comp) pair the reduction is unchanged: heads ascending, sixteen 8x8
+// simdgroup MACs per head in the same order, relu(dot)*w accumulated in
+// float. Outputs are bit-identical to the legacy kernel.
+kernel void kernel_dsv4_indexer_scores_tiled2_f16(
+        constant ds4_metal_args_dsv4_indexer_scores_fused & args,
+        device const char *q16,
+        device const char *weights,
+        device const char *index_comp16,
+        device       char *scores,
+        threadgroup float *shared [[threadgroup(0)]],
+        uint2  tgpig [[threadgroup_position_in_grid]],
+        ushort tid   [[thread_index_in_threadgroup]],
+        ushort lane  [[thread_index_in_simdgroup]],
+        ushort sg    [[simdgroup_index_in_threadgroup]]) {
+    constexpr uint TM = 8;
+    constexpr uint TN = 64;
+    constexpr uint TS = 8;
+    constexpr uint D  = 128;
+    constexpr uint NT = 256;
+
+    const uint c0 = tgpig.x * TN;
+    const uint t0 = tgpig.y * TM;
+
+    threadgroup half *qtg = (threadgroup half *)shared; // [8][128]
+    threadgroup half *ktg = qtg + TM*D;                 // [64][128]
+    threadgroup float *dot = (threadgroup float *)(ktg + TN*D); // [8][64]
+
+    const uint last_token = min(t0 + TM, args.n_tokens);
+    const uint max_visible = last_token > t0 ?
+        min((args.pos0 + last_token) / args.ratio, args.n_comp) : 0u;
+
+    if (c0 >= max_visible) {
+        for (uint i = tid; i < TM*TN; i += NT) {
+            const uint r = i / TN;
+            const uint cc = i - r*TN;
+            const uint token = t0 + r;
+            const uint comp = c0 + cc;
+            if (token < args.n_tokens && comp < args.n_comp) {
+                device float *dst = (device float *)(scores +
+                    (uint64_t)token * args.score_token_stride) + comp;
+                *dst = -INFINITY;
+            }
+        }
+        return;
+    }
+
+    for (uint i = tid; i < TN*D; i += NT) {
+        const uint cc = i / D;
+        const uint d = i - cc*D;
+        const uint comp = c0 + cc;
+        half v = half(0.0f);
+        if (comp < args.n_comp) {
+            device const half *row = (device const half *)(index_comp16 +
+                (uint64_t)comp * (D * sizeof(half)));
+            v = row[d];
+        }
+        ktg[i] = v;
+    }
+
+    const uint cell0 = tid;
+    const uint cell1 = tid + NT;
+    const uint row0 = cell0 / TN;
+    const uint row1 = cell1 / TN;
+    const uint col0 = cell0 - row0*TN;
+    const uint col1 = cell1 - row1*TN;
+    const uint token0 = t0 + row0;
+    const uint token1 = t0 + row1;
+    const uint comp0 = c0 + col0;
+    const uint comp1 = c0 + col1;
+
+    float acc0 = 0.0f;
+    float acc1 = 0.0f;
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    for (uint head = 0; head < args.n_head; head++) {
+        for (uint i = tid; i < TM*D; i += NT) {
+            const uint r = i / D;
+            const uint d = i - r*D;
+            const uint token = t0 + r;
+            half v = half(0.0f);
+            if (token < args.n_tokens) {
+                device const half *qrow = (device const half *)(q16 +
+                    ((uint64_t)token * args.n_head + head) * (D * sizeof(half)));
+                v = qrow[d];
+            }
+            qtg[i] = v;
+        }
+
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        simdgroup_float8x8 mdot = make_filled_simdgroup_matrix<float, 8>(0.0f);
+        for (uint db = 0; db < D/TS; db++) {
+            simdgroup_half8x8 mq;
+            simdgroup_half8x8 mk;
+            simdgroup_load(mq, qtg + db*TS, D, 0, false);
+            simdgroup_load(mk, ktg + ((uint)sg * TS) * D + db*TS, D, 0, true);
+            simdgroup_multiply_accumulate(mdot, mq, mk, mdot);
+        }
+
+        simdgroup_store(mdot, dot + (uint)sg * TS, TN, 0, false);
+
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        if (token0 < args.n_tokens && comp0 < args.n_comp) {
+            device const float *w = (device const float *)(weights +
+                (uint64_t)token0 * args.weights_token_stride);
+            const float sc = dot[row0*TN + col0];
+            acc0 += max(sc, 0.0f) * (w[head] * args.scale);
+        }
+        if (token1 < args.n_tokens && comp1 < args.n_comp) {
+            device const float *w = (device const float *)(weights +
+                (uint64_t)token1 * args.weights_token_stride);
+            const float sc = dot[row1*TN + col1];
+            acc1 += max(sc, 0.0f) * (w[head] * args.scale);
+        }
+
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    if (token0 < args.n_tokens && comp0 < args.n_comp) {
+        const uint visible = min((args.pos0 + token0 + 1u) / args.ratio, args.n_comp);
+        device float *dst = (device float *)(scores +
+            (uint64_t)token0 * args.score_token_stride) + comp0;
+        *dst = comp0 < visible ? acc0 : -INFINITY;
+    }
+    if (token1 < args.n_tokens && comp1 < args.n_comp) {
+        const uint visible = min((args.pos0 + token1 + 1u) / args.ratio, args.n_comp);
+        device float *dst = (device float *)(scores +
+            (uint64_t)token1 * args.score_token_stride) + comp1;
+        *dst = comp1 < visible ? acc1 : -INFINITY;
+    }
+}
+
 kernel void kernel_dsv4_indexer_scores_tiled(
         constant ds4_metal_args_dsv4_indexer_scores_fused & args,
         device const char *q,
@@ -7923,79 +8042,170 @@ kernel void kernel_dsv4_softmax_pool_ratio4_direct(
 
     dst[ic * args.head_dim + id] = acc/sum;
 }
+// Indexer scores for one decode token over a long context. The per-row
+// kernels above re-read the token's whole q (16 KiB) for every compressed
+// row; here q for the token sits in threadgroup memory once per threadgroup
+// and each simdgroup streams its rows of the key cache once, two rows per
+// pass so every q read serves both. Lane l holds dims 4l..4l+3 of a row; the
+// per-head dot is a simd_sum. Called once per token of a decode step.
+struct ds4_metal_args_dsv41_indexer_decode {
+    uint n_rows;
+    uint token;            // which token of the batch: q/weights/scores row
+    uint pos0;
+    uint row_group_size;
+    uint rows_per_sg;
+    uint n_head;
+    uint64_t q_token_stride;
+    uint64_t weights_token_stride;
+    uint64_t score_token_stride;
+    float scale;
+};
 
-static inline short2 dsv41_mma_coord(ushort lane) {
-    const short qid = lane / 4;
-    return short2((qid & 2) * 2 + (lane % 2) * 2, (qid & 4) + ((lane / 2) % 4));
-}
-
-/* V4.1 indexer scores on simdgroup matrices without threadgroup memory: each
- * simdgroup keeps the K^T fragments of its 8 compressed rows in registers for
- * every head and reads the Q fragments and head weights straight from device
- * memory, so the head loop runs without barriers. The products, their order
- * over the 16 dim blocks and the head sum order match
- * kernel_glm_indexer_scores_tiled_f32. Threadgroup: 8 tokens x 32 rows. */
-kernel void kernel_dsv41_indexer_scores_mma(
-        constant ds4_metal_args_glm_indexer_scores_batch & args,
+kernel void kernel_dsv41_indexer_scores_decode_rows(
+        constant ds4_metal_args_dsv41_indexer_decode & args,
         device const char *q,
         device const char *weights,
         device const char *indexer_key_cache,
         device char *scores,
-        uint2  tgpig [[threadgroup_position_in_grid]],
+        threadgroup float *shared [[threadgroup(0)]],
+        uint   tgpig [[threadgroup_position_in_grid]],
+        ushort tid   [[thread_index_in_threadgroup]],
         ushort lane  [[thread_index_in_simdgroup]],
         ushort sg    [[simdgroup_index_in_threadgroup]]) {
-    const uint token_base = tgpig.y * 8u;
-    const uint row_base = tgpig.x * 32u + (uint)sg * 8u;
-    const short2 xy = dsv41_mma_coord(lane);
-    const uint token = token_base + (uint)xy.y;
-    const uint row = row_base + (uint)xy.x;
-    const bool live = token < args.n_tokens;
-    const uint visible = live ? glm_indexer_batch_visible_rows(args, token) : 0u;
-    const uint last_token = min(token_base + 8u, args.n_tokens);
-    const uint max_visible = glm_indexer_batch_visible_rows(args, last_token - 1u);
+    constexpr uint D = 128;
+    constexpr uint SGS = 8;
+    threadgroup float *qtg = shared;              // n_head x D
+    threadgroup float *wtg = qtg + 32u * D;       // n_head
+    const uint n_head = min(args.n_head, 32u);
 
-    if (row_base < max_visible) {
-        /* K^T fragment db: element (dim, key) = cache[row_base + key][db * 8 + dim] */
-        simdgroup_float8x8 kt[16];
-        for (uint db = 0; db < 16u; db++) {
-            float k0 = 0.0f, k1 = 0.0f;
-            const uint d = db * 8u + (uint)xy.y;
-            if (row_base + (uint)xy.x < args.n_rows)
-                k0 = glm_cache_load_f32_or_f16(indexer_key_cache,
-                    (uint64_t)(row_base + (uint)xy.x) * 128u + d, args.cache_f16);
-            if (row_base + (uint)xy.x + 1u < args.n_rows)
-                k1 = glm_cache_load_f32_or_f16(indexer_key_cache,
-                    (uint64_t)(row_base + (uint)xy.x + 1u) * 128u + d, args.cache_f16);
-            kt[db].thread_elements()[0] = k0;
-            kt[db].thread_elements()[1] = k1;
+    device const float *qt = (device const float *)(q + (uint64_t)args.token * args.q_token_stride);
+    for (uint i = tid; i < n_head * D; i += SGS * 32u) qtg[i] = qt[i];
+    if (tid < n_head) {
+        wtg[tid] = ((device const float *)(weights + (uint64_t)args.token * args.weights_token_stride))[tid];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const uint group = max(args.row_group_size, 1u);
+    const uint visible = min((args.pos0 + args.token + 1u) / group, args.n_rows);
+    device const float4 *keys = (device const float4 *)indexer_key_cache;
+    device float *dst = (device float *)(scores + (uint64_t)args.token * args.score_token_stride);
+
+    const uint row_begin = (tgpig * SGS + (uint)sg) * args.rows_per_sg;
+    const uint row_end = min(row_begin + args.rows_per_sg, args.n_rows);
+    // Per row: every lane forms its 4-dim partial of all 32 head dots, then a
+    // transpose-reduce (16+8+4+2+1 shuffles) leaves each lane with one head's
+    // full dot instead of 32 five-step simd_sums; the relu/weight step is then
+    // per lane and one more simd_sum finishes the row. Two rows per pass.
+    for (uint row = row_begin; row < row_end; row += 2u) {
+        const bool two = row + 1u < row_end;
+        const float4 k0 = keys[(uint64_t)row * (D / 4) + lane];
+        const float4 k1 = two ? keys[(uint64_t)(row + 1u) * (D / 4) + lane] : float4(0.0f);
+        float v0[32], v1[32];
+        for (uint h = 0; h < 32u; h++) {
+            const float4 q4 = h < n_head ? *((threadgroup const float4 *)(qtg + h * D) + lane) : float4(0.0f);
+            v0[h] = dot(k0, q4);
+            v1[h] = dot(k1, q4);
         }
-        device const float *qrow = (device const float *)(q + (uint64_t)min(token, args.n_tokens - 1u) *
-                                                          args.q_token_stride);
-        device const float *w = (device const float *)(weights + (uint64_t)min(token, args.n_tokens - 1u) *
-                                                       args.weights_token_stride);
-        float acc0 = 0.0f, acc1 = 0.0f;
-        for (uint head = 0; head < args.n_head; head++) {
-            device const float *qh = qrow + head * (args.q_head_stride / sizeof(float));
-            simdgroup_float8x8 dot = make_filled_simdgroup_matrix<float, 8>(0.0f);
-            #pragma clang loop unroll(full)
-            for (uint db = 0; db < 16u; db++) {
-                simdgroup_float8x8 mq;
-                mq.thread_elements()[0] = qh[db * 8u + (uint)xy.x];
-                mq.thread_elements()[1] = qh[db * 8u + (uint)xy.x + 1u];
-                simdgroup_multiply_accumulate(dot, mq, kt[db], dot);
+        // After step with offset o, lane keeps the half of its values selected
+        // by bit o of its index, summed with the partner's matching half.
+#define DS41_IDX_STEP(o, n) \
+        { \
+            const bool upper = (lane & (o)) != 0u; \
+            for (uint i = 0; i < (n); i++) { \
+                const float s0 = upper ? v0[i] : v0[i + (n)]; \
+                const float s1 = upper ? v1[i] : v1[i + (n)]; \
+                const float r0 = simd_shuffle_xor(s0, (ushort)(o)); \
+                const float r1 = simd_shuffle_xor(s1, (ushort)(o)); \
+                v0[i] = (upper ? v0[i + (n)] : v0[i]) + r0; \
+                v1[i] = (upper ? v1[i + (n)] : v1[i]) + r1; \
+            } \
+        }
+        DS41_IDX_STEP(16u, 16u)
+        DS41_IDX_STEP(8u, 8u)
+        DS41_IDX_STEP(4u, 4u)
+        DS41_IDX_STEP(2u, 2u)
+        DS41_IDX_STEP(1u, 1u)
+#undef DS41_IDX_STEP
+        // v0[0] now holds the full dot for head = bit-reversed(lane) in the
+        // sense of the keep rule above: the kept half at offset o was the
+        // upper one iff bit o of lane is set, so the head index is lane.
+        const uint head = lane;
+        const float w = head < n_head ? wtg[head] : 0.0f;
+        float a0 = max(v0[0] * args.scale, 0.0f) * w;
+        float a1 = max(v1[0] * args.scale, 0.0f) * w;
+        a0 = simd_sum(a0);
+        a1 = simd_sum(a1);
+        if (lane == 0) {
+            dst[row] = row < visible ? a0 : -INFINITY;
+            if (two) dst[row + 1u] = row + 1u < visible ? a1 : -INFINITY;
+        }
+    }
+}
+
+// The same scores as 8x8 simdgroup matrix products: C(8 rows x 32 heads) =
+// K(8 x 128) . Q^T(128 x 32), 16 key tiles read once from the cache and 64 q
+// tiles from threadgroup memory per 8 rows. The row-streaming kernel above
+// spends ~280 instructions per row and lane on dots and shuffles; this one
+// ~25 (DS4_METAL_V41_INDEX_DECODE_ROWS=1 keeps the old one). Threadgroup
+// memory: q (32 x 128), weights (32), then 8 rows x 32 heads per simdgroup.
+kernel void kernel_dsv41_indexer_scores_decode(
+        constant ds4_metal_args_dsv41_indexer_decode & args,
+        device const char *q,
+        device const char *weights,
+        device const char *indexer_key_cache,
+        device char *scores,
+        threadgroup float *shared [[threadgroup(0)]],
+        uint   tgpig [[threadgroup_position_in_grid]],
+        ushort tid   [[thread_index_in_threadgroup]],
+        ushort lane  [[thread_index_in_simdgroup]],
+        ushort sg    [[simdgroup_index_in_threadgroup]]) {
+    constexpr uint D = 128;
+    constexpr uint SGS = 8;
+    threadgroup float *qtg = shared;
+    threadgroup float *wtg = qtg + 32u * D;
+    threadgroup float *ctg = wtg + 32u + sg * 256u;
+    const uint n_head = min(args.n_head, 32u);
+    device const float *qt = (device const float *)(q + (uint64_t)args.token * args.q_token_stride);
+    for (uint i = tid; i < 32u * D; i += SGS * 32u) qtg[i] = i < n_head * D ? qt[i] : 0.0f;
+    if (tid < 32u) {
+        wtg[tid] = tid < n_head ?
+            ((device const float *)(weights + (uint64_t)args.token * args.weights_token_stride))[tid] : 0.0f;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const uint group = max(args.row_group_size, 1u);
+    const uint visible = min((args.pos0 + args.token + 1u) / group, args.n_rows);
+    device const float *keys = (device const float *)indexer_key_cache;
+    device float *dst = (device float *)(scores + (uint64_t)args.token * args.score_token_stride);
+    const uint row_begin = (tgpig * SGS + (uint)sg) * args.rows_per_sg;
+    const uint row_end = min(row_begin + args.rows_per_sg, args.n_rows);
+    const uint my_row = lane >> 2, my_h0 = (lane & 3u) * 8u;
+    for (uint row = row_begin; row < row_end; row += 8u) {
+        // A tail tile re-reads earlier rows rather than past the cache.
+        const uint base = row + 8u <= args.n_rows ? row : args.n_rows - 8u;
+        simdgroup_float8x8 c[4];
+        for (uint n = 0; n < 4; n++) c[n] = simdgroup_float8x8(0.0f);
+        for (uint k = 0; k < D; k += 8u) {
+            simdgroup_float8x8 a;
+            simdgroup_load(a, keys + (uint64_t)base * D + k, D);
+            for (uint n = 0; n < 4; n++) {
+                simdgroup_float8x8 b;
+                simdgroup_load(b, qtg + n * 8u * D + k, D, ulong2(0, 0), true);
+                simdgroup_multiply_accumulate(c[n], a, b, c[n]);
             }
-            const float wh = w[head];
-            acc0 += max(dot.thread_elements()[0] * args.scale, 0.0f) * wh;
-            acc1 += max(dot.thread_elements()[1] * args.scale, 0.0f) * wh;
         }
-        if (live) {
-            device float *dst = (device float *)(scores + (uint64_t)token * args.score_token_stride);
-            if (row < args.n_rows) dst[row] = row < visible ? acc0 : -INFINITY;
-            if (row + 1u < args.n_rows) dst[row + 1u] = row + 1u < visible ? acc1 : -INFINITY;
+        for (uint n = 0; n < 4; n++) simdgroup_store(c[n], ctg + n * 8u, 32u);
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        float acc = 0.0f;
+        for (uint h = 0; h < 8u; h++) {
+            const uint head = my_h0 + h;
+            acc += max(ctg[my_row * 32u + head] * args.scale, 0.0f) * wtg[head];
         }
-    } else if (live) {
-        device float *dst = (device float *)(scores + (uint64_t)token * args.score_token_stride);
-        if (row < args.n_rows) dst[row] = -INFINITY;
-        if (row + 1u < args.n_rows) dst[row + 1u] = -INFINITY;
+        acc += simd_shuffle_xor(acc, 1);
+        acc += simd_shuffle_xor(acc, 2);
+        const uint r = base + my_row;
+        if ((lane & 3u) == 0u && r >= row && r < row_end)
+            dst[r] = r < visible ? acc : -INFINITY;
+        simdgroup_barrier(mem_flags::mem_threadgroup);
     }
 }

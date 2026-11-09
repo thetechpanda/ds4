@@ -3,6 +3,7 @@
 #include "ds4_distributed.h"
 #include "ds4_gpu_args.h"
 #include "ds4_help.h"
+#include "ds4_image.h"
 #include "ds4_kvstore.h"
 #include "ds4_tp.h"
 #include "rax.h"
@@ -148,6 +149,28 @@ static void buf_putc(buf *b, char c) {
 
 static void buf_puts(buf *b, const char *s) {
     buf_append(b, s, strlen(s));
+}
+
+/* Append text that comes from a message rather than from the chat template.
+ * Chat marker strings inside it are escaped so that ds4_tokenize_rendered_chat()
+ * keeps them as plain text instead of turning them into special tokens. */
+static void buf_put_content_len(buf *b, const char *s, size_t n) {
+    if (!s || !n) return;
+    size_t escaped_len = 0;
+    char *escaped = ds4_chat_escape_markers(s, n, &escaped_len);
+    buf_append(b, escaped, escaped_len);
+    free(escaped);
+}
+
+static void buf_put_content(buf *b, const char *s) {
+    if (s) buf_put_content_len(b, s, strlen(s));
+}
+
+/* An assistant message that starts with a think tag is replayed raw model
+ * output (see text_starts_with_think_tag()); its tags stay real tokens. */
+static void buf_put_assistant_content(buf *b, const char *s) {
+    if (s && (!strncmp(s, "<think>", 7) || !strncmp(s, "</think>", 8))) buf_puts(b, s);
+    else buf_put_content(b, s);
 }
 
 static void buf_printf(buf *b, const char *fmt, ...) {
@@ -499,7 +522,8 @@ static bool server_image_media_type(const char *media_type) {
     return media_type &&
            (!strcasecmp(media_type, "image/png") ||
             !strcasecmp(media_type, "image/jpeg") ||
-            !strcasecmp(media_type, "image/jpg"));
+            !strcasecmp(media_type, "image/jpg") ||
+            !strcasecmp(media_type, "image/webp"));
 }
 
 static bool server_image_inputs_push_base64(server_image_inputs *images,
@@ -543,6 +567,7 @@ static bool server_image_inputs_push_data_uri(
     static const char png[] = "data:image/png;base64,";
     static const char jpeg[] = "data:image/jpeg;base64,";
     static const char jpg[] = "data:image/jpg;base64,";
+    static const char webp[] = "data:image/webp;base64,";
     if (!uri) return false;
     if (!strncmp(uri, png, sizeof(png) - 1))
         return server_image_inputs_push_base64(
@@ -553,6 +578,9 @@ static bool server_image_inputs_push_data_uri(
     if (!strncmp(uri, jpg, sizeof(jpg) - 1))
         return server_image_inputs_push_base64(
             images, "image/jpg", uri + sizeof(jpg) - 1, marker);
+    if (!strncmp(uri, webp, sizeof(webp) - 1))
+        return server_image_inputs_push_base64(
+            images, "image/webp", uri + sizeof(webp) - 1, marker);
     return false;
 }
 
@@ -682,6 +710,11 @@ typedef enum {
 #define DS41_PARAM_START "<｜DSML｜ parameter"
 #define DS41_PARAM_END "</｜DSML｜ parameter>"
 
+/* Qwen3.8 Flash Next and GLM both emit their tool calls inside this pair, so the
+ * renderers and the checkpoint marker scanner share one definition per marker. */
+#define QWEN_TOOL_CALL_START "<tool_call>"
+#define QWEN_TOOL_CALL_END "</tool_call>"
+
 static void random_tool_id(char *dst, size_t dstlen, api_style api) {
     static uint64_t fallback_ctr;
     unsigned char bytes[16];
@@ -775,6 +808,13 @@ typedef struct {
     int cap;
 } chat_msgs;
 
+/* Normalized image markers retain their positions so literal text cannot
+ * impersonate an image. Fingerprints are still checked against live KV. */
+typedef struct {
+    size_t count;
+    size_t offsets[16];
+} visible_image_key;
+
 static void tool_memory_attach_to_messages(server *s, chat_msgs *msgs,
                                            tool_replay_stats *stats);
 static bool tool_memory_has_id(server *s, const char *id);
@@ -820,6 +860,7 @@ typedef struct {
     ds4_think_mode think_mode;
     bool has_tools;
     bool prompt_preserves_reasoning;
+    bool qwen_chat_replays_reasoning;
     /* For /v1/responses: emit reasoning_summary_* events / fields only when the
      * client opted in via reasoning.summary. Other APIs leave this false; the
      * field is ignored on those code paths. */
@@ -846,6 +887,26 @@ typedef struct {
     bool anthropic_requires_live_tool_state;
     stop_list anthropic_live_call_ids;
     char *anthropic_live_suffix_text;
+    /* Canonical identity of a tool conversation, rendered before
+     * tool_memory_attach_to_messages() substitutes sampled bytes:
+     *
+     * full_input_key: this request's whole input.  A request that produces a
+     *                 tool-call frontier publishes it, so the next request can
+     *                 prove it replays the input that frontier was generated
+     *                 from.  Left NULL for a results-only continuation, which
+     *                 proves no full-history parent.
+     * tool_parent_key: this request's input without its pending assistant turn
+     *                 and trailing tool results, i.e. what the remembered
+     *                 full_input_key of the frontier that produced that turn
+     *                 must equal for the tool-ID tier to reuse it.
+     * tool_delta_only: the continuation carries only new tool results, so it
+     *                 has no parent to compare.  Classified from message
+     *                 structure; a missing key never implies it. */
+    char *full_input_key;
+    visible_image_key full_input_images;
+    char *tool_parent_key;
+    visible_image_key tool_parent_images;
+    bool tool_delta_only;
     tool_replay_stats tool_replay;
 } request;
 
@@ -1016,6 +1077,8 @@ static void request_free(request *r) {
     stop_list_clear(&r->anthropic_live_call_ids);
     free(r->anthropic_live_call_ids.v);
     free(r->anthropic_live_suffix_text);
+    free(r->full_input_key);
+    free(r->tool_parent_key);
     tool_schema_orders_free(&r->tool_orders);
     memset(r, 0, sizeof(*r));
 }
@@ -2154,7 +2217,8 @@ static bool parse_messages(const char **p, chat_msgs *msgs) {
         (*p)++;
         if (!msg.role) msg.role = xstrdup("user");
         if (!msg.content) msg.content = xstrdup("");
-        if (msg.images.len && strcmp(msg.role, "user")) goto fail;
+        if (msg.images.len && strcmp(msg.role, "user") &&
+            strcmp(msg.role, "tool") && strcmp(msg.role, "function")) goto fail;
         chat_msgs_push(msgs, msg);
         memset(&msg, 0, sizeof(msg));
         json_ws(p);
@@ -2168,6 +2232,26 @@ fail:
     if (**p != ']') return false;
     (*p)++;
     return true;
+}
+
+static bool chat_msg_has_tool_result_id(const chat_msg *m) {
+    return m && m->tool_call_ids_len > 0;
+}
+
+static bool normalize_terminal_openai_assistant_prompt(chat_msgs *msgs) {
+    if (!msgs) return false;
+    for (int i = msgs->len - 1; i >= 0; i--) {
+        chat_msg *m = &msgs->v[i];
+        if (m->role && (!strcmp(m->role, "system") || !strcmp(m->role, "developer"))) continue;
+        if (strcmp(m->role, "assistant")) return false;
+        if (m->calls.len || chat_msg_has_tool_result_id(m) ||
+            (m->reasoning && m->reasoning[0]) || m->images.len)
+            return false;
+        free(m->role);
+        m->role = xstrdup("user");
+        return true;
+    }
+    return false;
 }
 
 static void append_tool_result_text(buf *b, const char *s);
@@ -2618,7 +2702,7 @@ static void append_tools_prompt_text(buf *b, const char *tool_schemas, bool v41)
         "When thinking mode is enabled, finish reasoning with </think> before any tool calls or final response.\n\n"
         "Otherwise, output directly after </think> with tool calls or final response.\n\n"
         "### Available Tool Schemas\n\n");
-    buf_puts(b, tool_schemas);
+    buf_put_content(b, tool_schemas);
     buf_puts(b, "\n\nYou MUST strictly follow the above defined tool name and parameter schemas to invoke tool calls. "
                 "Use the exact parameter names from the schemas.");
 }
@@ -2757,10 +2841,13 @@ static void append_glm_tools_prompt_text(buf *b, const char *tool_schemas) {
         char *raw = NULL;
         if (!json_raw_value(&p, &raw)) break;
         bool emitted = false;
-        if (!append_glm_tool_schema_json(b, raw, &emitted)) {
-            buf_puts(b, raw);
+        buf inner = {0};
+        if (!append_glm_tool_schema_json(&inner, raw, &emitted)) {
+            buf_puts(&inner, raw);
             emitted = true;
         }
+        buf_put_content_len(b, inner.ptr, inner.len);
+        buf_free(&inner);
         free(raw);
         if (emitted) {
             buf_puts(b, "\n\n\n");
@@ -2814,16 +2901,33 @@ static void append_glm_tag_body_text(buf *b, const char *s, const char *end) {
     }
 }
 
+/* The appenders above only entity-escape (they also build parse-side text).
+ * These variants additionally keep chat marker strings in the text plain. */
+static void buf_escape_markers_from(buf *b, size_t from) {
+    if (b->len <= from) return;
+    size_t n = 0;
+    char *escaped = ds4_chat_escape_markers(b->ptr + from, b->len - from, &n);
+    b->len = from;
+    buf_append(b, escaped, n);
+    free(escaped);
+}
+
+static void append_glm_tag_body_content(buf *b, const char *s, const char *end) {
+    const size_t from = b->len;
+    append_glm_tag_body_text(b, s, end);
+    buf_escape_markers_from(b, from);
+}
+
 static void append_glm_arg_key_text(buf *b, const char *s) {
-    append_glm_tag_body_text(b, s, "</arg_key>");
+    append_glm_tag_body_content(b, s, "</arg_key>");
 }
 
 static void append_glm_arg_value_text(buf *b, const char *s) {
-    append_glm_tag_body_text(b, s, "</arg_value>");
+    append_glm_tag_body_content(b, s, "</arg_value>");
 }
 
 static void append_glm_tool_response_text(buf *b, const char *s) {
-    append_glm_tag_body_text(b, s, "</tool_response>");
+    append_glm_tag_body_content(b, s, "</tool_response>");
 }
 
 static bool chat_msg_is_glm_tool_result(const chat_msg *m) {
@@ -2894,14 +2998,39 @@ static void append_dsml_json_literal(buf *b, const char *s, bool v41) {
     }
 }
 
+static void append_tool_result_content(buf *b, const char *s) {
+    const size_t from = b->len;
+    append_tool_result_text(b, s);
+    buf_escape_markers_from(b, from);
+}
+
+static void append_dsml_attr_content(buf *b, const char *s) {
+    const size_t from = b->len;
+    append_dsml_attr_escaped(b, s);
+    buf_escape_markers_from(b, from);
+}
+
+static void append_dsml_parameter_content(buf *b, const char *s, bool v41) {
+    const size_t from = b->len;
+    append_dsml_parameter_text(b, s, v41);
+    buf_escape_markers_from(b, from);
+}
+
+static void append_dsml_json_content(buf *b, const char *s, bool v41) {
+    const size_t from = b->len;
+    append_dsml_json_literal(b, s, v41);
+    buf_escape_markers_from(b, from);
+}
+
+
 static void append_dsml_arg(buf *b, const json_arg *arg, bool v41) {
     buf_puts(b, v41 ? DS41_PARAM_START " name=\"" : "<｜DSML｜parameter name=\"");
-    append_dsml_attr_escaped(b, arg->key);
+    append_dsml_attr_content(b, arg->key);
     buf_puts(b, "\" string=\"");
     buf_puts(b, arg->is_string ? "true" : "false");
     buf_puts(b, "\">");
-    if (arg->is_string) append_dsml_parameter_text(b, arg->value, v41);
-    else append_dsml_json_literal(b, arg->value, v41);
+    if (arg->is_string) append_dsml_parameter_content(b, arg->value, v41);
+    else append_dsml_json_content(b, arg->value, v41);
     buf_puts(b, v41 ? DS41_PARAM_END "\n" : "</｜DSML｜parameter>\n");
 }
 
@@ -2985,12 +3114,12 @@ static void append_dsml_tool_calls_text(buf *b, const tool_calls *calls, bool v4
     for (int i = 0; i < calls->len; i++) {
         const tool_call *tc = &calls->v[i];
         buf_puts(b, v41 ? DS41_INVOKE_START " name=\"" : "<｜DSML｜invoke name=\"");
-        append_dsml_attr_escaped(b, tc->name);
+        append_dsml_attr_content(b, tc->name);
         buf_puts(b, "\">\n");
         if (!append_dsml_arguments_from_json(b, tc->arguments, NULL, v41)) {
             buf_puts(b, v41 ? DS41_PARAM_START " name=\"arguments\" string=\"true\">" :
                             "<｜DSML｜parameter name=\"arguments\" string=\"true\">");
-            append_dsml_parameter_text(b, tc->arguments, v41);
+            append_dsml_parameter_content(b, tc->arguments, v41);
             buf_puts(b, v41 ? DS41_PARAM_END "\n" : "</｜DSML｜parameter>\n");
         }
         buf_puts(b, v41 ? DS41_INVOKE_END "\n" : "</｜DSML｜invoke>\n");
@@ -3012,14 +3141,14 @@ static void append_glm_tool_calls_text(buf *b, const tool_calls *calls,
         const tool_call *tc = &calls->v[i];
         const tool_schema_order *order =
             tool_schema_orders_find(tool_orders, tc->name);
-        buf_puts(b, "<tool_call>");
-        buf_puts(b, tc->name ? tc->name : "");
+        buf_puts(b, QWEN_TOOL_CALL_START);
+        buf_put_content(b, tc->name);
         if (!append_glm_arguments_from_json(b, tc->arguments, order)) {
             buf_puts(b, "<arg_key>arguments</arg_key><arg_value>");
             append_glm_arg_value_text(b, tc->arguments);
             buf_puts(b, "</arg_value>");
         }
-        buf_puts(b, "</tool_call>");
+        buf_puts(b, QWEN_TOOL_CALL_END);
     }
 }
 
@@ -3035,9 +3164,10 @@ static void append_qwen_tool_calls_text(buf *b, const tool_calls *calls, bool ha
     for (int i = 0; i < calls->len; i++) {
         const tool_call *tc = &calls->v[i];
         const tool_schema_order *order = tool_schema_orders_find(tool_orders, tc->name);
-        if (i == 0) buf_puts(b, has_content ? "\n\n<tool_call>\n<function=" : "<tool_call>\n<function=");
-        else buf_puts(b, "\n<tool_call>\n<function=");
-        buf_puts(b, tc->name ? tc->name : "");
+        if (i == 0) buf_puts(b, has_content ? "\n\n" QWEN_TOOL_CALL_START "\n<function="
+                                        : QWEN_TOOL_CALL_START "\n<function=");
+        else buf_puts(b, "\n" QWEN_TOOL_CALL_START "\n<function=");
+        buf_put_content(b, tc->name);
         buf_puts(b, ">\n");
         json_args args = {0};
         if (json_args_parse(tc->arguments, &args)) {
@@ -3054,13 +3184,13 @@ static void append_qwen_tool_calls_text(buf *b, const tool_calls *calls, bool ha
                     const json_arg *arg = &args.v[idx];
                     args.v[idx].used = true;
                     buf_puts(b, "<parameter=");
-                    append_glm_tag_body_text(b, arg->key, ">");
+                    append_glm_tag_body_content(b, arg->key, ">");
                     buf_puts(b, ">\n");
                     if (arg->is_string) {
-                        append_glm_tag_body_text(b, arg->value, "</parameter>");
+                        append_glm_tag_body_content(b, arg->value, "</parameter>");
                     } else {
                         char *min = json_minify_raw_value(arg->value ? arg->value : "null");
-                        append_glm_tag_body_text(b, min && min[0] ? min : "null", "</parameter>");
+                        append_glm_tag_body_content(b, min && min[0] ? min : "null", "</parameter>");
                         free(min);
                     }
                     buf_puts(b, "\n</parameter>\n");
@@ -3069,10 +3199,10 @@ static void append_qwen_tool_calls_text(buf *b, const tool_calls *calls, bool ha
             json_args_free(&args);
         } else if (tc->arguments && tc->arguments[0]) {
             buf_puts(b, "<parameter=arguments>\n");
-            append_glm_tag_body_text(b, tc->arguments, "</parameter>");
+            append_glm_tag_body_content(b, tc->arguments, "</parameter>");
             buf_puts(b, "\n</parameter>\n");
         }
-        buf_puts(b, "</function>\n</tool_call>");
+        buf_puts(b, "</function>\n" QWEN_TOOL_CALL_END);
     }
 }
 
@@ -3111,6 +3241,17 @@ static bool chat_history_uses_tool_context(const chat_msgs *msgs,
     return false;
 }
 
+static bool chat_last_assistant_replays_reasoning(const chat_msgs *msgs) {
+    for (int i = msgs->len - 1; i >= 0; i--) {
+        const chat_msg *m = &msgs->v[i];
+        if (strcmp(m->role, "assistant")) continue;
+        const char *p = m->reasoning;
+        while (p && isspace((unsigned char)*p)) p++;
+        return p && *p;
+    }
+    return false;
+}
+
 static char *render_deepseek_chat_prompt_text(const chat_msgs *msgs, const char *tool_schemas,
                                               const tool_schema_orders *tool_orders,
                                               ds4_think_mode think_mode) {
@@ -3129,7 +3270,7 @@ static char *render_deepseek_chat_prompt_text(const chat_msgs *msgs, const char 
         const chat_msg *m = &msgs->v[i];
         if (!role_is_system(m->role)) continue;
         if (system.len) buf_puts(&system, "\n\n");
-        buf_puts(&system, m->content ? m->content : "");
+        buf_put_content(&system, m->content);
     }
     for (int i = 0; i < msgs->len; i++) {
         const chat_msg *m = &msgs->v[i];
@@ -3149,13 +3290,13 @@ static char *render_deepseek_chat_prompt_text(const chat_msgs *msgs, const char 
             continue;
         } else if (!strcmp(m->role, "user")) {
             buf_puts(&out, "<｜User｜>");
-            buf_puts(&out, m->content ? m->content : "");
+            buf_put_content(&out, m->content);
             pending_assistant = true;
             pending_tool_result = false;
         } else if (!strcmp(m->role, "tool") || !strcmp(m->role, "function")) {
             if (!pending_tool_result) buf_puts(&out, "<｜User｜>");
             buf_puts(&out, "<tool_result>");
-            append_tool_result_text(&out, m->content);
+            append_tool_result_content(&out, m->content);
             buf_puts(&out, "</tool_result>");
             pending_assistant = true;
             pending_tool_result = true;
@@ -3165,7 +3306,7 @@ static char *render_deepseek_chat_prompt_text(const chat_msgs *msgs, const char 
                 if (think) {
                     if (tool_context || i > last_user_idx) {
                         buf_puts(&out, "<think>");
-                        buf_puts(&out, m->reasoning ? m->reasoning : "");
+                        buf_put_content(&out, m->reasoning);
                         buf_puts(&out, "</think>");
                     } else {
                         buf_puts(&out, "</think>");
@@ -3174,7 +3315,7 @@ static char *render_deepseek_chat_prompt_text(const chat_msgs *msgs, const char 
                     buf_puts(&out, "</think>");
                 }
             }
-            buf_puts(&out, m->content ? m->content : "");
+            buf_put_assistant_content(&out, m->content);
             append_dsml_tool_calls_text(&out, &m->calls, false);
             buf_puts(&out, "<｜end▁of▁sentence｜>");
             pending_assistant = false;
@@ -3200,6 +3341,18 @@ static void append_trimmed_text(buf *out, const char *text) {
     while (*start && isspace(*start)) start++;
     const unsigned char *end = start + strlen((const char *)start);
     while (end > start && isspace(end[-1])) end--;
+    buf_put_content_len(out, (const char *)start, (size_t)(end - start));
+}
+
+static void append_trimmed_assistant_text(buf *out, const char *text) {
+    if (!text_starts_with_think_tag(text)) {
+        append_trimmed_text(out, text);
+        return;
+    }
+    const unsigned char *start = (const unsigned char *)text;
+    while (*start && isspace(*start)) start++;
+    const unsigned char *end = start + strlen((const char *)start);
+    while (end > start && isspace(end[-1])) end--;
     buf_append(out, (const char *)start, (size_t)(end - start));
 }
 
@@ -3210,7 +3363,7 @@ static void append_glm_assistant_message_prefix(buf *out,
     if (text_starts_with_think_tag(content)) return;
     if (preserve_reasoning) {
         buf_puts(out, "<think>");
-        buf_puts(out, m && m->reasoning ? m->reasoning : "");
+        buf_put_content(out, m ? m->reasoning : NULL);
         buf_puts(out, "</think>");
     } else {
         buf_puts(out, "<think></think>");
@@ -3249,7 +3402,7 @@ static char *render_glm_chat_prompt_text(const chat_msgs *msgs,
         const chat_msg *m = &msgs->v[i];
         if (!role_is_system(m->role)) continue;
         buf_puts(&out, "<|system|>");
-        buf_puts(&out, m->content ? m->content : "");
+        buf_put_content(&out, m->content);
     }
 
     bool pending_assistant = false;
@@ -3267,7 +3420,7 @@ static char *render_glm_chat_prompt_text(const chat_msgs *msgs,
         } else if (!strcmp(m->role, "user")) {
             observation_open = false;
             buf_puts(&out, "<|user|>");
-            buf_puts(&out, m->content ? m->content : "");
+            buf_put_content(&out, m->content);
             pending_assistant = true;
         } else if (!strcmp(m->role, "assistant")) {
             observation_open = false;
@@ -3275,7 +3428,7 @@ static char *render_glm_chat_prompt_text(const chat_msgs *msgs,
             buf_puts(&out, "<|assistant|>");
             append_glm_assistant_message_prefix(
                 &out, m, think && (tool_context || i > last_user_idx));
-            append_trimmed_text(&out, m->content);
+            append_trimmed_assistant_text(&out, m->content);
             append_tool_calls_text_for_syntax(&out, SERVER_MODEL_SYNTAX_GLM,
                                               &m->calls, tool_orders);
             pending_assistant = false;
@@ -3405,9 +3558,7 @@ static char *render_deepseek41_chat_ordered(const chat_msgs *msgs, int start,
         const chat_msg *m = &msgs->v[i];
         if (role_is_user_like(m->role) || (i > 0 && role_is_system(m->role))) last_user = i;
     }
-    if (live_tail) {
-        buf_puts(&out, "<｜end▁of▁sentence｜>");
-    } else {
+    if (!live_tail) {
         buf_puts(&out, "<｜begin▁of▁sentence｜>");
         if (effort || (tool_schemas && tool_schemas[0])) {
             buf_puts(&out, "<｜System｜>");
@@ -3423,27 +3574,27 @@ static char *render_deepseek41_chat_ordered(const chat_msgs *msgs, int start,
             if (i == 0 && initial_system) {
                 if (tool_schemas && tool_schemas[0]) buf_puts(&out, "\n\n");
             } else buf_puts(&out, "<｜System｜>");
-            buf_puts(&out, m->content ? m->content : "");
+            buf_put_content(&out, m->content);
             pending = i > 0 || live_tail;
             user_open = false;
         } else if (role_is_user_like(m->role)) {
             buf_puts(&out, user_open ? "\n\n" : "<｜User｜>");
             if (strcmp(m->role, "user")) {
                 buf_puts(&out, "<tool_result>");
-                append_tool_result_text(&out, m->content);
+                append_tool_result_content(&out, m->content);
                 buf_puts(&out, "</tool_result>");
-            } else buf_puts(&out, m->content ? m->content : "");
+            } else buf_put_content(&out, m->content);
             pending = user_open = true;
         } else if (!strcmp(m->role, "assistant")) {
             if (pending) {
                 buf_puts(&out, "<｜Assistant｜>");
                 if (think && (keep_reasoning || i > last_user)) {
                     buf_puts(&out, "<think>");
-                    buf_puts(&out, m->reasoning ? m->reasoning : "");
+                    buf_put_content(&out, m->reasoning);
                 }
                 buf_puts(&out, "</think>");
             }
-            buf_puts(&out, m->content ? m->content : "");
+            buf_put_assistant_content(&out, m->content);
             append_dsml_tool_calls_text(&out, &m->calls, true);
             buf_puts(&out, "<｜end▁of▁sentence｜>");
             pending = user_open = false;
@@ -3480,7 +3631,8 @@ static void append_qwen_tools_prompt_text(buf *b, const char *tool_schemas) {
         }
         if (emitted) {
             buf_puts(b, "\n{\"type\": \"function\", \"function\": ");
-            buf_puts(b, inner.ptr ? inner.ptr : "{}");
+            if (inner.ptr) buf_put_content_len(b, inner.ptr, inner.len);
+            else buf_puts(b, "{}");
             buf_putc(b, '}');
         }
         buf_free(&inner);
@@ -3505,7 +3657,7 @@ static void append_qwen_tools_prompt_text(buf *b, const char *tool_schemas) {
 static void append_qwen_tool_response(buf *b, const char *text, size_t len) {
     char *body = xstrndup(text ? text : "", len);
     buf_puts(b, "\n<tool_response>\n");
-    append_glm_tag_body_text(b, body, "</tool_response>");
+    append_glm_tag_body_content(b, body, "</tool_response>");
     buf_puts(b, "\n</tool_response>");
     free(body);
 }
@@ -3530,21 +3682,29 @@ static void append_qwen_tool_result_message(buf *b, const chat_msg *m) {
     append_qwen_tool_response(b, content, strlen(content));
 }
 
+/* Body of an echoed Qwen assistant turn: trimmed content, plus, for a plain
+ * answer, its trailing whitespace so the echoed turn re-tokenizes to the
+ * sampled tokens.  Shared by the prompt renderer and by the visible-key
+ * builder so the two can never disagree on these bytes. */
+static bool append_qwen_assistant_body(buf *body, const char *content, bool has_calls) {
+    content = content ? content : "";
+    append_trimmed_assistant_text(body, content);
+    const bool has_content = body->len > 0;
+    if (has_content && !has_calls) {
+        const char *end = content + strlen(content);
+        while (end > content && isspace((unsigned char)end[-1])) end--;
+        buf_append(body, end, strlen(end));
+    }
+    return has_content;
+}
+
 static void append_qwen_assistant_message(buf *out, const chat_msg *m,
                                           const tool_schema_orders *tool_orders) {
     const char *content = m && m->content ? m->content : "";
     const char *reasoning = m && m->reasoning ? m->reasoning : "";
     const bool has_calls = m && m->calls.len > 0;
     buf body = {0};
-    append_trimmed_text(&body, content);
-    const bool has_content = body.len > 0;
-    if (has_content && !has_calls) {
-        /* keep a plain answer's trailing whitespace so the echoed turn
-         * re-tokenizes to the sampled tokens */
-        const char *end = content + strlen(content);
-        while (end > content && isspace((unsigned char)end[-1])) end--;
-        buf_append(&body, end, strlen(end));
-    }
+    const bool has_content = append_qwen_assistant_body(&body, content, has_calls);
     buf_puts(out, "<|im_start|>assistant\n");
     if (!text_starts_with_think_tag(content)) {
         /* an empty reasoning block is exactly the no-thinking generation prompt */
@@ -3795,8 +3955,74 @@ static DS4_SERVER_MAYBE_UNUSED char *render_chat_prompt_text(
                                               tool_orders, think_mode);
 }
 
-/* Per-request image cap; session and TP image state is sized dynamically. */
-#define SERVER_MAX_IMAGES 256
+static void server_log(ds4_log_type type, const char *fmt, ...);
+
+/* Vision image budget.  Dropping older images is an intentionally lossy
+ * policy, so it is opt-in: by default requests with more than
+ * DS4_VISION_REJECT_LIMIT images are rejected.  Setting the environment
+ * variable DS4_VISION_KEEP_IMAGES=N (0 < N <= DS4_VISION_HARD_LIMIT) enables
+ * auto-reduction instead: the OLDEST images are dropped (the freshest views
+ * matter most to agent loops) and each dropped image sentinel in the rendered
+ * transcript is replaced by a fixed text note, so the model still sees an
+ * honest history and the prompt remains a deterministic cache key.  The
+ * retained set is always the last N in document order; a hard limit still
+ * fails absurd requests fast, before any work. */
+#define DS4_VISION_REJECT_LIMIT 16
+#define DS4_VISION_HARD_LIMIT 1024
+#define DS4_VISION_OMIT_NOTE "[oldest image omitted to fit the vision budget]"
+
+static size_t ds4_vision_keep_cached;   /* 0 = auto-reduce disabled */
+static pthread_once_t ds4_vision_keep_once = PTHREAD_ONCE_INIT;
+
+static void ds4_vision_keep_images_init(void) {
+    const char *env = getenv("DS4_VISION_KEEP_IMAGES");
+    if (!env || !env[0]) return;
+    char *end = NULL;
+    long v = strtol(env, &end, 10);
+    if (*end == '\0' && v >= 1 && v <= DS4_VISION_HARD_LIMIT) {
+        ds4_vision_keep_cached = (size_t)v;
+    } else {
+        server_log(DS4_LOG_WARNING,
+                   "ds4-server: ignoring invalid DS4_VISION_KEEP_IMAGES='%s' "
+                   "(valid range 1..%d); auto-reduce stays disabled",
+                   env, DS4_VISION_HARD_LIMIT);
+    }
+}
+
+/* Effective auto-reduce target, 0 when disabled. */
+static size_t ds4_vision_keep_images(void) {
+    pthread_once(&ds4_vision_keep_once, ds4_vision_keep_images_init);
+    return ds4_vision_keep_cached;
+}
+
+/* Rewrite r->prompt_text dropping the first `dropped` image sentinels.
+ * Returns false if a sentinel went missing during rendering. */
+static bool ds4_prompt_text_drop_oldest_images(request *r,
+                                                server_image_input **inputs,
+                                                size_t count, size_t dropped) {
+    const char *note = DS4_VISION_OMIT_NOTE;
+    const size_t note_len = strlen(note);
+    buf out = {0};
+    const char *cursor = r->prompt_text;
+    bool ok = true;
+    for (size_t i = 0; i < count; i++) {
+        const char *marker = strstr(cursor, inputs[i]->marker);
+        if (!marker) { ok = false; break; }
+        buf_append(&out, cursor, (size_t)(marker - cursor));
+        if (i < dropped) buf_append(&out, note, note_len);
+        else buf_append(&out, marker, strlen(inputs[i]->marker));
+        cursor = marker + strlen(inputs[i]->marker);
+    }
+    if (ok) {
+        buf_append(&out, cursor, strlen(cursor));
+        char *text = buf_take(&out);
+        free(r->prompt_text);
+        r->prompt_text = text;
+    } else {
+        buf_free(&out);
+    }
+    return ok;
+}
 
 static bool request_tokenize_multimodal_prompt(ds4_engine *e, server *s,
                                                request *r,
@@ -3808,9 +4034,19 @@ static bool request_tokenize_multimodal_prompt(ds4_engine *e, server *s,
         if (!ds4_engine_is_qwen4_35b(e)) ds4_tokenize_rendered_chat(e, r->prompt_text, &r->prompt);
         return true;
     }
-    if (count > SERVER_MAX_IMAGES) {
+    const size_t keep = ds4_vision_keep_images();   /* 0 = reject, not reduce */
+    if (keep == 0) {
+        if (count > DS4_VISION_REJECT_LIMIT) {
+            snprintf(err, errlen,
+                     "too many images; at most %d are allowed "
+                     "(set DS4_VISION_KEEP_IMAGES=N to serve the request "
+                     "with the oldest images dropped instead)",
+                     DS4_VISION_REJECT_LIMIT);
+            return false;
+        }
+    } else if (count > DS4_VISION_HARD_LIMIT) {
         snprintf(err, errlen, "too many images; at most %d are allowed",
-                 SERVER_MAX_IMAGES);
+                 DS4_VISION_HARD_LIMIT);
         return false;
     }
     if (!e || !s || !ds4_engine_has_vision(e)) {
@@ -3825,6 +4061,25 @@ static bool request_tokenize_multimodal_prompt(ds4_engine *e, server *s,
     for (int i = 0; i < msgs->len; i++) {
         for (size_t j = 0; j < msgs->v[i].images.len; j++)
             inputs[next++] = &msgs->v[i].images.v[j];
+    }
+
+    server_image_input **inputs_base = inputs;
+    ds4_vision_embedding *embeddings_base = embeddings;
+    size_t total_images = count;
+    if (keep != 0 && count > keep) {
+        size_t dropped = count - keep;
+        if (!ds4_prompt_text_drop_oldest_images(r, inputs, count, dropped)) {
+            free(inputs_base);
+            free(embeddings_base);
+            snprintf(err, errlen, "image marker was lost while rendering the request");
+            return false;
+        }
+        inputs += dropped;
+        embeddings += dropped;
+        count -= dropped;
+        server_log(DS4_LOG_WARNING,
+                   "ds4-server: multimodal image budget: %zu images, kept last %zu, omitted %zu oldest",
+                   total_images, count, dropped);
     }
 
     bool ok = true;
@@ -3866,8 +4121,8 @@ static bool request_tokenize_multimodal_prompt(ds4_engine *e, server *s,
 done:
     for (size_t i = 0; i < count; i++)
         ds4_vision_embedding_free(&embeddings[i]);
-    free(embeddings);
-    free(inputs);
+    free(inputs_base);
+    free(embeddings_base);
     if (!ok) {
         ds4_tokens_free(&r->prompt);
         for (size_t i = 0; i < r->image_count; i++)
@@ -3891,7 +4146,10 @@ done:
  * the assistant call here would duplicate it and destroy cache alignment, so
  * this function starts at the first new item and emits only:
  *
- *   previous EOS, tool results, and the next assistant prefix.
+ *   tool results, and the next assistant prefix.
+ *
+ * The previous EOS is not emitted here: the live session already ends with it,
+ * because generate_job_inner() evaluates the turn's end token into the live KV.
  *
  * This is intentionally independent from req.prompt's already-tokenized suffix:
  * suffix tokenization happens later after the cache decision, using the live
@@ -3901,7 +4159,6 @@ static char *render_deepseek_live_tool_tail(const chat_msgs *msgs, int start,
                                             ds4_think_mode think_mode) {
     const bool think = ds4_think_mode_enabled(think_mode);
     buf out = {0};
-    buf_puts(&out, "<｜end▁of▁sentence｜>");
 
     bool pending_assistant = false;
     bool pending_tool_result = false;
@@ -3911,13 +4168,13 @@ static char *render_deepseek_live_tool_tail(const chat_msgs *msgs, int start,
             continue;
         } else if (!strcmp(m->role, "user")) {
             buf_puts(&out, "<｜User｜>");
-            buf_puts(&out, m->content ? m->content : "");
+            buf_put_content(&out, m->content);
             pending_assistant = true;
             pending_tool_result = false;
         } else if (!strcmp(m->role, "tool") || !strcmp(m->role, "function")) {
             if (!pending_tool_result) buf_puts(&out, "<｜User｜>");
             buf_puts(&out, "<tool_result>");
-            append_tool_result_text(&out, m->content);
+            append_tool_result_content(&out, m->content);
             buf_puts(&out, "</tool_result>");
             pending_assistant = true;
             pending_tool_result = true;
@@ -3926,13 +4183,13 @@ static char *render_deepseek_live_tool_tail(const chat_msgs *msgs, int start,
                 buf_puts(&out, "<｜Assistant｜>");
                 if (think) {
                     buf_puts(&out, "<think>");
-                    buf_puts(&out, m->reasoning ? m->reasoning : "");
+                    buf_put_content(&out, m->reasoning);
                     buf_puts(&out, "</think>");
                 } else {
                     buf_puts(&out, "</think>");
                 }
             }
-            buf_puts(&out, m->content ? m->content : "");
+            buf_put_assistant_content(&out, m->content);
             append_dsml_tool_calls_text(&out, &m->calls, false);
             buf_puts(&out, "<｜end▁of▁sentence｜>");
             pending_assistant = false;
@@ -3967,13 +4224,13 @@ static char *render_glm_live_tool_tail(const chat_msgs *msgs, int start,
         } else if (!strcmp(m->role, "user")) {
             observation_open = false;
             buf_puts(&out, "<|user|>");
-            buf_puts(&out, m->content ? m->content : "");
+            buf_put_content(&out, m->content);
             pending_assistant = true;
         } else if (!strcmp(m->role, "assistant")) {
             observation_open = false;
             buf_puts(&out, "<|assistant|>");
             append_glm_assistant_message_prefix(&out, m, think);
-            append_trimmed_text(&out, m->content);
+            append_trimmed_assistant_text(&out, m->content);
             append_tool_calls_text_for_syntax(&out, SERVER_MODEL_SYNTAX_GLM,
                                               &m->calls, tool_orders);
             pending_assistant = false;
@@ -3987,14 +4244,16 @@ static char *render_glm_live_tool_tail(const chat_msgs *msgs, int start,
     return buf_take(&out);
 }
 
-/* Continue a live session after the model's tool-call turn: its <|im_end|>
- * was the stop token and is not in the KV yet. */
+/* Continue a live session after the model's tool-call turn.  The turn's
+ * <|im_end|> is already the last token of the live session (generate_job_inner()
+ * evaluates it), so the tail starts at the newline that follows it.  Emitting
+ * the end marker here as well would double it. */
 static char *render_qwen_live_tool_tail(const chat_msgs *msgs, int start,
                                         const tool_schema_orders *tool_orders,
                                         ds4_think_mode think_mode) {
     if (ds4_engine_is_qwen4_35b(NULL)) return render_qwen4_protocol(NULL, NULL, msgs, start, NULL, think_mode, true);
     buf out = {0};
-    buf_puts(&out, "<|im_end|>\n");
+    buf_puts(&out, "\n");
     append_qwen_conversation(&out, msgs, start, tool_orders, ds4_think_mode_enabled(think_mode));
     return buf_take(&out);
 }
@@ -4019,6 +4278,31 @@ static DS4_SERVER_MAYBE_UNUSED char *render_live_tool_tail(
         ds4_think_mode think_mode) {
     return render_live_tool_tail_for_syntax(SERVER_MODEL_SYNTAX_DEEPSEEK,
                                             msgs, start, NULL, think_mode);
+}
+
+/* True when render_chat_prompt_text() closes an assistant turn with the model's
+ * end token, so a live session must keep that token to remain an exact token
+ * prefix of the client's replay.  GLM closes assistant messages without one. */
+static bool live_kv_renders_end_token(server_model_syntax syntax) {
+    return syntax != SERVER_MODEL_SYNTAX_GLM;
+}
+
+/* True when the turn that just finished is replayed by the client as a closed
+ * assistant message, i.e. when the renderer's end token belongs in the live KV.
+ * A tool-call turn stops as soon as </tool_call> is parsed and never samples the
+ * token; a stop-token turn sampled it but never fed it back.  A client stop
+ * sequence and an output/context limit close nothing the client can replay. */
+static bool live_kv_turn_needs_end_token(const char *finish, int stop_token,
+                                         int end_token) {
+    if (finish && !strcmp(finish, "tool_calls")) return true;
+    return finish && !strcmp(finish, "stop") && stop_token >= 0 &&
+           end_token >= 0 && stop_token == end_token;
+}
+
+static bool live_kv_boundary_ready(server_model_syntax syntax, bool end_committed) {
+    /* Every published closed-turn key includes EOS for these renderers, even
+     * when parsing promotes a partial decode into a recovered tool call. */
+    return !live_kv_renders_end_token(syntax) || end_committed;
 }
 
 static char *render_request_live_tool_tail(server *s, const request *r,
@@ -4119,31 +4403,140 @@ static bool responses_validate_tool_outputs(server *s, const chat_msgs *msgs,
     return ok;
 }
 
-/* Record the call ids and suffix candidate for a live Responses continuation.
+/* Canonical identity of a replayed tool conversation.
+ *
+ * The tool-ID reuse tier binds a request to the live KV frontier by call id
+ * alone.  That is sound only while the request proves it replays the same
+ * parent input that produced the frontier: a rewritten or compacted history
+ * can keep the pending assistant item and its call ids while replacing
+ * everything the frontier was actually generated from.
+ *
+ * Two keys carry that proof.  The full-input key renders the request's whole
+ * message list; it is published with the frontier.  The parent key renders the
+ * same list without the pending assistant turn and its trailing tool results
+ * and user messages. A replay continuation reproduces the full-input key
+ * which generated that turn. Both keys end in the assistant generation
+ * prefix; the newest assistant's reasoning and sampled tool-call bytes are
+ * deliberately outside the comparison.
+ *
+ * Keys are rendered before tool_memory_attach_to_messages() substitutes
+ * remembered sampled bytes for canonical calls, and request-local image
+ * markers are masked with the same \036 normalization as visible_prompt_key()
+ * so keys from different requests compare byte-for-byte. */
+static char *render_tool_flow_key(server_model_syntax syntax,
+                                  const chat_msgs *msgs,
+                                  const char *tool_schemas,
+                                  const tool_schema_orders *tool_orders,
+                                  ds4_think_mode think_mode,
+                                  visible_image_key *image_key) {
+    memset(image_key, 0, sizeof(*image_key));
+    char *key = render_chat_prompt_text_for_syntax(syntax, msgs, tool_schemas,
+                                                   tool_orders, think_mode);
+    if (!key) return NULL;
+    const char *cursor = key;
+    for (int i = 0; i < msgs->len; i++) {
+        const server_image_inputs *images = &msgs->v[i].images;
+        for (size_t j = 0; j < images->len; j++) {
+            const char *marker = images->v[j].marker;
+            const size_t len = strlen(marker);
+            const char *found = len ? strstr(cursor, marker) : NULL;
+            if (!found || image_key->count == 16) {
+                /* Leaving a marker in place would make the key request-local;
+                 * treat that as "no key" and let the gate fall through. */
+                free(key);
+                memset(image_key, 0, sizeof(*image_key));
+                return NULL;
+            }
+            image_key->offsets[image_key->count++] = (size_t)(found - key);
+            memset((char *)found, '\036', len);
+            cursor = found + len;
+        }
+    }
+    return key;
+}
+
+/* Parent view: every message except the pending assistant turn at `anchor` and
+ * its new suffix in [tail_start, tail_end).  Shallow: the entries stay owned
+ * by `msgs`.  Keeping the whole view is what makes a compacted or edited
+ * middle history a mismatch instead of an accidental prefix hit. */
+static char *render_tool_parent_key(server_model_syntax syntax,
+                                    const chat_msgs *msgs, int anchor,
+                                    int tail_start, int tail_end,
+                                    const char *tool_schemas,
+                                    const tool_schema_orders *tool_orders,
+                                    ds4_think_mode think_mode,
+                                    visible_image_key *image_key) {
+    if (!msgs || anchor < 0 || anchor >= msgs->len) return NULL;
+    chat_msg *view = xmalloc((size_t)msgs->len * sizeof(view[0]));
+    int n = 0;
+    for (int i = 0; i < msgs->len; i++) {
+        if (i == anchor || (i >= tail_start && i < tail_end)) continue;
+        view[n++] = msgs->v[i];
+    }
+    chat_msgs shallow = { .v = view, .len = n, .cap = n };
+    char *key = render_tool_flow_key(syntax, &shallow, tool_schemas,
+                                     tool_orders, think_mode, image_key);
+    free(view);
+    return key;
+}
+
+/* Record the call ids, suffix candidate, and identity keys for a live
+ * Responses continuation.
  *
  * This only prepares evidence.  generate_job() later checks that the live
  * server state is still exactly at the remembered token frontier before using
  * it.  If another request already replaced the session, normal token/text/disk
  * prefix matching handles the request instead. */
 static void responses_prepare_live_continuation(server *s, request *r,
-                                                const chat_msgs *msgs) {
+                                                const chat_msgs *msgs,
+                                                const char *tool_schemas) {
     if (!r || r->api != API_RESPONSES || !msgs || msgs->len == 0) return;
 
-    int tail_start = msgs->len;
+    /* User messages queued after tool results are part of the new suffix.
+     * Keep them in the renderer, outside the remembered parent comparison. */
+    int tool_end = msgs->len;
+    while (tool_end > 0 && !strcmp(msgs->v[tool_end - 1].role, "user"))
+        tool_end--;
+    int tail_start = tool_end;
     while (tail_start > 0) {
         const chat_msg *m = &msgs->v[tail_start - 1];
         if (strcmp(m->role, "tool") && strcmp(m->role, "function")) break;
         tail_start--;
     }
-    if (tail_start == msgs->len) return;
+    if (tail_start == tool_end) {
+        /* No tool-output tail: not a continuation, but this request may still
+         * generate the next frontier, so remember its canonical full input. */
+        r->full_input_key = render_tool_flow_key(r->model_syntax, msgs,
+                                                 tool_schemas, &r->tool_orders,
+                                                 r->think_mode, &r->full_input_images);
+        return;
+    }
+
+    int anchor = -1;
+    if (tail_start > 0) {
+        const chat_msg *assistant = &msgs->v[tail_start - 1];
+        if (strcmp(assistant->role, "assistant") || assistant->calls.len == 0)
+            return;
+        anchor = tail_start - 1;
+    }
+    if (anchor >= 0) {
+        r->full_input_key = render_tool_flow_key(r->model_syntax, msgs,
+                                                 tool_schemas, &r->tool_orders,
+                                                 r->think_mode, &r->full_input_images);
+        r->tool_parent_key = render_tool_parent_key(r->model_syntax, msgs,
+                                                    anchor, tail_start, msgs->len,
+                                                    tool_schemas, &r->tool_orders,
+                                                    r->think_mode, &r->tool_parent_images);
+    } else {
+        /* Results-only: nothing in this request proves a full-history parent. */
+        r->tool_delta_only = true;
+    }
 
     stop_list_clear(&r->responses_live_call_ids);
-    if (tail_start > 0) {
-        const int anchor = tail_start - 1;
-        const chat_msg *assistant = &msgs->v[anchor];
-        if (strcmp(assistant->role, "assistant") || assistant->calls.len == 0) return;
-        for (int i = 0; i < assistant->calls.len; i++) {
-            id_list_push_unique(&r->responses_live_call_ids, assistant->calls.v[i].id);
+    if (anchor >= 0) {
+        const tool_calls *calls = &msgs->v[anchor].calls;
+        for (int i = 0; i < calls->len; i++) {
+            id_list_push_unique(&r->responses_live_call_ids, calls->v[i].id);
         }
     } else {
         for (int i = tail_start; i < msgs->len; i++) {
@@ -4227,7 +4620,8 @@ static bool anthropic_validate_tool_results(server *s, const chat_msgs *msgs,
  * frontier, generate_job() can skip replay matching entirely and append just
  * EOS + tool_result + next assistant prefix to the real KV. */
 static void anthropic_prepare_live_continuation(server *s, request *r,
-                                                const chat_msgs *msgs) {
+                                                const chat_msgs *msgs,
+                                                const char *tool_schemas) {
     if (!r || r->api != API_ANTHROPIC || !msgs || msgs->len == 0) return;
 
     int tail_end = msgs->len;
@@ -4238,7 +4632,38 @@ static void anthropic_prepare_live_continuation(server *s, request *r,
     {
         tail_start--;
     }
-    if (tail_start == tail_end) return;
+    if (tail_start == tail_end) {
+        /* No tool-result tail: not a continuation, but this request may still
+         * generate the next frontier, so remember its canonical full input. */
+        r->full_input_key = render_tool_flow_key(r->model_syntax, msgs,
+                                                 tool_schemas, &r->tool_orders,
+                                                 r->think_mode, &r->full_input_images);
+        return;
+    }
+
+    /* The tool results replay the assistant tool_use turn only when that turn
+     * is still present. Without it, only a tail with no preceding conversation
+     * is results-only. The trailing system message stays part of the parent view because the parser
+     * appends it there, exactly as the frontier request carried it. */
+    int anchor = -1;
+    if (tail_start > 0 && !strcmp(msgs->v[tail_start - 1].role, "assistant") &&
+        msgs->v[tail_start - 1].calls.len > 0)
+    {
+        anchor = tail_start - 1;
+    }
+    if (anchor < 0 && tail_start > 0) return;
+    if (anchor >= 0) {
+        r->full_input_key = render_tool_flow_key(r->model_syntax, msgs,
+                                                 tool_schemas, &r->tool_orders,
+                                                 r->think_mode, &r->full_input_images);
+        r->tool_parent_key = render_tool_parent_key(r->model_syntax, msgs,
+                                                    anchor, tail_start, tail_end,
+                                                    tool_schemas, &r->tool_orders,
+                                                    r->think_mode, &r->tool_parent_images);
+    } else {
+        /* Results-only: nothing in this request proves a full-history parent. */
+        r->tool_delta_only = true;
+    }
 
     stop_list_clear(&r->anthropic_live_call_ids);
     for (int i = tail_start; i < msgs->len; i++) {
@@ -4424,12 +4849,19 @@ static bool parse_chat_request(ds4_engine *e, server *s, const char *body, int d
         request_free(r);
         return false;
     }
+    if (normalize_terminal_openai_assistant_prompt(&msgs)) {
+        fprintf(stderr,
+                "ds4-server: terminal OpenAI assistant message converted to user prompt\n");
+    }
     r->has_tools = tool_schemas && tool_schemas[0] && !tool_choice_none;
     if (!got_thinking && model_alias_disables_thinking(r->model)) thinking_enabled = false;
     if (!got_thinking && model_alias_enables_thinking(r->model)) thinking_enabled = true;
     r->think_mode = ds4_think_mode_for_context(
         think_mode_from_enabled(thinking_enabled, reasoning_effort), ctx_size);
     ds4_apply_qwen4_sampling_defaults(e, r->think_mode, &r->sampling);
+    r->qwen_chat_replays_reasoning =
+        r->model_syntax == SERVER_MODEL_SYNTAX_QWEN &&
+        chat_last_assistant_replays_reasoning(&msgs);
     kv_cache_restore_tool_memory_for_messages(s, &msgs);
     tool_memory_attach_to_messages(s, &msgs, &r->tool_replay);
     const char *active_tool_schemas = r->has_tools ? tool_schemas : NULL;
@@ -4634,9 +5066,11 @@ static bool parse_anthropic_request(ds4_engine *e, server *s, const char *body, 
         return false;
     }
     kv_cache_restore_tool_memory_for_messages(s, &msgs);
-    tool_memory_attach_to_messages(s, &msgs, &r->tool_replay);
-    anthropic_prepare_live_continuation(s, r, &msgs);
     const char *active_tool_schemas = r->has_tools ? tool_schemas : NULL;
+    /* Before attach: the tool-identity keys must describe the client's
+     * canonical calls, not remembered sampled bytes. */
+    anthropic_prepare_live_continuation(s, r, &msgs, active_tool_schemas);
+    tool_memory_attach_to_messages(s, &msgs, &r->tool_replay);
     r->prompt_preserves_reasoning =
         chat_history_uses_tool_context(&msgs, active_tool_schemas);
     render_request_chat(e, r, &msgs, active_tool_schemas);
@@ -5648,10 +6082,12 @@ static bool parse_responses_request(ds4_engine *e, server *s, const char *body, 
         return false;
     }
     kv_cache_restore_tool_memory_for_messages(s, &msgs);
+    /* Before attach: the tool-identity keys must describe the client's
+     * canonical calls, not remembered sampled bytes. */
+    responses_prepare_live_continuation(s, r, &msgs, active_tool_schemas);
     tool_memory_attach_to_messages(s, &msgs, &r->tool_replay);
     r->prompt_preserves_reasoning =
         chat_history_uses_tool_context(&msgs, active_tool_schemas);
-    responses_prepare_live_continuation(s, r, &msgs);
     render_request_chat(e, r, &msgs, active_tool_schemas);
     if (!request_tokenize_multimodal_prompt(e, s, r, &msgs, err, errlen)) {
         chat_msgs_free(&msgs);
@@ -5865,11 +6301,43 @@ static bool send_all(int fd, const void *p, size_t n) {
     return true;
 }
 
-static void json_escape(buf *b, const char *s) {
-    buf_putc(b, '"');
-    for (; *s; s++) {
-        unsigned char c = (unsigned char)*s;
-        if (c == '"' || c == '\\') {
+/* Scan one UTF-8 character at s[0..n) and return how many bytes it uses.
+ * *valid is false for an ill-formed or truncated sequence; the returned
+ * length is then its maximal ill-formed subpart (Unicode 3.9), which callers
+ * replace with a single U+FFFD, like Python and browsers do. */
+static size_t utf8_scan_char(const unsigned char *s, size_t n, bool *valid) {
+    size_t len = (size_t)utf8_expected_len(s[0]);
+    unsigned char lo = 0x80, hi = 0xbf;
+    if (s[0] == 0xe0) lo = 0xa0;        /* overlong */
+    else if (s[0] == 0xed) hi = 0x9f;   /* UTF-16 surrogate */
+    else if (s[0] == 0xf0) lo = 0x90;   /* overlong */
+    else if (s[0] == 0xf4) hi = 0x8f;   /* above U+10FFFF */
+
+    *valid = len > 1 || s[0] < 0x80;
+    for (size_t i = 1; i < len; i++) {
+        if (i >= n || s[i] < lo || s[i] > hi) {
+            *valid = false;
+            return i;
+        }
+        lo = 0x80;
+        hi = 0xbf;
+    }
+    return len;
+}
+
+/* Model tokens are raw bytes and may not be valid UTF-8: max_tokens can cut a
+ * character in half, and a model can emit stray bytes.  JSON must be valid
+ * UTF-8, so ill-formed sequences become U+FFFD; valid text is copied as is. */
+static void json_escape_fragment_n(buf *b, const char *s, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c >= 0x80) {
+            bool valid;
+            size_t len = utf8_scan_char((const unsigned char *)s + i, n - i, &valid);
+            if (valid) buf_append(b, s + i, len);
+            else buf_puts(b, "\xef\xbf\xbd");
+            i += len - 1;
+        } else if (c == '"' || c == '\\') {
             buf_putc(b, '\\');
             buf_putc(b, (char)c);
         } else if (c == '\n') {
@@ -5884,6 +6352,11 @@ static void json_escape(buf *b, const char *s) {
             buf_putc(b, (char)c);
         }
     }
+}
+
+static void json_escape(buf *b, const char *s) {
+    buf_putc(b, '"');
+    json_escape_fragment_n(b, s, strlen(s));
     buf_putc(b, '"');
 }
 
@@ -5893,26 +6366,15 @@ static void json_escape_n(buf *b, const char *s, size_t n) {
     free(tmp);
 }
 
-static void json_escape_fragment_n(buf *b, const char *s, size_t n) {
-    for (size_t i = 0; i < n; i++) {
-        unsigned char c = (unsigned char)s[i];
-        if (c == '"' || c == '\\') {
-            buf_putc(b, '\\');
-            buf_putc(b, (char)c);
-        } else if (c == '\n') {
-            buf_puts(b, "\\n");
-        } else if (c == '\r') {
-            buf_puts(b, "\\r");
-        } else if (c == '\t') {
-            buf_puts(b, "\\t");
-        } else if (c < 0x20) {
-            buf_printf(b, "\\u%04x", (unsigned)c);
-        } else {
-            buf_putc(b, (char)c);
-        }
-    }
+static char *server_token_debug_text(ds4_engine *e, int token) {
+    if (!e || token < 0) return xstrdup("\"\"");
+    size_t n = 0;
+    char *text = ds4_token_text(e, token, &n);
+    buf escaped = {0};
+    json_escape_n(&escaped, text ? text : "", n);
+    free(text);
+    return buf_take(&escaped);
 }
-
 #define DS4_DSML "｜DSML｜"
 #define DS4_DSML_SHORT "DSML｜"
 #define DS4_TOOL_CALLS_START "<" DS4_DSML "tool_calls>"
@@ -5935,7 +6397,7 @@ static const char *find_any_tool_start(const char *s) {
         strstr(s, DS4_TOOL_CALLS_START),
         strstr(s, DS4_TOOL_CALLS_START_SHORT),
         strstr(s, "<tool_calls>"),
-        strstr(s, "<tool_call>"),
+        strstr(s, QWEN_TOOL_CALL_START),
     };
     for (size_t i = 0; i < sizeof(candidates)/sizeof(candidates[0]); i++) {
         if (candidates[i] && (!best || candidates[i] < best)) best = candidates[i];
@@ -5950,7 +6412,7 @@ static const char *find_any_tool_end(const char *s) {
         strstr(s, DS4_TOOL_CALLS_END),
         strstr(s, DS4_TOOL_CALLS_END_SHORT),
         strstr(s, "</tool_calls>"),
-        strstr(s, "</tool_call>"),
+        strstr(s, QWEN_TOOL_CALL_END),
     };
     for (size_t i = 0; i < sizeof(candidates)/sizeof(candidates[0]); i++) {
         if (candidates[i] && (!best || candidates[i] < best)) best = candidates[i];
@@ -6639,7 +7101,11 @@ static bool parse_qwen_generated_message_ex(const char *text,
         if (!think_end) {
             const char *candidate = strstr(text, tool_start);
             if (!candidate || !strstr(candidate, tool_end)) {
-                fprintf(stderr, "ds4-server: thinking not closed, ignoring incomplete Qwen tool calls in reasoning\n");
+                if (candidate) {
+                    fprintf(stderr, "ds4-server: thinking not closed, ignoring incomplete Qwen tool calls in reasoning\n");
+                } else {
+                    fprintf(stderr, "ds4-server: thinking not closed, treating Qwen output as reasoning\n");
+                }
                 ds4_local_unterminated_reasoning(text, content_out, reasoning_out);
                 return true;
             }
@@ -6862,6 +7328,13 @@ static bool try_repair_dsml(const char *s, size_t len, buf *out) {
     buf_puts(out, s);
     for (size_t i = 0; i < tos - toe; i++) buf_puts(out, te);
     return true;
+}
+
+static bool incomplete_tool_call_is_terminal_failure(const char *finish,
+                                                     bool client_stop) {
+    if (client_stop) return false;
+    if (!finish || strcmp(finish, "error")) return true;
+    return false;
 }
 
 static const char *tool_parse_failure_recovery_finish(const char *finish) {
@@ -9978,6 +10451,8 @@ static void server_log(ds4_log_type type, const char *fmt, ...) {
 
 typedef struct job job;
 typedef struct server_slot server_slot;
+static bool server_prefill_enter(server *s, server_slot *slot);
+static void server_prefill_leave(server *s);
 
 typedef ds4_kvstore_entry kv_entry;
 typedef ds4_kvstore_options kv_cache_options;
@@ -9990,13 +10465,15 @@ typedef enum {
 
 typedef struct tool_memory_entry tool_memory_entry;
 
-typedef struct {
+typedef struct tool_memory_block {
     char *dsml;
     size_t len;
+    size_t leading;
     size_t bytes;
     int refs;
     uint64_t seen;
     tool_memory_entry *entries;
+    struct tool_memory_block *same_body_next;
 } tool_memory_block;
 
 struct tool_memory_entry {
@@ -10027,15 +10504,10 @@ typedef struct {
  * for visible-history matching, and retain their byte offsets so literal text
  * cannot impersonate an image. Full fingerprints are checked against live KV
  * before any prefix is reused. Normalization preserves all byte offsets. */
-typedef struct {
-    size_t count;
-    size_t offsets[SERVER_MAX_IMAGES];
-} visible_image_key;
-
 static char *visible_prompt_key(const request *req, const char *text,
                                  visible_image_key *images) {
     memset(images, 0, sizeof(*images));
-    if (!req || !text || req->image_count > SERVER_MAX_IMAGES ||
+    if (!req || !text || req->image_count > DS4_VISION_HARD_LIMIT ||
         (req->image_count && !req->image_markers)) return NULL;
     char *key = xstrdup(text);
     const char *cursor = text;
@@ -10074,11 +10546,21 @@ typedef struct {
      * Anthropic currently uses only the call-id side of the state. */
     char *visible_text;
     size_t visible_len;
+    /* Final answers can replay an emitted summary or omit it. Both keys bind
+     * the same frontier and image offsets: images precede the answer suffix. */
+    char *visible_reasoning_text;
+    size_t visible_reasoning_len;
     visible_image_key images;
     /* Tool-call ids generated at the same live frontier. A following tool
      * result for these ids is a direct protocol continuation and should not
      * trigger prompt-prefix matching or checkpoint canonicalization. */
     stop_list call_ids;
+    /* Canonical full-input key of the request that generated this frontier.
+     * A replay continuation must reproduce it to reuse by call id alone;
+     * NULL when the frontier came from delta-only input, where no
+     * full-history parent was ever proven. */
+    char *parent_key;
+    visible_image_key parent_images;
 } live_tool_state;
 
 typedef struct {
@@ -10113,6 +10595,21 @@ struct server_slot {
     char *live_text;
     size_t live_text_len;
     int live_text_pos;              /* checkpoint.len at render time; 0 = stale */
+    /* Text prefix recovery snapshot, captured automatically up to 8K tokens
+     * before any image. --image-prefix-snapshot instead uses the full image
+     * chat anchor. Survives live history rewrites and participates in routing.
+     * image_prefix_tokens.len == 0 means no snapshot. */
+    ds4_session_snapshot image_prefix_snap;
+    ds4_tokens image_prefix_tokens;
+    /* Rendered byte length of each live-checkpoint image's expansion
+     * (<|vision_start|><|image_pad|>...<|vision_end|>, engine-dependent
+     * wrapper), refreshed alongside live_text. REUSE_MEMORY_TEXT compares
+     * the request's compact per-image nonce marker against this span by
+     * length alone -- the vision fingerprint-prefix gate earlier in
+     * slot_probe_reuse_locked() already proved it is the same image, so
+     * only its byte length is needed to keep both text cursors aligned. */
+    size_t live_text_image_len[16];
+    size_t live_text_image_count;
 
     job *assigned;
     job *running;
@@ -10242,6 +10739,7 @@ struct server {
     tool_memory tool_mem;
     server_image_cache image_cache; /* Protected by inference_mu. */
     bool disable_exact_dsml_tool_replay;
+    bool image_prefix_snapshot;
     bool enable_cors;
     pthread_mutex_t tool_mu;
     pthread_mutex_t kv_mu;
@@ -10250,7 +10748,13 @@ struct server {
     pthread_cond_t model_cv;
     bool model_busy;
     bool qwen4_batch_mtp;
+    bool prompt_tail_cache; /* Qualified Metal prompt checkpoint policy. */
     bool model_stopping;
+    /* A bounded prefill quantum must hand the next model turn to an already
+     * active generator. Without an explicit handoff, the prefill worker can
+     * repeatedly reacquire model_mu before decode workers enqueue their next
+     * token, turning a 128-token quantum into an unbounded decode stall. */
+    bool decode_handoff;
     int decode_pending;
     int active_generations;
     int mixed_prefill_quantum;
@@ -10405,12 +10909,23 @@ static void tool_block_unlink_entry(tool_memory_block *b, tool_memory_entry *e) 
     }
 }
 
+static size_t tool_memory_leading_ws(const char *text, size_t len) {
+    size_t n = 0;
+    while (n < len && isspace((unsigned char)text[n])) n++;
+    return n;
+}
+
 static tool_memory_block *tool_memory_find_block_locked(tool_memory *m,
                                                         const char *dsml,
                                                         size_t len) {
     if (!m->by_block || !dsml || len == 0) return NULL;
-    void *v = raxFind(m->by_block, (unsigned char *)dsml, len);
-    return v == raxNotFound ? NULL : v;
+    size_t leading = tool_memory_leading_ws(dsml, len);
+    void *v = raxFind(m->by_block, (unsigned char *)dsml + leading, len - leading);
+    if (v == raxNotFound) return NULL;
+    for (tool_memory_block *b = v; b; b = b->same_body_next) {
+        if (b->leading == leading && !memcmp(b->dsml, dsml, leading)) return b;
+    }
+    return NULL;
 }
 
 static tool_memory_block *tool_memory_get_block_locked(tool_memory *m,
@@ -10423,8 +10938,16 @@ static tool_memory_block *tool_memory_get_block_locked(tool_memory *m,
     memset(b, 0, sizeof(*b));
     b->dsml = xstrndup(dsml, len);
     b->len = len;
+    b->leading = tool_memory_leading_ws(dsml, len);
     b->bytes = len + 1 + sizeof(*b);
-    if (!raxInsert(m->by_block, (unsigned char *)b->dsml, b->len, b, NULL)) {
+    unsigned char *body = (unsigned char *)b->dsml + b->leading;
+    size_t body_len = b->len - b->leading;
+    void *v = raxFind(m->by_block, body, body_len);
+    if (v != raxNotFound) {
+        tool_memory_block *head = v;
+        b->same_body_next = head->same_body_next;
+        head->same_body_next = b;
+    } else if (!raxInsert(m->by_block, body, body_len, b, NULL)) {
         free(b->dsml);
         free(b);
         die("out of memory");
@@ -10437,8 +10960,20 @@ static void tool_memory_release_block_locked(tool_memory *m, tool_memory_block *
     if (!b) return;
     if (--b->refs > 0) return;
     if (m->by_block) {
-        void *old = NULL;
-        (void)raxRemove(m->by_block, (unsigned char *)b->dsml, b->len, &old);
+        unsigned char *body = (unsigned char *)b->dsml + b->leading;
+        size_t body_len = b->len - b->leading;
+        tool_memory_block *head = raxFind(m->by_block, body, body_len);
+        if (head == b) {
+            if (b->same_body_next) {
+                /* Replacing an existing non-NULL value does not allocate. */
+                raxInsert(m->by_block, body, body_len, b->same_body_next, NULL);
+            } else {
+                raxRemove(m->by_block, body, body_len, NULL);
+            }
+        } else {
+            while (head->same_body_next != b) head = head->same_body_next;
+            head->same_body_next = b->same_body_next;
+        }
     }
     if (m->bytes >= b->bytes) m->bytes -= b->bytes;
     else m->bytes = 0;
@@ -10539,6 +11074,12 @@ static void live_tool_state_clear_locked(live_tool_state *st) {
     free(st->visible_text);
     st->visible_text = NULL;
     st->visible_len = 0;
+    free(st->parent_key);
+    st->parent_key = NULL;
+    memset(&st->parent_images, 0, sizeof(st->parent_images));
+    free(st->visible_reasoning_text);
+    st->visible_reasoning_text = NULL;
+    st->visible_reasoning_len = 0;
     memset(&st->images, 0, sizeof(st->images));
     st->valid = false;
     st->live_tokens = 0;
@@ -10592,14 +11133,26 @@ static void thinking_live_remember(server *s, server_slot *slot,
 
 static void responses_live_remember(server *s, server_slot *slot,
                                     const char *visible_text,
+                                    const char *visible_reasoning_text,
                                     const tool_calls *calls, const request *req) {
     if (!s || !slot || !visible_text || !visible_text[0]) return;
     visible_image_key images;
     char *key = visible_prompt_key(req, visible_text, &images);
+    visible_image_key reasoning_images;
+    char *reasoning_key = visible_reasoning_text ?
+        visible_prompt_key(req, visible_reasoning_text, &reasoning_images) : NULL;
     pthread_mutex_lock(&s->tool_mu);
     live_tool_state_clear_locked(&slot->responses_live);
+    /* The canonical input this frontier was generated from.  Delta-only input
+     * proves no full-history parent, so it publishes none. */
+    slot->responses_live.parent_key =
+        req && req->full_input_key ? xstrdup(req->full_input_key) : NULL;
+    if (req && req->full_input_key)
+        slot->responses_live.parent_images = req->full_input_images;
     slot->responses_live.visible_text = key;
     slot->responses_live.visible_len = key ? strlen(key) : 0;
+    slot->responses_live.visible_reasoning_text = reasoning_key;
+    slot->responses_live.visible_reasoning_len = reasoning_key ? strlen(reasoning_key) : 0;
     slot->responses_live.images = images;
     if (calls) {
         for (int i = 0; i < calls->len; i++) {
@@ -10612,10 +11165,14 @@ static void responses_live_remember(server *s, server_slot *slot,
 }
 
 static void anthropic_live_remember(server *s, server_slot *slot,
-                                    const tool_calls *calls) {
+                                    const tool_calls *calls, const request *req) {
     if (!s || !slot || !calls || calls->len == 0) return;
     pthread_mutex_lock(&s->tool_mu);
     live_tool_state_clear_locked(&slot->anthropic_live);
+    slot->anthropic_live.parent_key =
+        req && req->full_input_key ? xstrdup(req->full_input_key) : NULL;
+    if (req && req->full_input_key)
+        slot->anthropic_live.parent_images = req->full_input_images;
     for (int i = 0; i < calls->len; i++) {
         id_list_push_unique(&slot->anthropic_live.call_ids, calls->v[i].id);
     }
@@ -10720,6 +11277,25 @@ static bool anthropic_live_matches_request_locked(server_slot *slot,
         ok = id_list_contains(&slot->anthropic_live.call_ids, ids->v[i]);
     }
     return ok;
+}
+
+/* The tool-ID tier reuses a frontier by call id alone, so it may only run when
+ * the request proves the same parent input.  A results-only continuation has
+ * no replayed parent to compare and keeps its existing behavior; a full replay
+ * must reproduce the canonical input the frontier was generated from.  A
+ * frontier generated from delta-only input has no remembered parent at all, so
+ * a later full replay cannot borrow that continuation's exemption. */
+static bool live_tool_parent_matches(const live_tool_state *live,
+                                     const request *req) {
+    if (!live || !req) return false;
+    if (req->tool_delta_only) return true;
+    return live->parent_key && req->tool_parent_key &&
+           live->parent_images.count <= 16 &&
+           req->tool_parent_images.count <= 16 &&
+           live->parent_images.count == req->tool_parent_images.count &&
+           !memcmp(live->parent_images.offsets, req->tool_parent_images.offsets,
+                   live->parent_images.count * sizeof(live->parent_images.offsets[0])) &&
+           !strcmp(live->parent_key, req->tool_parent_key);
 }
 
 static bool tool_memory_has_id(server *s, const char *id) {
@@ -10995,69 +11571,60 @@ static char *path_join(const char *dir, const char *name) {
 
 
 
-static const char *find_next_dsml_tool_block(const char *p, const char **end_out) {
-    struct block_form {
-        const char *start;
-        const char *end;
-    } forms[] = {
-        {"\n\n" DS41_TOOL_CALLS_START, DS41_TOOL_CALLS_END},
-        {DS41_TOOL_CALLS_START, DS41_TOOL_CALLS_END},
-        {"\n\n" DS4_TOOL_CALLS_START, DS4_TOOL_CALLS_END},
-        {DS4_TOOL_CALLS_START, DS4_TOOL_CALLS_END},
-        {"\n\n" DS4_TOOL_CALLS_START_SHORT, DS4_TOOL_CALLS_END_SHORT},
-        {DS4_TOOL_CALLS_START_SHORT, DS4_TOOL_CALLS_END_SHORT},
-        {"\n\n<tool_calls>", "</tool_calls>"},
-        {"<tool_calls>", "</tool_calls>"},
-    };
+typedef struct {
+    uint64_t scan, bytes;
+    uint32_t count;
+    const char *text, *start;
+} kv_tool_map_selection;
 
-    const char *best = NULL;
-    const char *best_end = NULL;
-    for (size_t i = 0; i < sizeof(forms) / sizeof(forms[0]); i++) {
-        const char *s = strstr(p, forms[i].start);
-        if (!s || (best && s >= best)) continue;
-        const char *e = strstr(s, forms[i].end);
-        if (!e) continue;
-        best = s;
-        best_end = e + strlen(forms[i].end);
+static int kv_tool_map_select_block(void *data, size_t len, void *arg) {
+    (void)len;
+    tool_memory_block *head = data;
+    kv_tool_map_selection *sel = arg;
+    const char *body = head->dsml + head->leading;
+    if (find_any_tool_start(body) != body) return 1;
+    for (tool_memory_block *b = head; b; b = b->same_body_next) {
+        if (b->seen == sel->scan || b->leading > (size_t)(sel->start - sel->text)) continue;
+        if (memcmp(sel->start - b->leading, b->dsml, b->leading)) continue;
+        b->seen = sel->scan;
+        for (tool_memory_entry *e = b->entries; e; e = e->block_next) {
+            size_t id_len = strlen(e->id);
+            if (id_len > UINT32_MAX || b->len > UINT32_MAX) continue;
+            if (sel->count == UINT32_MAX ||
+                UINT64_MAX - sel->bytes < 8u ||
+                UINT64_MAX - sel->bytes - 8u < (uint64_t)id_len ||
+                UINT64_MAX - sel->bytes - 8u - (uint64_t)id_len < (uint64_t)b->len)
+                return 0;
+            sel->count++;
+            sel->bytes += 8u + (uint64_t)id_len + (uint64_t)b->len;
+        }
     }
-    if (end_out) *end_out = best_end;
-    return best;
+    return 1;
 }
-
 
 static bool kv_tool_map_measure_locked(server *s, const char *text,
                                        uint32_t *count_out,
                                        uint64_t *bytes_out) {
-    uint32_t count = 0;
-    uint64_t bytes = KV_TOOL_MAP_HEADER;
-    uint64_t scan = ++s->tool_mem.scan_clock;
-    const char *p = text;
-    for (;;) {
-        const char *end = NULL;
-        const char *start = find_next_dsml_tool_block(p, &end);
-        if (!start || !end) break;
-        tool_memory_block *b =
-            tool_memory_find_block_locked(&s->tool_mem, start, (size_t)(end - start));
-        if (b && b->seen != scan) {
-            b->seen = scan;
-            for (tool_memory_entry *e = b->entries; e; e = e->block_next) {
-                size_t id_len = strlen(e->id);
-                size_t dsml_len = b->len;
-                if (id_len > UINT32_MAX || dsml_len > UINT32_MAX) continue;
-                if (count == UINT32_MAX) return false;
-                if (UINT64_MAX - bytes < 8u ||
-                    UINT64_MAX - bytes - 8u < (uint64_t)id_len ||
-                    UINT64_MAX - bytes - 8u - (uint64_t)id_len < (uint64_t)dsml_len)
-                    return false;
-                count++;
-                bytes += 8u + (uint64_t)id_len + (uint64_t)dsml_len;
-            }
+    kv_tool_map_selection sel = {
+        .scan = ++s->tool_mem.scan_clock, .bytes = KV_TOOL_MAP_HEADER, .text = text
+    };
+    if (s->tool_mem.by_block && raxSize(s->tool_mem.by_block)) {
+        size_t text_len = strlen(text);
+        /* The trie indexes bodies without leading whitespace, but each variant
+         * keeps its exact bytes/identity. Probe only '<', then verify the leading
+         * bytes once per match; long blank runs cannot cause quadratic rescans.
+         * Scan inside matches too: literal/outer tags must not hide other ids.
+         * ponytail: overlapping long tool bodies still cost O(markers * prefix);
+         * use streaming multi-pattern matching if that workload matters. */
+        for (const char *p = strchr(text, '<'); p; p = strchr(p + 1, '<')) {
+            sel.start = p;
+            if (!raxFindPrefixes(s->tool_mem.by_block, (const unsigned char *)p,
+                                 text_len - (size_t)(p - text),
+                                 kv_tool_map_select_block, &sel)) return false;
         }
-        p = end;
     }
-    if (count == 0) bytes = 0;
-    if (count_out) *count_out = count;
-    if (bytes_out) *bytes_out = bytes;
+    if (count_out) *count_out = sel.count;
+    if (bytes_out) *bytes_out = sel.count ? sel.bytes : 0;
     return true;
 }
 
@@ -11098,29 +11665,20 @@ static bool kv_tool_map_write(server *s, FILE *fp, const char *text,
     le_put32(h + 4, count);
     ok = fwrite(h, 1, sizeof(h), fp) == sizeof(h);
 
-    uint64_t scan = ++s->tool_mem.scan_clock;
-    const char *p = text;
-    for (;;) {
-        const char *end = NULL;
-        const char *start = find_next_dsml_tool_block(p, &end);
-        if (!start || !end || !ok) break;
-        tool_memory_block *b =
-            tool_memory_find_block_locked(&s->tool_mem, start, (size_t)(end - start));
-        if (b && b->seen != scan) {
-            b->seen = scan;
-            for (tool_memory_entry *e = b->entries; ok && e; e = e->block_next) {
-                size_t id_len = strlen(e->id);
-                size_t dsml_len = b->len;
-                if (id_len > UINT32_MAX || dsml_len > UINT32_MAX) continue;
-                uint8_t lens[8];
-                le_put32(lens, (uint32_t)id_len);
-                le_put32(lens + 4, (uint32_t)dsml_len);
-                ok = fwrite(lens, 1, sizeof(lens), fp) == sizeof(lens) &&
-                     fwrite(e->id, 1, id_len, fp) == id_len &&
-                     fwrite(b->dsml, 1, dsml_len, fp) == dsml_len;
-            }
-        }
-        p = end;
+    /* Reuse the measured selection under the same lock. Every id occurs once
+     * in this list, including multiple ids sharing a whole sampled sequence. */
+    uint64_t scan = s->tool_mem.scan_clock;
+    for (tool_memory_entry *e = s->tool_mem.head; ok && e; e = e->next) {
+        tool_memory_block *b = e->block;
+        if (b->seen != scan) continue;
+        size_t id_len = strlen(e->id), dsml_len = b->len;
+        if (id_len > UINT32_MAX || dsml_len > UINT32_MAX) continue;
+        uint8_t lens[8];
+        le_put32(lens, (uint32_t)id_len);
+        le_put32(lens + 4, (uint32_t)dsml_len);
+        ok = fwrite(lens, 1, sizeof(lens), fp) == sizeof(lens) &&
+             fwrite(e->id, 1, id_len, fp) == id_len &&
+             fwrite(b->dsml, 1, dsml_len, fp) == dsml_len;
     }
     pthread_mutex_unlock(&s->tool_mu);
 
@@ -11232,15 +11790,18 @@ static double kv_entry_eviction_score(const kv_entry *e, const ds4_tokens *live,
 #endif
 
 #ifdef DS4_SERVER_TEST
-static void kv_cache_evict(kv_disk_cache *kc, const ds4_tokens *live,
+static bool kv_cache_evict(kv_disk_cache *kc, const ds4_tokens *live,
                            uint64_t extra_bytes,
                            const ds4_kvstore_eviction_context *incoming) {
-    ds4_kvstore_evict(kc, live, extra_bytes, incoming);
+    return ds4_kvstore_evict(kc, live, extra_bytes, incoming);
 }
 #endif
 
 static void kv_cache_log_cb(void *ud, ds4_kvstore_log_type type, const char *msg) {
     (void)ud;
+    /* The server has no log levels; debug lines are opt-in like
+     * DS4_SERVER_BATCH_LOG. */
+    if (type == DS4_KVSTORE_LOG_DEBUG && !getenv("DS4_SERVER_KV_DEBUG")) return;
     ds4_log_type stype = DS4_LOG_KVCACHE;
     if (type == DS4_KVSTORE_LOG_DEFAULT) stype = DS4_LOG_DEFAULT;
     else if (type == DS4_KVSTORE_LOG_WARNING) stype = DS4_LOG_WARNING;
@@ -11291,6 +11852,24 @@ static int kv_cache_chat_anchor_pos(const kv_disk_cache *kc,
                                     int user_token_id,
                                     int assistant_token_id) {
     return ds4_kvstore_chat_anchor_pos(kc, prompt, user_token_id, assistant_token_id);
+}
+
+/* Preserve a bounded cold graph snapshot for long client prompts too. */
+static int kv_cache_cold_store_target(const kv_disk_cache *kc,
+                                      const ds4_tokens *prompt,
+                                      int user_token_id,
+                                      int assistant_token_id) {
+    if (!kc->enabled || !prompt ||
+        prompt->len < kc->opt.min_tokens ||
+        kc->opt.cold_max_tokens < kc->opt.min_tokens ||
+        kc->opt.cold_max_tokens <= 0) return 0;
+    const int anchor = kv_cache_chat_anchor_pos(kc, prompt,
+                                               user_token_id, assistant_token_id);
+    if (anchor >= kc->opt.min_tokens && anchor <= kc->opt.cold_max_tokens)
+        return anchor;
+    const int bounded = prompt->len < kc->opt.cold_max_tokens ?
+                        prompt->len : kc->opt.cold_max_tokens;
+    return kv_cache_store_len(kc, bounded);
 }
 
 
@@ -11351,7 +11930,8 @@ static bool kv_cache_store_live_prefix_text(server *s, server_slot *slot,
                                             int store_len, const char *reason,
                                             const char *cache_text_override,
                                             uint8_t cache_text_ext,
-                                            const char *cache_text_key) {
+                                            const char *cache_text_key,
+                                            const char *protect_text) {
     if (!s || !slot) return false;
     char err[160] = {0};
     ds4_kvstore_trailer_hooks hooks = kv_cache_tool_map_hooks(s, NULL);
@@ -11372,6 +11952,7 @@ static bool kv_cache_store_live_prefix_text(server *s, server_slot *slot,
                                                   cache_text_override,
                                                   cache_text_ext,
                                                   cache_text_key,
+                                                  protect_text,
                                                   &hooks, err, sizeof(err));
     pthread_mutex_unlock(&s->kv_mu);
     pthread_mutex_unlock(&s->inference_mu);
@@ -11382,11 +11963,39 @@ static bool kv_cache_store_live_prefix(server *s, server_slot *slot,
                                        const ds4_tokens *tokens,
                                        int store_len, const char *reason) {
     return kv_cache_store_live_prefix_text(s, slot, tokens, store_len, reason,
-                                           NULL, 0, NULL);
+                                           NULL, 0, NULL, NULL);
 }
 
+/* Persist an already reached prompt frontier before the new
+ * sampled reasoning/output can make its visible key differ from replay.
+ * The effective exact tokens remain in the payload; Responses prompt bytes
+ * bind that state exactly as the existing Responses-visible checkpoint does.
+ * No split sync, rewind, changed geometry or periodic-schedule suppression. */
+static void kv_cache_maybe_store_prompt_tail(server *s, server_slot *slot,
+                                        const request *req,
+                                        const ds4_tokens *prompt, int cached,
+                                        int cold_saved_tokens) {
+    if (!s->prompt_tail_cache || !s->kv.enabled ||
+        !ds4_engine_is_qwen4(s->engine) || req->api != API_RESPONSES ||
+        req->image_count || !req->prompt_text || !req->prompt_text[0] ||
+        !prompt || prompt->len < s->kv.opt.min_tokens) return;
+    /* Only frontiers known to belong to this request count as coverage.
+     * The slot's periodic counter can belong to a different disk-hit branch. */
+    int covered = cached > cold_saved_tokens ? cached : cold_saved_tokens;
+    uint32_t chunk = ds4_engine_prefill_chunk(s->engine);
+    if (!chunk || covered < 0 || prompt->len <= covered ||
+        (uint32_t)(prompt->len - covered) < chunk) return;
+    (void)kv_cache_store_live_prefix_text(s, slot, prompt, prompt->len,
+                                         "near-tail", req->prompt_text,
+                                         KV_EXT_RESPONSES_VISIBLE, "responses-prompt",
+                                         NULL);
+}
+
+/* protect_text is the prompt about to be looked up on disk, if any: storing
+ * the outgoing checkpoint must not evict the one that request will load. */
 static void kv_cache_store_current(server *s, server_slot *slot,
-                                   const char *reason) {
+                                   const char *reason,
+                                   const char *protect_text) {
     if (!s || !slot) return;
     const ds4_tokens *tokens = ds4_session_tokens(slot->session);
     if (!tokens) return;
@@ -11422,11 +12031,27 @@ static void kv_cache_store_current(server *s, server_slot *slot,
      * tokenizes only the visible suffix that follows this key. */
     if (visible_text) {
         kv_cache_store_live_prefix_text(s, slot, tokens, tokens->len, reason,
-                                        visible_text, visible_ext, visible_key);
+                                        visible_text, visible_ext, visible_key,
+                                        protect_text);
         free(visible_text);
     } else {
-        kv_cache_store_live_prefix(s, slot, tokens, tokens->len, reason);
+        kv_cache_store_live_prefix_text(s, slot, tokens, tokens->len, reason,
+                                        NULL, 0, NULL, protect_text);
     }
+}
+
+/* Replacing a resident session with a disk checkpoint first persists the
+ * current frontier. Treat that eviction save as model work so a long prefill
+ * cannot repeatedly reacquire inference_mu ahead of another resident slot.
+ * The raw store helper remains recursive because prefill progress callbacks
+ * also use it while their slot already owns the model turn. */
+static bool kv_cache_store_current_scheduled(server *s, server_slot *slot,
+                                             const char *reason,
+                                             const char *protect_text) {
+    if (!server_prefill_enter(s, slot)) return false;
+    kv_cache_store_current(s, slot, reason, protect_text);
+    server_prefill_leave(s);
+    return true;
 }
 
 #ifdef DS4_SERVER_TEST
@@ -11492,6 +12117,53 @@ static void kv_cache_discard_failed_disk_entry(server *s, server_slot *slot,
     pthread_mutex_unlock(&s->inference_mu);
 }
 
+/* Disk key for the first store_len tokens of the live session.
+ *
+ * When the session continued from a thinking-visible frontier, the tokens up
+ * to that frontier hold sampled hidden reasoning the client never replays, so
+ * a detokenized key could never byte-prefix-match a later prompt (issue
+ * #1053: "continued" checkpoints written while prefilling turn N+1 were dead
+ * weight after a restart).  The client-visible key for that region is the
+ * remembered visible text; the tokens after the frontier are the tokenized
+ * visible suffix, so their detokenization is client-visible again.  Returns
+ * NULL when no visible frontier applies (caller uses the token text). */
+static char *kv_cache_visible_prefix_text(server *s, server_slot *slot,
+                                          const ds4_tokens *tokens,
+                                          int store_len,
+                                          uint8_t *ext_out,
+                                          const char **key_out) {
+    if (!s || !slot || !tokens || store_len <= 0 || store_len > tokens->len) return NULL;
+    char *visible = NULL;
+    int from = 0;
+    pthread_mutex_lock(&s->tool_mu);
+    const visible_live_state *tl = &slot->thinking_live;
+    if (tl->valid && !tl->token_text_disk_key &&
+        tl->visible_text && tl->visible_text[0] && tl->images.count == 0 &&
+        tl->live_tokens > 0 && tl->live_tokens <= store_len)
+    {
+        visible = xstrdup(tl->visible_text);
+        from = tl->live_tokens;
+    }
+    pthread_mutex_unlock(&s->tool_mu);
+    if (!visible) return NULL;
+    if (from < store_len) {
+        const ds4_tokens suffix = {
+            .v = tokens->v + from, .len = store_len - from, .cap = 0,
+        };
+        size_t suffix_len = 0;
+        char *suffix_text = render_tokens_text(s->engine, &suffix, &suffix_len);
+        buf b = {0};
+        buf_puts(&b, visible);
+        if (suffix_text) buf_append(&b, suffix_text, suffix_len);
+        free(suffix_text);
+        free(visible);
+        visible = buf_take(&b);
+    }
+    if (ext_out) *ext_out = KV_EXT_THINKING_VISIBLE;
+    if (key_out) *key_out = "thinking-visible";
+    return visible;
+}
+
 static void kv_cache_maybe_store_continued(server *s, server_slot *slot) {
     if (!s || !slot) return;
     kv_disk_cache *kc = &s->kv;
@@ -11499,7 +12171,15 @@ static void kv_cache_maybe_store_continued(server *s, server_slot *slot) {
     if (!tokens) return;
     const int target = kv_cache_slot_continued_target(s, slot, tokens->len);
     if (target == 0) return;
-    if (kv_cache_store_live_prefix(s, slot, tokens, target, "continued")) {
+    uint8_t ext = 0;
+    const char *key = NULL;
+    char *visible = kv_cache_visible_prefix_text(s, slot, tokens, target, &ext, &key);
+    const bool stored = visible
+        ? kv_cache_store_live_prefix_text(s, slot, tokens, target, "continued",
+                                          visible, ext, key, NULL)
+        : kv_cache_store_live_prefix(s, slot, tokens, target, "continued");
+    free(visible);
+    if (stored) {
         (void)kc;
         kv_cache_slot_note_store(slot, target);
     }
@@ -11517,13 +12197,15 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
                                   ds4_tokens *effective_prompt,
                                   char **loaded_path_out,
                                   uint8_t *loaded_ext_flags_out,
+                                  size_t *loaded_text_bytes_out,
                                   bool responses_protocol) {
     if (!s || !slot) return 0;
     if (loaded_path_out) *loaded_path_out = NULL;
     if (loaded_ext_flags_out) *loaded_ext_flags_out = 0;
+    if (loaded_text_bytes_out) *loaded_text_bytes_out = 0;
     ds4_kvstore_load_result lr = {0};
     ds4_kvstore_trailer_hooks hooks = kv_cache_tool_map_hooks(s, NULL);
-    pthread_mutex_lock(&s->inference_mu);
+    if (!server_prefill_enter(s, slot)) return 0;
     /* Disk payloads intentionally carry no image identity. If this slot held
      * vision state, discard it before restoring a text-only checkpoint so the
      * next sync does not reject the fresh payload as a stale image match. */
@@ -11535,10 +12217,11 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
                                            prompt_text, effective_prompt, &lr,
                                            &hooks, responses_protocol);
     pthread_mutex_unlock(&s->kv_mu);
-    pthread_mutex_unlock(&s->inference_mu);
+    server_prefill_leave(s);
     if (loaded > 0) {
         if (loaded_path_out && lr.path) *loaded_path_out = xstrdup(lr.path);
         if (loaded_ext_flags_out) *loaded_ext_flags_out = lr.ext_flags;
+        if (loaded_text_bytes_out) *loaded_text_bytes_out = lr.text_bytes;
     }
     ds4_kvstore_load_result_free(&lr);
     return loaded;
@@ -11547,12 +12230,70 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
 static int kv_cache_try_load(server *s, server_slot *slot, const request *req,
                              ds4_tokens *effective_prompt,
                              char **loaded_path_out,
-                             uint8_t *loaded_ext_flags_out) {
-    return kv_cache_try_load_text(s, slot, req ? req->prompt_text : NULL,
-                                  effective_prompt,
-                                  loaded_path_out,
-                                  loaded_ext_flags_out,
-                                  req && req->api == API_RESPONSES);
+                             uint8_t *loaded_ext_flags_out,
+                             size_t *loaded_text_bytes_out) {
+    /* Prompt text and rendered tokens can have different checkpoint depths
+     * when special-token spellings change on render. Prefer the deeper hit. */
+    char *rendered = NULL;
+    bool same = true;
+    bool rendered_first = false;
+    if (req && req->prompt.len > 0 && req->api != API_RESPONSES) {
+        size_t rendered_len = 0;
+        rendered = ds4_kvstore_render_tokens_text(s->engine, &req->prompt, &rendered_len);
+        same = !rendered ||
+               (req->prompt_text && strcmp(rendered, req->prompt_text) == 0);
+        if (!same && s->kv.enabled) {
+            const int model_id = ds4_engine_model_id(s->engine);
+            const int quant = ds4_engine_routed_quant_bits(s->engine);
+            const int ctx = ds4_session_ctx(slot->session);
+            pthread_mutex_lock(&s->kv_mu);
+            const int ip = req->prompt_text ?
+                ds4_kvstore_find_text_prefix(&s->kv, req->prompt_text,
+                                             model_id, quant, ctx) : -1;
+            const int ir = ds4_kvstore_find_text_prefix(&s->kv, rendered,
+                                                        model_id, quant, ctx);
+            rendered_first = ir >= 0 &&
+                (ip < 0 || s->kv.entry[ir].tokens > s->kv.entry[ip].tokens);
+            pthread_mutex_unlock(&s->kv_mu);
+        }
+    }
+    int loaded = 0;
+    if (!rendered_first) {
+        loaded = kv_cache_try_load_text(s, slot, req ? req->prompt_text : NULL,
+                                        effective_prompt, loaded_path_out,
+                                        loaded_ext_flags_out, loaded_text_bytes_out,
+                                        req && req->api == API_RESPONSES);
+        if (loaded > 0 || same) {
+            free(rendered);
+            return loaded > 0 ? loaded : 0;
+        }
+    }
+    loaded = kv_cache_try_load_text(s, slot, rendered, effective_prompt,
+                                    loaded_path_out, loaded_ext_flags_out,
+                                    loaded_text_bytes_out, false);
+    free(rendered);
+    if (loaded <= 0) {
+        if (!rendered_first) return 0;
+        return kv_cache_try_load_text(s, slot, req->prompt_text, effective_prompt,
+                                      loaded_path_out, loaded_ext_flags_out,
+                                      loaded_text_bytes_out, false);
+    }
+    pthread_mutex_lock(&s->inference_mu);
+    const ds4_tokens *live = ds4_session_tokens(slot->session);
+    const bool exact = live && live->len == loaded && live->len <= req->prompt.len &&
+                       ds4_tokens_starts_with(&req->prompt, live);
+    if (exact) ds4_tokens_copy(effective_prompt, &req->prompt);
+    else ds4_session_invalidate(slot->session);
+    pthread_mutex_unlock(&s->inference_mu);
+    if (!exact) {
+        server_log(DS4_LOG_KVCACHE,
+                   "ds4-server: kv cache text hit did not match the request's tokens; rebuilding");
+        if (loaded_path_out) { free(*loaded_path_out); *loaded_path_out = NULL; }
+        if (loaded_ext_flags_out) *loaded_ext_flags_out = 0;
+        if (loaded_text_bytes_out) *loaded_text_bytes_out = 0;
+        return 0;
+    }
+    return loaded;
 }
 
 /* A text-only suffix tokenizer would turn image markers into literal text.
@@ -11563,8 +12304,8 @@ static bool build_live_prompt_suffix(server *s, server_slot *slot,
                                       const request *req, const char *suffix,
                                       ds4_tokens *out) {
     const ds4_tokens *live = ds4_session_tokens(slot->session);
-    if (!live || !suffix || req->image_count > SERVER_MAX_IMAGES) return false;
-    ds4_vision_span spans[SERVER_MAX_IMAGES];
+    if (!live || !suffix || req->image_count > DS4_VISION_HARD_LIMIT) return false;
+    ds4_vision_span spans[DS4_VISION_HARD_LIMIT];
     size_t old_count = req->image_count;
     for (size_t i = 0; i < req->image_count; i++) {
         if (!req->image_markers) return false;
@@ -11672,6 +12413,7 @@ typedef enum {
     REUSE_MEMORY_TOKEN,
     REUSE_THINKING_VISIBLE,
     REUSE_MEMORY_TEXT,
+    REUSE_PREFIX_SNAPSHOT,
 } slot_reuse_kind;
 
 typedef struct {
@@ -11681,8 +12423,36 @@ typedef struct {
     int matched_ids;    /* tool-output tiers: number of bound call ids */
 } slot_reuse;
 
+/* These snapshots contain text state only. Reject an image starting inside
+ * their prefix even when the placeholder token ids happen to match. */
+static int slot_snapshot_prefix(const server_slot *slot, const request *req) {
+    int n = slot->image_prefix_tokens.len;
+    if (n <= 0 || !slot->image_prefix_snap.len || req->prompt.len <= n ||
+        memcmp(slot->image_prefix_tokens.v, req->prompt.v,
+               (size_t)n * sizeof(req->prompt.v[0]))) return 0;
+    for (size_t i = 0; i < req->image_count; i++)
+        if (req->images[i].token_start < (uint32_t)n) return 0;
+    return n;
+}
+
+static slot_reuse slot_probe_live_locked(server *s, server_slot *slot,
+                                         const request *req);
+
 static slot_reuse slot_probe_reuse_locked(server *s, server_slot *slot,
                                           const request *req) {
+    slot_reuse pr = slot_probe_live_locked(s, slot, req);
+    if (pr.kind == REUSE_NONE && slot && req) {
+        int n = slot_snapshot_prefix(slot, req);
+        if (n > 0) {
+            pr.kind = REUSE_PREFIX_SNAPSHOT;
+            pr.reuse_tokens = n;
+        }
+    }
+    return pr;
+}
+
+static slot_reuse slot_probe_live_locked(server *s, server_slot *slot,
+                                         const request *req) {
     slot_reuse pr = { REUSE_NONE, 0, 0, 0 };
     if (!s || !slot || !slot->session || !req) return pr;
     if (!ds4_session_checkpoint_valid(slot->session)) return pr;
@@ -11717,22 +12487,21 @@ static slot_reuse slot_probe_reuse_locked(server *s, server_slot *slot,
         char *vkey = visible_prompt_key(req, ptext, &vimages);
         if (vkey) {
             size_t vlen = strlen(vkey);
-            bool ok = slot->responses_live.valid &&
-                      slot->responses_live.live_tokens == live_pos &&
-                      slot->responses_live.visible_text &&
-                      slot->responses_live.visible_len < vlen &&
-                      visible_image_prefix_matches(&vimages,
-                          &slot->responses_live.images,
-                          slot->responses_live.visible_len) &&
-                      byte_prefix_match(vkey, vlen,
-                          slot->responses_live.visible_text,
-                          slot->responses_live.visible_len);
-            if (ok) {
-                pr.kind = REUSE_RESPONSES_VISIBLE;
-                pr.reuse_tokens = live_pos;
-                pr.suffix_off = slot->responses_live.visible_len;
-                free(vkey);
-                return pr;
+            const live_tool_state *st = &slot->responses_live;
+            const char *keys[] = {st->visible_text, st->visible_reasoning_text};
+            const size_t lens[] = {st->visible_len, st->visible_reasoning_len};
+            if (st->valid && st->live_tokens == live_pos) {
+                for (size_t i = 0; i < 2; i++) {
+                    if (keys[i] && lens[i] < vlen &&
+                        visible_image_prefix_matches(&vimages, &st->images, lens[i]) &&
+                        byte_prefix_match(vkey, vlen, keys[i], lens[i])) {
+                        pr.kind = REUSE_RESPONSES_VISIBLE;
+                        pr.reuse_tokens = live_pos;
+                        pr.suffix_off = lens[i];
+                        free(vkey);
+                        return pr;
+                    }
+                }
             }
             free(vkey);
         }
@@ -11740,6 +12509,7 @@ static slot_reuse slot_probe_reuse_locked(server *s, server_slot *slot,
 
     if (req->api == API_RESPONSES && req->responses_live_suffix_text &&
         req->responses_live_call_ids.len > 0 &&
+        live_tool_parent_matches(&slot->responses_live, req) &&
         responses_live_matches_request_locked(slot,
                                               &req->responses_live_call_ids,
                                               live_pos))
@@ -11752,6 +12522,7 @@ static slot_reuse slot_probe_reuse_locked(server *s, server_slot *slot,
 
     if (req->api == API_ANTHROPIC && req->anthropic_live_suffix_text &&
         req->anthropic_live_call_ids.len > 0 &&
+        live_tool_parent_matches(&slot->anthropic_live, req) &&
         anthropic_live_matches_request_locked(slot,
                                               &req->anthropic_live_call_ids,
                                               live_pos))
@@ -11804,14 +12575,55 @@ static slot_reuse slot_probe_reuse_locked(server *s, server_slot *slot,
         }
     }
 
-    if (ptext && slot->live_text && slot->live_text_pos == live_pos &&
-        slot->live_text_len <= plen &&
-        byte_prefix_match(ptext, plen, slot->live_text, slot->live_text_len))
-    {
-        pr.kind = REUSE_MEMORY_TEXT;
-        pr.reuse_tokens = live_pos;
-        pr.suffix_off = slot->live_text_len;
-        return pr;
+    /* memory-text, vision-aware (#1214): ptext carries each image as a
+     * short request-local nonce marker, while live_text holds that image's
+     * full <|vision_start|>...<|vision_end|> expansion -- never byte-equal
+     * by construction once any image is live, which made this tier
+     * permanently dead for vision conversations. The vision fingerprint-
+     * prefix gate above already proved slot->live_text_image_count of
+     * req->image_markers[] are the same images in the same order as the
+     * live checkpoint, so each one is skipped as a single unit (by its
+     * known rendered byte length) rather than compared byte-for-byte; the
+     * literal text around and between them must still match exactly. With
+     * no images this degenerates to the original plain byte_prefix_match. */
+    if (ptext && slot->live_text && slot->live_text_pos == live_pos) {
+        size_t pos_a = 0, pos_b = 0;
+        bool seg_ok = true;
+        for (size_t i = 0; seg_ok && i < slot->live_text_image_count; i++) {
+            if (!req->image_markers || i >= req->image_count) {
+                seg_ok = false;
+                break;
+            }
+            const char *marker = strstr(ptext + pos_a, req->image_markers[i]);
+            if (!marker) {
+                seg_ok = false;
+                break;
+            }
+            size_t seg_len = (size_t)(marker - (ptext + pos_a));
+            if (pos_b + seg_len > slot->live_text_len ||
+                memcmp(ptext + pos_a, slot->live_text + pos_b, seg_len) != 0)
+            {
+                seg_ok = false;
+                break;
+            }
+            pos_a += seg_len + strlen(req->image_markers[i]);
+            pos_b += seg_len + slot->live_text_image_len[i];
+            if (pos_b > slot->live_text_len) {
+                seg_ok = false;
+                break;
+            }
+        }
+        if (seg_ok) {
+            size_t tail_len = slot->live_text_len - pos_b;
+            if (pos_a + tail_len <= plen &&
+                memcmp(ptext + pos_a, slot->live_text + pos_b, tail_len) == 0)
+            {
+                pr.kind = REUSE_MEMORY_TEXT;
+                pr.reuse_tokens = live_pos;
+                pr.suffix_off = pos_a + tail_len;
+                return pr;
+            }
+        }
     }
 
     return pr;
@@ -11848,6 +12660,7 @@ static void slot_refresh_live_text(server *s, server_slot *slot) {
     slot->live_text = NULL;
     slot->live_text_len = 0;
     slot->live_text_pos = 0;
+    slot->live_text_image_count = 0;
     if (!s || !slot->session ||
         !ds4_session_checkpoint_valid(slot->session))
     {
@@ -11857,6 +12670,49 @@ static void slot_refresh_live_text(server *s, server_slot *slot) {
     if (!live || live->len <= 0) return;
     slot->live_text = render_tokens_text(s->engine, live, &slot->live_text_len);
     if (slot->live_text) slot->live_text_pos = live->len;
+
+    /* Record each checkpoint image's rendered byte length -- image_pad*N
+     * plus any <|vision_start|>/<|vision_end|> wrapper tokens immediately
+     * adjacent to it -- so the memory-text probe can skip its expansion
+     * span in live_text without detokenizing the whole prefix again. See
+     * slot_probe_reuse_locked(). Whether the wrapper tokens sit inside or
+     * outside [token_start, token_start+token_count) is a per-engine
+     * rendering detail (ds4_prompt_append_vision excludes them; some paths
+     * may not), so this checks their actual rendered text rather than
+     * assuming a fixed convention from the engine type. */
+    size_t nimg = ds4_session_checkpoint_image_count(slot->session);
+    if (nimg > 16) nimg = 16;
+    static const char VSTART[] = "<|vision_start|>", VEND[] = "<|vision_end|>";
+    for (size_t i = 0; i < nimg; i++) {
+        uint32_t token_start = 0, token_count = 0;
+        if (!ds4_session_checkpoint_image_span(slot->session, i,
+                                               &token_start, &token_count))
+            break;
+        int64_t start = (int64_t)token_start;
+        int64_t end = (int64_t)token_start + token_count;
+        if (start < 0 || end > live->len) break;
+        if (start > 0) {
+            size_t l = 0;
+            char *b = ds4_token_text(s->engine, live->v[start - 1], &l);
+            if (b && l == sizeof(VSTART) - 1 && !memcmp(b, VSTART, l)) start--;
+            free(b);
+        }
+        if (end < live->len) {
+            size_t l = 0;
+            char *b = ds4_token_text(s->engine, live->v[end], &l);
+            if (b && l == sizeof(VEND) - 1 && !memcmp(b, VEND, l)) end++;
+            free(b);
+        }
+        size_t len = 0;
+        for (int64_t p = start; p < end; p++) {
+            size_t piece_len = 0;
+            char *piece = ds4_token_text(s->engine, live->v[p], &piece_len);
+            free(piece);
+            len += piece_len;
+        }
+        slot->live_text_image_len[i] = len;
+        slot->live_text_image_count = i + 1;
+    }
 }
 
 /* =========================================================================
@@ -11970,10 +12826,9 @@ static void trace_write_token(FILE *fp, ds4_engine *engine, int token) {
         return;
     }
     size_t len = 0;
-    char *piece = ds4_token_text(engine, token, &len);
+    const char *piece = ds4_token_bytes(engine, token, &len);
     fprintf(fp, "%d ", token);
     trace_write_escaped_bytes(fp, piece, len);
-    free(piece);
 }
 
 static void trace_write_cache_diag(
@@ -12326,6 +13181,18 @@ static bool complete_tool_call_inside_thinking(server_model_syntax syntax,
 static int server_eval_token(server *s, server_slot *slot, int token,
                              char *err, size_t errlen);
 
+/* First occurrence of a real template marker in rendered text: skips the ones
+ * that message content escaped (preceded by an odd run of DS4_CHAT_ESCAPE). */
+static const char *strstr_chat_marker(const char *begin, const char *s, const char *marker) {
+    while ((s = strstr(s, marker)) != NULL) {
+        size_t escapes = 0;
+        while (s - (ptrdiff_t)escapes > begin && s[-(ptrdiff_t)escapes - 1] == DS4_CHAT_ESCAPE) escapes++;
+        if (escapes % 2 == 0) return s;
+        s += strlen(marker);
+    }
+    return NULL;
+}
+
 static char *rendered_chat_system_region(const char *prompt_text) {
     if (!prompt_text) return xstrdup("");
     const char *p = prompt_text;
@@ -12339,14 +13206,21 @@ static char *rendered_chat_system_region(const char *prompt_text) {
     }
     while (*p && isspace((unsigned char)*p)) p++;
 
-    const char *user = strstr(p, "<｜User｜>");
-    const char *assistant = strstr(p, "<｜Assistant｜>");
+    const char *user = strstr_chat_marker(p, p, "<｜User｜>");
+    const char *assistant = strstr_chat_marker(p, p, "<｜Assistant｜>");
     const char *end = NULL;
     if (user && assistant) end = user < assistant ? user : assistant;
     else end = user ? user : assistant;
     if (!end) end = p + strlen(p);
     while (end > p && isspace((unsigned char)end[-1])) end--;
-    return xstrndup(p, (size_t)(end - p));
+    /* The region is re-embedded as message text, which escapes markers again,
+     * so drop the escapes it carries from the rendered prompt. */
+    buf region = {0};
+    for (const char *c = p; c < end; c++) {
+        if (*c == DS4_CHAT_ESCAPE && c + 1 < end) c++;
+        buf_putc(&region, *c);
+    }
+    return buf_take(&region);
 }
 
 static char *build_invalid_dsml_tool_error_suffix(const request *r,
@@ -12372,7 +13246,7 @@ static char *build_invalid_dsml_tool_error_suffix(const request *r,
         buf_puts(&suffix, "</think>");
     }
     buf_puts(&suffix, "<｜end▁of▁sentence｜><｜User｜><tool_result>");
-    append_tool_result_text(&suffix, tool_error.ptr ? tool_error.ptr : "");
+    append_tool_result_content(&suffix, tool_error.ptr ? tool_error.ptr : "");
     buf_puts(&suffix, "</tool_result><｜Assistant｜>");
     buf_puts(&suffix, r && ds4_think_mode_enabled(r->think_mode) ? "<think>" : "</think>");
 
@@ -12471,7 +13345,7 @@ static bool server_prefill_enter(server *s, server_slot *slot) {
     slot->prefill_waiting = true;
     pthread_cond_broadcast(&s->model_cv);
     while (!g_stop_requested && !slot_job_cancelled(slot) &&
-           (s->model_busy || s->decode_pending > 0 ||
+           (s->model_busy || s->decode_handoff || s->decode_pending > 0 ||
             server_next_prefill_slot_locked(s) != slot->id)) {
         pthread_cond_wait(&s->model_cv, &s->model_mu);
     }
@@ -12495,19 +13369,40 @@ static void server_prefill_leave(server *s) {
     if (!s->batched_mode) return;
     pthread_mutex_lock(&s->model_mu);
     s->model_busy = false;
+    if (s->active_generations > 0 && !s->model_stopping &&
+        !g_stop_requested) {
+        s->decode_handoff = true;
+    }
     pthread_cond_broadcast(&s->model_cv);
+    while (s->decode_handoff && s->active_generations > 0 &&
+           !s->model_stopping && !g_stop_requested) {
+        pthread_cond_wait(&s->model_cv, &s->model_mu);
+    }
+    if (s->active_generations == 0 || s->model_stopping ||
+        g_stop_requested) {
+        s->decode_handoff = false;
+        pthread_cond_broadcast(&s->model_cv);
+    }
     pthread_mutex_unlock(&s->model_mu);
 }
 
 static int server_prefill_quantum_for(const server *s,
                                       bool generation_active) {
-    int quantum = generation_active ? s->mixed_prefill_quantum :
-        s->idle_prefill_quantum > 2048 ? s->idle_prefill_quantum : 2048;
-    if (generation_active && quantum < 1024 && s->engine &&
-        ds4_engine_is_glm53(s->engine)) {
-        quantum = 1024;
+    if (generation_active) {
+        int quantum = s->mixed_prefill_quantum;
+        if (quantum < 1024 && s->engine && ds4_engine_is_glm53(s->engine)) {
+            quantum = 1024;
+        }
+        return quantum;
     }
-    return quantum;
+    /* With nobody decoding, the quantum only bounds how long the executor is
+     * held before another request can enter; follow the engine's own prefill
+     * cap (4096 for Flash, 8192 for PRO) instead of halving it.  Measured on
+     * M3 Ultra + Flash MXFP4: a 16k cold prefill runs 574 t/s in 2048-token
+     * chunks vs 590 t/s in 4096-token chunks, and every partial chunk pays
+     * the same fixed MoE expert scan as a full one. */
+    const int cap = s->engine ? (int)ds4_engine_prefill_quantum(s->engine) : 0;
+    return cap > 2048 ? cap : 2048;
 }
 
 static int server_prefill_quantum(server *s) {
@@ -12532,10 +13427,8 @@ static int server_session_sync(server *s, server_slot *slot,
         return rc;
     }
 
-    pthread_mutex_lock(&s->inference_mu);
     int live = ds4_session_pos(slot->session);
     int common = ds4_session_common_prefix(slot->session, prompt);
-    pthread_mutex_unlock(&s->inference_mu);
     int done = common == live && prompt->len >= live ? live : 0;
     bool called = false;
 
@@ -12725,12 +13618,16 @@ static bool should_remember_thinking_checkpoint(const request *r,
                                                 const thinking_state *thinking,
                                                 const char *finish) {
     if (!r || r->kind != REQ_CHAT) return false;
-    /* Qwen Chat Completions clients may omit reasoning even with tools.
-     * Remember an alternative visible key without changing exact replay.
+    /* Chat Completions clients may omit reasoning even with tools, whatever
+     * the model syntax: most OpenAI-compatible clients never send
+     * reasoning_content back.  Remember an alternative visible key without
+     * changing exact replay (see token_text_disk_key).  Without it, every
+     * evict/shutdown checkpoint of a tool conversation is keyed by the
+     * detokenized session, which embeds the sampled hidden reasoning and can
+     * never byte-prefix-match a replayed visible transcript (issue #1053).
      * Actual tool calls have their own checkpoint path at the call site. */
-    const bool qwen_chat = r->model_syntax == SERVER_MODEL_SYNTAX_QWEN &&
-                           r->api != API_RESPONSES && r->api != API_ANTHROPIC;
-    if ((r->has_tools || r->prompt_preserves_reasoning) && !qwen_chat) return false;
+    const bool chat_api = r->api != API_RESPONSES && r->api != API_ANTHROPIC;
+    if ((r->has_tools || r->prompt_preserves_reasoning) && !chat_api) return false;
     if (!ds4_think_mode_enabled(r->think_mode)) return false;
     if (finish && (!strcmp(finish, "error") || !strcmp(finish, "length"))) return false;
     if (thinking && thinking->inside) return false;
@@ -12882,7 +13779,7 @@ static char *build_qwen_assistant_suffix(const request *r, const char *content,
         buf_puts(&suffix, "\n</think>\n\n");
     }
     buf body = {0};
-    append_trimmed_text(&body, content);
+    append_qwen_assistant_body(&body, content, calls && calls->len > 0);
     buf_puts(&suffix, body.ptr ? body.ptr : "");
     append_qwen_tool_calls_text(&suffix, calls, body.len > 0, r ? &r->tool_orders : NULL);
     buf_free(&body);
@@ -12899,10 +13796,10 @@ static char *build_tool_checkpoint_suffix(const request *r, const char *content,
     }
     buf suffix = {0};
     if (r && ds4_think_mode_enabled(r->think_mode)) {
-        buf_puts(&suffix, reasoning ? reasoning : "");
+        buf_put_content(&suffix, reasoning);
         buf_puts(&suffix, "</think>");
     }
-    buf_puts(&suffix, content ? content : "");
+    buf_put_assistant_content(&suffix, content);
     append_tool_calls_text_for_syntax(&suffix, syntax, calls,
                                       r ? &r->tool_orders : NULL);
     if (syntax != SERVER_MODEL_SYNTAX_GLM) {
@@ -12922,27 +13819,50 @@ static char *build_responses_visible_assistant_suffix(const request *r,
                                            r && r->reasoning_summary_emit && calls && calls->len > 0, calls);
     }
     buf suffix = {0};
-    /* This suffix mirrors what a Responses client can replay, not necessarily
-     * every token in KV.  Hidden reasoning stays live in the session unless the
-     * next client replay is expected to include it.  In practice, pi replays
-     * reasoning summaries for tool-call turns, but not for final assistant
-     * answers; Codex currently requests no summaries at all.  So only include
-     * reasoning in the remembered visible prefix when this assistant turn ended
-     * in tool calls.  A client that does replay final-answer reasoning will not
-     * match this visible shortcut and can still use exact token-prefix replay. */
+    /* Keep the final-answer surface that omits reasoning. Qwen Responses
+     * also remembers the emitted-summary surface at the same live frontier;
+     * clients such as Pi replay it even after a final answer. Tool-call turns
+     * retain their existing reasoning replay contract. */
     if (r && ds4_think_mode_enabled(r->think_mode)) {
         if (r->reasoning_summary_emit && calls && calls->len > 0) {
-            buf_puts(&suffix, reasoning ? reasoning : "");
+            buf_put_content(&suffix, reasoning);
         }
         buf_puts(&suffix, "</think>");
     }
-    buf_puts(&suffix, content ? content : "");
+    buf_put_assistant_content(&suffix, content);
     append_tool_calls_text_for_syntax(&suffix, syntax, calls,
                                       r ? &r->tool_orders : NULL);
     if (syntax != SERVER_MODEL_SYNTAX_GLM) {
         buf_puts(&suffix, "<｜end▁of▁sentence｜>");
     }
     return buf_take(&suffix);
+}
+
+static void responses_live_remember_turn(server *s, server_slot *slot,
+                                         const request *r, const char *content,
+                                         const char *reasoning,
+                                         const tool_calls *calls) {
+    char *suffix = build_responses_visible_assistant_suffix(r, content,
+                                                            reasoning, calls);
+    buf visible = {0};
+    buf_puts(&visible, r->prompt_text ? r->prompt_text : "");
+    buf_puts(&visible, suffix ? suffix : "");
+    buf with_reasoning = {0};
+    if (r->model_syntax == SERVER_MODEL_SYNTAX_QWEN &&
+        ds4_think_mode_enabled(r->think_mode) && r->reasoning_summary_emit &&
+        reasoning && reasoning[0] && (!calls || calls->len == 0)) {
+        char *reasoning_suffix = build_qwen_assistant_suffix(r, content,
+                                                            reasoning, true, calls);
+        buf_puts(&with_reasoning, r->prompt_text ? r->prompt_text : "");
+        buf_puts(&with_reasoning, reasoning_suffix);
+        free(reasoning_suffix);
+        if (!strcmp(with_reasoning.ptr, visible.ptr)) buf_free(&with_reasoning);
+    }
+    responses_live_remember(s, slot, visible.ptr ? visible.ptr : "",
+                            with_reasoning.ptr, calls && calls->len ? calls : NULL, r);
+    buf_free(&with_reasoning);
+    buf_free(&visible);
+    free(suffix);
 }
 
 /* Clients can omit old assistant reasoning from later prompts, including Qwen
@@ -12973,7 +13893,9 @@ static char *build_thinking_visible_text(const request *r,
         buf visible = {0};
         buf_append(&visible, r->prompt_text, pt_len);
         buf_puts(&visible, "\n</think>\n\n");
-        append_trimmed_text(&visible, content ? content : "");
+        /* same bytes append_qwen_assistant_message() renders for a plain
+         * answer echoed verbatim by the client, trailing whitespace included */
+        append_qwen_assistant_body(&visible, content, false);
         buf_puts(&visible, "<|im_end|>\n");
         return buf_take(&visible);
     }
@@ -12988,10 +13910,16 @@ static char *build_thinking_visible_text(const request *r,
     buf_append(&visible, r->prompt_text, pt_len - tag_len);
     if (r->model_syntax == SERVER_MODEL_SYNTAX_GLM) {
         buf_puts(&visible, "<think></think>");
-        append_trimmed_text(&visible, content);
+        append_trimmed_assistant_text(&visible, content);
     } else {
+        /* render_deepseek_chat_prompt_text() / render_deepseek41_chat() echo
+         * an earlier assistant turn as "</think>content" in a plain chat, but
+         * as "<think>{reasoning}</think>content" once the history uses tool
+         * context.  A client that omits reasoning_content then produces
+         * "<think></think>content"; key the visible frontier by that. */
+        if (r->prompt_preserves_reasoning) buf_puts(&visible, "<think>");
         buf_puts(&visible, "</think>");
-        buf_puts(&visible, content ? content : "");
+        buf_put_assistant_content(&visible, content);
         buf_puts(&visible, "<｜end▁of▁sentence｜>");
     }
     return buf_take(&visible);
@@ -13019,15 +13947,15 @@ static void remember_thinking_checkpoint(server *s, server_slot *slot,
 }
 
 /* Match clients that omit reasoning, while keeping the exact sampled KV.
- * Tool decoding stops at </tool_call>, BEFORE the assistant end token. Leave
- * <|im_end|> out of the visible key so the next suffix actually evaluates it. */
+ * Post-decode commits EOS even for tool turns. Include it in the visible key
+ * so the next request appends only the new turn, not a second assistant EOS. */
 static char *build_qwen_tool_turn_visible_text(const request *r,
                                                const char *finish,
                                                bool inside_thinking,
                                                const char *content,
                                                const tool_calls *calls) {
     if (!r || !calls || calls->len == 0) return NULL;
-    if (r->kind != REQ_CHAT || r->image_count != 0) return NULL;
+    if (r->kind != REQ_CHAT) return NULL;
     if (r->api == API_RESPONSES || r->api == API_ANTHROPIC) return NULL;
     if (r->model_syntax != SERVER_MODEL_SYNTAX_QWEN) return NULL;
     if (!r->prompt_text || !r->prompt_text[0]) return NULL;
@@ -13038,23 +13966,135 @@ static char *build_qwen_tool_turn_visible_text(const request *r,
     char *suffix = build_qwen_assistant_suffix(r, content, NULL, false, calls);
     buf visible = {0};
     buf_puts(&visible, r->prompt_text);
-    buf_append(&visible, suffix, strlen(suffix) - strlen("<|im_end|>"));
+    buf_puts(&visible, suffix);
     free(suffix);
     return buf_take(&visible);
 }
 
-static bool remember_qwen_tool_turn_visible_checkpoint(server *s, server_slot *slot,
-                                                       job *j, const char *ctx,
-                                                       const char *finish,
-                                                       bool inside_thinking,
-                                                       const char *content,
-                                                       const tool_calls *calls) {
-    char *visible = build_qwen_tool_turn_visible_text(&j->req, finish,
-                                                     inside_thinking, content, calls);
+/* DSML-syntax (DeepSeek, DeepSeek 4.1, GLM) counterpart of the Qwen builder.
+ *
+ * The next Chat Completions request echoes this tool-call turn as
+ *   <｜Assistant｜><think>{reasoning_content}</think>{content}{raw DSML}<eos>
+ * and most clients never send reasoning_content back, so the echoed turn is
+ * "<think></think>{content}{raw DSML}" while the live KV holds the sampled
+ * reasoning.  Remember the client-visible bytes as the key for the sampled
+ * frontier.  Decoding stops right after the tool-calls end marker, so the key
+ * ends there too and the next suffix supplies the end-of-turn boundary. */
+static char *build_dsml_tool_turn_visible_text(const request *r,
+                                               const char *finish,
+                                               bool inside_thinking,
+                                               const char *content,
+                                               const tool_calls *calls) {
+    if (!r || !calls || calls->len == 0) return NULL;
+    if (r->kind != REQ_CHAT) return NULL;
+    if (r->api == API_RESPONSES || r->api == API_ANTHROPIC) return NULL;
+    if (r->model_syntax == SERVER_MODEL_SYNTAX_QWEN) return NULL;
+    if (!r->prompt_text || !r->prompt_text[0]) return NULL;
+    if (!calls->raw_tool_text || !calls->raw_tool_text[0]) return NULL;
+    if (!finish || strcmp(finish, "tool_calls") || inside_thinking) return NULL;
+
+    buf visible = {0};
+    buf_puts(&visible, r->prompt_text);
+    if (ds4_think_mode_enabled(r->think_mode)) {
+        /* generation prompt ends in "<think>"; the echoed turn without
+         * reasoning is "<think></think>" for every DSML renderer */
+        const char *think_tag = "<think>";
+        const size_t tag_len = strlen(think_tag);
+        if (visible.len < tag_len ||
+            memcmp(visible.ptr + visible.len - tag_len, think_tag, tag_len) != 0)
+        {
+            buf_free(&visible);
+            return NULL;
+        }
+        buf_puts(&visible, "</think>");
+    }
+    if (r->model_syntax == SERVER_MODEL_SYNTAX_GLM) {
+        append_trimmed_text(&visible, content);
+    } else {
+        buf_puts(&visible, content ? content : "");
+    }
+    append_tool_calls_text_for_syntax(&visible, r->model_syntax, calls,
+                                      &r->tool_orders);
+    return buf_take(&visible);
+}
+
+static char *build_tool_turn_visible_text(const request *r,
+                                          const char *finish,
+                                          bool inside_thinking,
+                                          const char *content,
+                                          const tool_calls *calls) {
+    if (r && r->model_syntax == SERVER_MODEL_SYNTAX_QWEN) {
+        return build_qwen_tool_turn_visible_text(r, finish, inside_thinking,
+                                                 content, calls);
+    }
+    return build_dsml_tool_turn_visible_text(r, finish, inside_thinking,
+                                             content, calls);
+}
+
+/* The live frontier must actually end with the bytes the key claims are
+ * visible (content + raw tool block).  If the last sampled token carried extra
+ * bytes past the tool-calls end marker, the next suffix would re-evaluate
+ * them; refuse the shortcut instead of building a misaligned checkpoint. */
+static bool live_tail_matches_visible_tool_turn(server *s, server_slot *slot,
+                                                const request *r,
+                                                const char *content,
+                                                const tool_calls *calls) {
+    if (!s || !slot || !r || !calls) return false;
+    buf tail = {0};
+    if (r->model_syntax == SERVER_MODEL_SYNTAX_GLM) {
+        append_trimmed_text(&tail, content);
+    } else if (r->model_syntax != SERVER_MODEL_SYNTAX_QWEN) {
+        buf_puts(&tail, content ? content : "");
+    } else {
+        buf body = {0};
+        append_trimmed_text(&body, content);
+        buf_puts(&tail, body.ptr ? body.ptr : "");
+        buf_free(&body);
+    }
+    append_tool_calls_text_for_syntax(&tail, r->model_syntax, calls,
+                                      &r->tool_orders);
+    size_t live_len = 0;
+    char *live = render_tokens_text(s->engine, ds4_session_tokens(slot->session),
+                                    &live_len);
+    const bool ok = live && tail.len > 0 && live_len >= tail.len &&
+                    memcmp(live + live_len - tail.len, tail.ptr, tail.len) == 0;
+    free(live);
+    buf_free(&tail);
+    return ok;
+}
+
+static bool remember_tool_turn_visible_checkpoint(server *s, server_slot *slot,
+                                                  job *j, const char *ctx,
+                                                  const char *finish,
+                                                  bool inside_thinking,
+                                                  const char *content,
+                                                  const tool_calls *calls,
+                                                  bool visible_continuation) {
+    /* Images are supported by the visible-key normalization, fingerprint
+     * gate and suffix rebasing shared with normal thinking continuations.
+     * Excluding them here loses the live frontier whenever clients omit
+     * reasoning from a tool turn, forcing a full multimodal prefill. */
+    char *visible = build_tool_turn_visible_text(&j->req, finish,
+                                                 inside_thinking, content, calls);
     if (!visible) return false;
+    if (j->req.model_syntax != SERVER_MODEL_SYNTAX_QWEN &&
+        !live_tail_matches_visible_tool_turn(s, slot, &j->req, content, calls))
+    {
+        server_log(DS4_LOG_KVCACHE,
+                   "ds4-server: tool-turn visible checkpoint skipped ctx=%s live=%d reason=live-tail-mismatch",
+                   ctx, ds4_session_pos(slot->session));
+        free(visible);
+        return false;
+    }
     thinking_live_remember(s, slot, visible, &j->req);
+    /* ponytail: a first tool turn has no replay-style evidence. Keep its visible
+     * default; matching both future styles would require alternate disk keys. */
+    pthread_mutex_lock(&s->tool_mu);
+    slot->thinking_live.token_text_disk_key =
+        j->req.qwen_chat_replays_reasoning && !visible_continuation;
+    pthread_mutex_unlock(&s->tool_mu);
     server_log(DS4_LOG_KVCACHE,
-               "ds4-server: qwen tool-turn visible checkpoint remembered ctx=%s live=%d visible=%zu",
+               "ds4-server: tool-turn visible checkpoint remembered ctx=%s live=%d visible=%zu",
                ctx, ds4_session_pos(slot->session),
                strlen(visible));
     free(visible);
@@ -13141,7 +14181,7 @@ static void canonicalize_tool_checkpoint(server *s, server_slot *slot,
         ds4_tokens effective = {0};
         int loaded = kv_cache_try_load_text(s, slot,
                                             rendered.ptr ? rendered.ptr : "",
-                                            &effective, &path, NULL, false);
+                                            &effective, &path, NULL, NULL, false);
         if (loaded == 0) {
             pthread_mutex_lock(&s->inference_mu);
             ds4_session_invalidate(slot->session);
@@ -13254,6 +14294,11 @@ static void server_generation_enter(server *s) {
     if (!s || !s->batched_mode) return;
     pthread_mutex_lock(&s->model_mu);
     s->active_generations++;
+    /* Reserve the next model turn immediately. A different prefill may have
+     * acquired the executor after this request's final prefill quantum but
+     * before it registered as a generator; waiting until that prefill leaves
+     * can otherwise repeat the first-token starvation race. */
+    s->decode_handoff = true;
     pthread_cond_broadcast(&s->model_cv);
     pthread_mutex_unlock(&s->model_mu);
 }
@@ -13262,6 +14307,7 @@ static void server_generation_leave(server *s) {
     if (!s || !s->batched_mode) return;
     pthread_mutex_lock(&s->model_mu);
     if (s->active_generations > 0) s->active_generations--;
+    if (s->active_generations == 0) s->decode_handoff = false;
     pthread_cond_broadcast(&s->model_cv);
     pthread_mutex_unlock(&s->model_mu);
 }
@@ -13456,6 +14502,7 @@ static void *decode_worker_main(void *arg) {
 
         pthread_mutex_lock(&s->model_mu);
         s->model_busy = false;
+        s->decode_handoff = false;
         for (int i = 0; i < count; i++) {
             server_slot *slot = members[i];
             slot->decode_in_flight = false;
@@ -13478,6 +14525,115 @@ static void *decode_worker_main(void *arg) {
     free(accepted);
     free(n_accepted);
     return NULL;
+}
+
+/* --image-prefix-snapshot.  Stateless image requests (one photo per request
+ * behind a long fixed system prompt) never reuse KV: the live gate refuses a
+ * slot whose image differs, the recurrent state cannot rewind to the text
+ * before the image, and disk checkpoints are disabled for multimodal
+ * requests.  Keep one in-memory snapshot per slot of the session at the chat
+ * anchor -- everything before the last user message, the same boundary the
+ * disk cache uses for cold text prompts -- and restore it when the next image
+ * request renders the identical prefix.  The snapshot is taken from a
+ * text-only sync, so it carries no image state. */
+/* Position of the snapshot boundary: the last message-start marker before
+ * the first image token, or 0 when there is none at or past min_tokens.
+ * With role tokens (DeepSeek) that is the last user marker, and the scan
+ * stops at the first assistant marker like the disk cache's chat anchor.
+ * ChatML (Qwen) has no dedicated role tokens: every message opens with
+ * <|im_start|>, so the boundary is the last one before the image. */
+static int image_prefix_anchor_pos(const ds4_tokens *prompt,
+                                   uint32_t first_image,
+                                   int user, int assistant, int im_start,
+                                   int min_tokens) {
+    if (!prompt) return 0;
+    int anchor = -1;
+    for (int i = 0; i < prompt->len && (uint32_t)i < first_image; i++) {
+        const int token = prompt->v[i];
+        if (user >= 0) {
+            if (token == assistant) break;
+            if (token == user) anchor = i;
+        } else if (im_start >= 0 && token == im_start) {
+            anchor = i;
+        }
+    }
+    if (anchor < min_tokens || anchor >= prompt->len) return 0;
+    return anchor;
+}
+
+static int image_prefix_anchor(server *s, const request *req) {
+    if (!s || !req || !req->image_count || !req->images) return 0;
+    uint32_t first_image = UINT32_MAX;
+    for (size_t i = 0; i < req->image_count; i++) {
+        if (req->images[i].token_start < first_image)
+            first_image = req->images[i].token_start;
+    }
+    const int min_tokens = s->kv.opt.min_tokens > 0 ? s->kv.opt.min_tokens : 512;
+    return image_prefix_anchor_pos(&req->prompt, first_image,
+                                   ds4_token_user(s->engine),
+                                   ds4_token_assistant(s->engine),
+                                   ds4_token_im_start(s->engine),
+                                   min_tokens);
+}
+
+static void image_prefix_drop(server_slot *slot) {
+    slot->image_prefix_tokens.len = 0;
+    slot->image_prefix_snap.len = 0;
+}
+
+static int image_prefix_try_restore(server *s, server_slot *slot,
+                                    const ds4_tokens *prompt, int anchor) {
+    if (anchor <= 0 || slot->image_prefix_tokens.len != anchor ||
+        slot->image_prefix_snap.len == 0 || prompt->len < anchor ||
+        memcmp(slot->image_prefix_tokens.v, prompt->v,
+               (size_t)anchor * sizeof(prompt->v[0])) != 0) return 0;
+    char err[160] = {0};
+    const double t0 = now_sec();
+    pthread_mutex_lock(&s->inference_mu);
+    ds4_session_invalidate(slot->session);
+    int rc = ds4_session_load_snapshot(slot->session, &slot->image_prefix_snap,
+                                       err, sizeof(err));
+    const int pos = rc == 0 ? ds4_session_pos(slot->session) : -1;
+    const bool ok = rc == 0 && pos == anchor &&
+                    !ds4_session_has_vision_state(slot->session);
+    if (!ok) ds4_session_invalidate(slot->session);
+    pthread_mutex_unlock(&s->inference_mu);
+    if (!ok) {
+        server_log(DS4_LOG_WARNING,
+                   "ds4-server: image prefix snapshot restore failed tokens=%d pos=%d: %s",
+                   anchor, pos, err[0] ? err : "state mismatch");
+        image_prefix_drop(slot);
+        return 0;
+    }
+    server_log(DS4_LOG_KVCACHE,
+               "ds4-server: image prefix snapshot restored tokens=%d load=%.1f ms",
+               anchor, (now_sec() - t0) * 1000.0);
+    return anchor;
+}
+
+static void image_prefix_save(server *s, server_slot *slot,
+                              const ds4_tokens *prompt, int anchor) {
+    char err[160] = {0};
+    const double t0 = now_sec();
+    pthread_mutex_lock(&s->inference_mu);
+    const bool ok = ds4_session_pos(slot->session) == anchor &&
+                    !ds4_session_has_vision_state(slot->session) &&
+                    ds4_session_save_snapshot(slot->session,
+                                              &slot->image_prefix_snap,
+                                              err, sizeof(err)) == 0;
+    pthread_mutex_unlock(&s->inference_mu);
+    if (!ok) {
+        server_log(DS4_LOG_WARNING,
+                   "ds4-server: image prefix snapshot not saved tokens=%d: %s",
+                   anchor, err[0] ? err : "session not at the anchor");
+        image_prefix_drop(slot);
+        return;
+    }
+    tokens_copy_prefix(&slot->image_prefix_tokens, prompt, anchor);
+    server_log(DS4_LOG_KVCACHE,
+               "ds4-server: image prefix snapshot saved tokens=%d size=%.2f MiB save=%.1f ms",
+               anchor, (double)slot->image_prefix_snap.len / (1024.0 * 1024.0),
+               (now_sec() - t0) * 1000.0);
 }
 
 /* Execute one request on the worker-owned session.
@@ -13661,6 +14817,11 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
         cache_source = "memory-text";
         prompt_for_sync = &effective_prompt;
         break;
+    case REUSE_PREFIX_SNAPSHOT:
+        cached = image_prefix_try_restore(s, slot, &j->req.prompt,
+                                          reuse.reuse_tokens);
+        if (cached > 0) cache_source = "prefix-snapshot";
+        break;
     case REUSE_NONE:
     default:
         cached = 0;
@@ -13699,16 +14860,62 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
         /* Loading a disk snapshot replaces the live Metal session.  Persist the
          * current checkpoint first, otherwise a cache hit for an older prefix
          * would silently discard the newer conversation state. */
-        kv_cache_store_current(s, slot, "evict");
+        if (!kv_cache_store_current_scheduled(s, slot, "evict",
+                                              j->req.prompt_text)) {
+            ds4_tokens_free(&effective_prompt);
+            return;
+        }
     }
+    bool thinking_live_rearmed_from_disk = false;
     if (!multimodal && cached == 0) {
+        size_t disk_cache_text_bytes = 0;
         disk_cached = kv_cache_try_load(s, slot, &j->req, &effective_prompt,
                                         &disk_cache_path,
-                                        &disk_cache_ext_flags);
+                                        &disk_cache_ext_flags,
+                                        &disk_cache_text_bytes);
         if (disk_cached > 0) {
             cached = disk_cached;
             cache_source = "disk-text";
             prompt_for_sync = &effective_prompt;
+            if ((disk_cache_ext_flags & KV_EXT_THINKING_VISIBLE) &&
+                disk_cache_text_bytes > 0 && j->req.prompt_text &&
+                disk_cache_text_bytes <= strlen(j->req.prompt_text))
+            {
+                /* The restored payload holds hidden reasoning keyed by this
+                 * visible prefix.  Re-arm the visible frontier so checkpoints
+                 * written while prefilling the rest of this prompt (continued
+                 * stores) are keyed by client-visible text again instead of
+                 * by the detokenized hidden tokens. */
+                char *visible = xstrndup(j->req.prompt_text, disk_cache_text_bytes);
+                thinking_live_remember(s, slot, visible, &j->req);
+                free(visible);
+                thinking_live_rearmed_from_disk = true;
+            }
+        }
+    }
+    int image_prefix_store_len = 0;
+    if (cached == 0) {
+        /* DeepSeek cannot roll back compressor state to an arbitrary common
+         * prefix. Keep a bounded, valid text frontier instead. Image requests
+         * stop before the first image; long text requests keep the first 8K.
+         * The explicit image option keeps its historical chat-anchor choice. */
+        int anchor = multimodal ? image_prefix_anchor(s, &j->req) :
+                     (j->req.prompt.len > 8192 ? 8192 : 0);
+        if (multimodal && !s->image_prefix_snapshot) {
+            uint32_t first = UINT32_MAX;
+            for (size_t i = 0; i < j->req.image_count; i++)
+                if (j->req.images[i].token_start < first)
+                    first = j->req.images[i].token_start;
+            anchor = first > 8192 ? 8192 : (int)first;
+            if (anchor < 512) anchor = 0;
+        }
+        const int restored = image_prefix_try_restore(s, slot, &j->req.prompt,
+                                                      anchor);
+        if (restored > 0) {
+            cached = restored;
+            cache_source = "image-prefix";
+        } else {
+            image_prefix_store_len = anchor;
         }
     }
     const bool responses_reasoning_state_preserved =
@@ -13796,18 +15003,12 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
     ds4_session_set_progress(slot->session, server_progress_cb, &progress);
     ds4_session_set_display_progress(slot->session, server_progress_cb, &progress);
 
+    bool cold_saved = false;
     int cold_store_len = 0;
-    if (!multimodal && cached == 0 &&
-        s->kv.enabled &&
-        prompt_for_sync->len >= s->kv.opt.min_tokens &&
-        s->kv.opt.cold_max_tokens > 0 &&
-        prompt_for_sync->len <= s->kv.opt.cold_max_tokens)
-    {
-        const int anchor = kv_cache_chat_anchor_pos(&s->kv, prompt_for_sync,
-                                                    ds4_token_user(s->engine),
-                                                    ds4_token_assistant(s->engine));
-        cold_store_len = anchor >= s->kv.opt.min_tokens ?
-                         anchor : kv_cache_store_len(&s->kv, prompt_for_sync->len);
+    if (!multimodal && cached == 0 && image_prefix_store_len == 0) {
+        cold_store_len = kv_cache_cold_store_target(&s->kv, prompt_for_sync,
+                                                   ds4_token_user(s->engine),
+                                                   ds4_token_assistant(s->engine));
     }
     int suppressed_continued_last = -1;
     if (cold_store_len >= s->kv.opt.min_tokens) {
@@ -13847,6 +15048,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
         }
         if (kv_cache_store_live_prefix(s, slot, prompt_for_sync,
                                        cold_store_len, "cold")) {
+            cold_saved = true;
             kv_cache_slot_note_store(slot, cold_store_len);
             suppressed_continued_last = -1;
         } else {
@@ -13854,6 +15056,40 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
                                              cold_store_len);
             suppressed_continued_last = -1;
         }
+        ds4_tokens_free(&prefix);
+    }
+
+    if (image_prefix_store_len > 0 && cached == 0 &&
+        image_prefix_store_len < prompt_for_sync->len)
+    {
+        /* Prefill the stable text prefix on its own, snapshot
+         * it, then let the multimodal sync resume from that frontier.  Drop
+         * stale image state first so the text sync cannot mistake the old
+         * image-conditioned rows for a reusable prefix. */
+        pthread_mutex_lock(&s->inference_mu);
+        if (ds4_session_has_vision_state(slot->session))
+            ds4_session_invalidate(slot->session);
+        pthread_mutex_unlock(&s->inference_mu);
+        ds4_tokens prefix = {0};
+        tokens_copy_prefix(&prefix, prompt_for_sync, image_prefix_store_len);
+        const int prefix_rc = server_session_sync(s, slot, &prefix, err, sizeof(err));
+        if (prefix_rc != 0) {
+            ds4_tokens_free(&prefix);
+            ds4_tokens_free(&effective_prompt);
+            ds4_session_set_progress(slot->session, NULL, NULL);
+            ds4_session_set_display_progress(slot->session, NULL, NULL);
+            free(disk_cache_path);
+            image_prefix_drop(slot);
+            if (job_cancelled(j)) {
+                request_live_state_clear(s, slot);
+                trace_event(s, trace_id, "cancelled during prefill");
+                return;
+            }
+            trace_event(s, trace_id, "prefill failed: %s", err);
+            send_prefill_failure_response(s, j, &progress, ctx_span, req_flags, err);
+            return;
+        }
+        image_prefix_save(s, slot, &prefix, image_prefix_store_len);
         ds4_tokens_free(&prefix);
     }
 
@@ -13892,7 +15128,9 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
      * a binding only when this request explicitly continued from it. */
     if (!responses_live_continuation) responses_live_clear(s, slot);
     if (!anthropic_live_continuation) anthropic_live_clear(s, slot);
-    if (!thinking_live_continuation) thinking_live_clear(s, slot);
+    if (!thinking_live_continuation && !thinking_live_rearmed_from_disk) {
+        thinking_live_clear(s, slot);
+    }
     ds4_session_set_progress(slot->session, NULL, NULL);
     ds4_session_set_display_progress(slot->session, NULL, NULL);
     if (!multimodal) kv_cache_maybe_store_continued(s, slot);
@@ -13906,6 +15144,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
     if (cold_store_len == prompt_for_sync->len) {
         if (!multimodal && kv_cache_store_live_prefix(s, slot, prompt_for_sync,
                                        cold_store_len, "cold")) {
+            cold_saved = true;
             kv_cache_slot_note_store(slot, cold_store_len);
             suppressed_continued_last = -1;
         } else {
@@ -13913,6 +15152,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
                                              cold_store_len);
         }
     }
+    if (!multimodal) kv_cache_maybe_store_prompt_tail(s, slot, &j->req, prompt_for_sync, cached, cold_saved ? cold_store_len : 0);
     char id[96];
     responses_random_id(id, sizeof(id),
                         j->req.kind == REQ_CHAT ? "chatcmpl-" : "cmpl-");
@@ -14065,6 +15305,23 @@ decode_again:
             finish = "stop";
             stop_detail = "stop token";
             stop_token = token;
+            char *tok_text = server_token_debug_text(s->engine, token);
+            server_log(DS4_LOG_GENERATION,
+                       "ds4-server: chat ctx=%s%s%s sampled stop token token=%d text=%s generated=%d thinking=%d",
+                       ctx_span,
+                       req_flags[0] ? " " : "",
+                       req_flags,
+                       token,
+                       tok_text ? tok_text : "\"\"",
+                       completion,
+                       thinking.inside ? 1 : 0);
+            trace_event(s, trace_id,
+                        "sampled stop token token=%d text=%s generated=%d thinking=%d",
+                        token,
+                        tok_text ? tok_text : "\"\"",
+                        completion,
+                        thinking.inside ? 1 : 0);
+            free(tok_text);
             break;
         }
 
@@ -14130,6 +15387,23 @@ decode_again:
                 finish = "stop";
                 stop_detail = "stop token";
                 stop_token = token;
+                char *tok_text = server_token_debug_text(s->engine, token);
+                server_log(DS4_LOG_GENERATION,
+                           "ds4-server: chat ctx=%s%s%s decoded stop token token=%d text=%s generated=%d thinking=%d",
+                           ctx_span,
+                           req_flags[0] ? " " : "",
+                           req_flags,
+                           token,
+                           tok_text ? tok_text : "\"\"",
+                           completion,
+                           thinking.inside ? 1 : 0);
+                trace_event(s, trace_id,
+                            "decoded stop token token=%d text=%s generated=%d thinking=%d",
+                            token,
+                            tok_text ? tok_text : "\"\"",
+                            completion,
+                            thinking.inside ? 1 : 0);
+                free(tok_text);
                 stop_decode = true;
                 break;
             }
@@ -14305,12 +15579,31 @@ decode_again:
             }
 
             if (hit_stop) {
-                (void)stop_len;
+                buf stop_text = {0};
+                json_escape_n(&stop_text, text.ptr + stop_pos, stop_len);
+                server_log(DS4_LOG_GENERATION,
+                           "ds4-server: chat ctx=%s%s%s matched client stop sequence pos=%zu len=%zu text=%s generated=%d thinking=%d",
+                           ctx_span,
+                           req_flags[0] ? " " : "",
+                           req_flags,
+                           stop_pos,
+                           stop_len,
+                           stop_text.ptr ? stop_text.ptr : "\"\"",
+                           completion,
+                           thinking.inside ? 1 : 0);
+                trace_event(s, trace_id,
+                            "matched client stop sequence pos=%zu len=%zu text=%s generated=%d thinking=%d",
+                            stop_pos,
+                            stop_len,
+                            stop_text.ptr ? stop_text.ptr : "\"\"",
+                            completion,
+                            thinking.inside ? 1 : 0);
                 finish = "stop";
                 stop_detail = "client stop sequence";
                 client_stop = true;
                 text.len = stop_pos;
                 text.ptr[text.len] = '\0';
+                buf_free(&stop_text);
                 pthread_mutex_lock(&s->inference_mu);
                 ds4_session_invalidate(slot->session);
                 pthread_mutex_unlock(&s->inference_mu);
@@ -14336,7 +15629,11 @@ decode_again:
                 break;
             }
         }
-        if (kept < ntok && !text_stop && !job_cancelled(j) && strcmp(finish, "error")) {
+        if (completion >= max_tokens ||
+            ds4_session_pos(slot->session) >= ds4_session_ctx(slot->session)) {
+            stop_decode = true;
+        }
+        if (!stop_decode && kept < ntok && !text_stop && !job_cancelled(j) && strcmp(finish, "error")) {
             int pos = block_start + kept;
             const double rewind_t0 = now_sec();
             trace_event(s, trace_id, "speculative boundary rewind: from=%d to=%d",
@@ -14350,9 +15647,60 @@ decode_again:
                             kept, ntok - kept, resample, (now_sec() - rewind_t0) * 1000.0);
             }
         }
-        if (stop_decode) break;
+        if (stop_decode) {
+            /* Speculative decode commits a whole block, so a stop token can
+             * leave accepted-but-unreported draft tokens past the boundary.
+             * Rewind unconditionally rather than only on engines with a
+             * rollback frontier: leaving the drafts in place lets a live
+             * tool-result continuation append after a token the client never
+             * saw.  DeepSeek has no frontier, so this invalidates its
+             * checkpoint and the next matching request rebuilds this prefix
+             * instead of reusing it; PR #1003 restores the snapshot here and
+             * removes that cost.  An invalidated checkpoint must not itself
+             * refuse the continuation -- a text-only one carries no image for
+             * the vision checks to compare, and they now answer before the
+             * checkpoint_valid gate (see ds4_session_vision_prefix_matches), so
+             * the history is replayed rather than rejected with a 409. */
+            if (kept < ntok && !text_stop && !job_cancelled(j) &&
+                strcmp(finish, "error")) {
+                int pos = block_start + kept;
+                const double rewind_t0 = now_sec();
+                if (server_generation_rewind(s, slot, &j->req, pos,
+                        resample, kept ? toks[kept - 1] : 0, err, sizeof(err)) != 0) {
+                    finish = "error";
+                } else {
+                    trace_event(s, trace_id, "speculative stop rewind: from=%d to=%d rewind_ms=%.3f",
+                                ds4_session_pos(slot->session), pos,
+                                (now_sec() - rewind_t0) * 1000.0);
+                }
+            }
+            break;
+        }
     }
     server_generation_leave(s);
+
+    /* The client replays this assistant turn and render_chat_prompt_text()
+     * closes it with the model's end token.  Without that token in the live KV
+     * the next request's exact token prefix diverges at the turn boundary, so
+     * the exact-prefix tier fails and the request is served from the visible
+     * tiers or, when those no longer match either, from disk checkpoints or a
+     * full re-prefill of the conversation.  One decode step here costs a
+     * sampling interval; omitting it costs a re-prefill of everything after the
+     * last checkpoint that still matches. */
+    const int turn_end_token = ds4_token_eos(s->engine);
+    bool turn_end_committed = false;
+    if (live_kv_renders_end_token(j->req.model_syntax) &&
+        live_kv_turn_needs_end_token(finish, stop_token, turn_end_token) &&
+        !g_stop_requested && !job_cancelled(j))
+    {
+        turn_end_committed = server_eval_token(s, slot, turn_end_token, err, sizeof(err)) == 0;
+        if (!turn_end_committed)
+            server_log(DS4_LOG_WARNING,
+                       "ds4-server: turn end token not kept in live KV: %s",
+                       err[0] ? err : "decode failed");
+    }
+    bool frontier_ready = live_kv_boundary_ready(j->req.model_syntax, turn_end_committed) &&
+                          ds4_session_checkpoint_valid(slot->session);
 
     if (job_cancelled(j)) {
         request_live_state_clear(s, slot);
@@ -14380,9 +15728,19 @@ decode_again:
         trace_event(s, trace_id, "incomplete tool call: stop=%s token=%d generated=%d limit=%d room=%d",
                     stop_detail, stop_token, completion, max_tokens, room);
     }
+    if (j->req.kind == REQ_CHAT && ds4_think_mode_enabled(j->req.think_mode) &&
+        thinking.inside && strcmp(finish, "error") != 0)
+    {
+        server_log(DS4_LOG_WARNING,
+                   "ds4-server: thinking generation stopped before </think>: stop=%s token=%d generated=%d limit=%d room=%d",
+                   stop_detail, stop_token, completion, max_tokens, room);
+        trace_event(s, trace_id,
+                    "thinking stopped before close: stop=%s token=%d generated=%d limit=%d room=%d",
+                    stop_detail, stop_token, completion, max_tokens, room);
+    }
     if (j->req.kind == REQ_CHAT && j->req.has_tools &&
         saw_tool_start && !saw_tool_end && strcmp(finish, "error") != 0 &&
-        strcmp(finish, "length") != 0 && !client_stop)
+        !client_stop)
     {
         /* Only repair a missing outer wrapper around complete invocations.
          * Otherwise let the model issue a fresh call within the same output
@@ -14451,10 +15809,30 @@ decode_again:
                 finish = "error";
                 snprintf(err, sizeof(err), "invalid tool call recovery failed: %s",
                          recovery_err[0] ? recovery_err : "unknown error");
-            } else {
+            } else if (incomplete_tool_call_is_terminal_failure(finish, client_stop)) {
                 finish = "error";
                 snprintf(err, sizeof(err), "unterminated tool call (%s; token=%d, generated=%d, limit=%d)",
                          stop_detail, stop_token, completion, max_tokens);
+            } else {
+                /* An envelope the model opened and never closed is a model
+                 * output shape, not a server fault, and not an executable
+                 * call.  Leave finish alone so the parse-failure recovery
+                 * below handles this the same way it handles an envelope it
+                 * cannot execute: setting finish = "error" here makes the
+                 * parser refuse to recover (it skips recovery when finish is
+                 * already "error"), which is right for a genuine fault and
+                 * wrong for this one.  Faults keep their error - the
+                 * enclosing guard excludes finish == "error" and "length",
+                 * and the continuation route above still handles a failed
+                 * session append. */
+                server_log(DS4_LOG_WARNING,
+                           "ds4-server: chat ctx=%s%s%s unterminated tool call; deferring to parse-failure recovery (%s; token=%d, generated=%d, limit=%d)",
+                           ctx_span,
+                           req_flags[0] ? " " : "",
+                           req_flags,
+                           stop_detail, stop_token, completion, max_tokens);
+                trace_event(s, trace_id,
+                            "unterminated tool call; deferring to parse-failure recovery");
             }
         }
         buf_free(&repaired);
@@ -14636,40 +16014,35 @@ decode_again:
                  parsed_reasoning, &parsed_calls, now_sec() - t0);
 
     if (j->req.api == API_RESPONSES) {
-        if (strcmp(final_finish, "error") && strcmp(final_finish, "length")) {
+        if (frontier_ready && strcmp(final_finish, "error") && strcmp(final_finish, "length")) {
             /* Store the post-turn visible transcript plus the live token
              * frontier.  The next Responses request may replay only this
              * visible surface, while the real session also contains hidden
              * reasoning and exact sampled tool-call bytes. */
-            char *visible_suffix =
-                build_responses_visible_assistant_suffix(&j->req,
-                    parsed_content ? parsed_content : "",
-                    parsed_reasoning,
-                    &parsed_calls);
-            buf visible = {0};
-            buf_puts(&visible, j->req.prompt_text ? j->req.prompt_text : "");
-            buf_puts(&visible, visible_suffix ? visible_suffix : "");
-            responses_live_remember(s, slot, visible.ptr ? visible.ptr : "",
-                                    parsed_calls.len ? &parsed_calls : NULL, &j->req);
-            buf_free(&visible);
-            free(visible_suffix);
+            responses_live_remember_turn(s, slot, &j->req,
+                parsed_content ? parsed_content : "", parsed_reasoning,
+                &parsed_calls);
         } else {
             responses_live_clear(s, slot);
         }
     }
     if (j->req.api == API_ANTHROPIC) {
-        if (parsed_calls.len && strcmp(final_finish, "error") &&
+        if (frontier_ready && parsed_calls.len && strcmp(final_finish, "error") &&
             strcmp(final_finish, "length"))
         {
-            anthropic_live_remember(s, slot, &parsed_calls);
+            anthropic_live_remember(s, slot, &parsed_calls, &j->req);
         } else {
             anthropic_live_clear(s, slot);
         }
     }
 
-    if (j->req.kind == REQ_CHAT && parsed_calls.len &&
-        j->req.api != API_RESPONSES &&
-        should_canonicalize_tool_checkpoint(s, &parsed_calls))
+    /* Never publish a post-EOS mapping when that step failed or was skipped.
+     * Sampled ids/text remain remembered independently of frontier shortcuts. */
+    if (!frontier_ready) {
+        thinking_live_clear(s, slot);
+    } else if (j->req.kind == REQ_CHAT && parsed_calls.len &&
+               j->req.api != API_RESPONSES &&
+               should_canonicalize_tool_checkpoint(s, &parsed_calls))
     {
         /* Chat/completions has no protocol object that binds the next request
          * to this live KV state.  Canonicalize only the fallback tool-call
@@ -14682,10 +16055,12 @@ decode_again:
                                      parsed_reasoning, &parsed_calls);
         thinking_live_clear(s, slot);
     } else if (parsed_calls.len) {
-        if (!remember_qwen_tool_turn_visible_checkpoint(
+        if (!remember_tool_turn_visible_checkpoint(
                 s, slot, j, ctx_span, finish, thinking.inside,
                 parsed_content ? parsed_content : "",
-                &parsed_calls))
+                &parsed_calls,
+                thinking_live_continuation ||
+                (disk_cache_ext_flags & KV_EXT_THINKING_VISIBLE)))
         {
             thinking_live_clear(s, slot);
         }
@@ -15519,6 +16894,7 @@ typedef struct {
     kv_cache_options kv_cache;
     bool kv_cache_reject_different_quant;
     bool disable_exact_dsml_tool_replay;
+    bool image_prefix_snapshot;
     int tool_memory_max_ids;
     bool enable_cors;
     int batched_sessions;
@@ -15608,6 +16984,8 @@ static void server_close_resources(server *s) {
         live_tool_state_free(&slot->anthropic_live);
         visible_live_free(&slot->thinking_live);
         free(slot->live_text);
+        ds4_session_snapshot_free(&slot->image_prefix_snap);
+        ds4_tokens_free(&slot->image_prefix_tokens);
         if (slot->session) ds4_session_free(slot->session);
     }
     free(s->slot_threads);
@@ -15785,6 +17163,8 @@ static server_config parse_options(int argc, char **argv) {
             c.kv_cache_reject_different_quant = true;
         } else if (!strcmp(arg, "--disable-exact-dsml-tool-replay")) {
             c.disable_exact_dsml_tool_replay = true;
+        } else if (!strcmp(arg, "--image-prefix-snapshot")) {
+            c.image_prefix_snapshot = true;
         } else if (!strcmp(arg, "--tool-memory-max-ids")) {
             c.tool_memory_max_ids = parse_int_arg(need_arg(&i, argc, argv, arg), arg);
         } else if (!strcmp(arg, "--quality")) {
@@ -16037,12 +17417,14 @@ int main(int argc, char **argv) {
     s.ctx_size = cfg.ctx_size;
     s.slot_count = slot_count;
     s.batched_mode = cfg.batched_sessions > 0;
+    s.prompt_tail_cache = cfg.engine.backend == DS4_BACKEND_METAL;
     s.qwen4_batch_mtp = cfg.engine.backend == DS4_BACKEND_METAL &&
                        ds4_engine_is_qwen4(engine) && ds4_engine_mtp_draft_tokens(engine) > 1;
     s.mixed_prefill_quantum = cfg.mixed_prefill_quantum;
     s.last_prefill_slot = slot_count - 1;
     s.default_tokens = cfg.default_tokens;
     s.disable_exact_dsml_tool_replay = cfg.disable_exact_dsml_tool_replay;
+    s.image_prefix_snapshot = cfg.image_prefix_snapshot;
     s.tool_mem.max_entries = cfg.tool_memory_max_ids;
     s.enable_cors = cfg.enable_cors;
     s.slots = xmalloc((size_t)slot_count * sizeof(*s.slots));
@@ -16222,7 +17604,7 @@ int main(int argc, char **argv) {
         server_log(DS4_LOG_KVCACHE,
                    "ds4-server: persisting resident KV cache before shutdown slot=%d tokens=%d",
                    i, tokens->len);
-        kv_cache_store_current(&s, slot, "shutdown");
+        kv_cache_store_current(&s, slot, "shutdown", NULL);
     }
     server_close_resources(&s);
     return 0;
@@ -16280,6 +17662,7 @@ static void test_mixed_prefill_quantum_option(void) {
     TEST_ASSERT(custom.mixed_prefill_quantum == 2048);
 
     server s = {.mixed_prefill_quantum = custom.mixed_prefill_quantum};
+    /* engine == NULL: the idle quantum floors at the historical 2048. */
     TEST_ASSERT(server_prefill_quantum_for(&s, false) == 2048);
     TEST_ASSERT(server_prefill_quantum_for(&s, true) == 2048);
     s.mixed_prefill_quantum = defaults.mixed_prefill_quantum;
@@ -16369,6 +17752,26 @@ static void test_slot_probe_and_routing_scores(void) {
     tslot.live_text_pos = 2;
     TEST_ASSERT(slot_probe_reuse_locked(&s, &tslot, &txt.req).kind ==
                 REUSE_NONE);
+
+    /* Rewritten history can restore a saved prefix even with an invalid live
+     * frontier. Routing must recognize that work before choosing a victim. */
+    ds4_tokens_push(&tslot.image_prefix_tokens, 5);
+    ds4_tokens_push(&tslot.image_prefix_tokens, 6);
+    tslot.image_prefix_snap.len = 1;
+    pr = slot_probe_reuse_locked(&s, &tslot, &txt.req);
+    TEST_ASSERT(pr.kind == REUSE_PREFIX_SNAPSHOT && pr.reuse_tokens == 2);
+    TEST_ASSERT(job_slot_score(&s, &tslot, &txt, -1, now) == 2);
+    ds4_vision_span image = {.token_start = 1};
+    txt.req.images = &image;
+    txt.req.image_count = 1;
+    TEST_ASSERT(slot_snapshot_prefix(&tslot, &txt.req) == 0);
+    image.token_start = 2;
+    TEST_ASSERT(slot_snapshot_prefix(&tslot, &txt.req) == 2);
+    txt.req.prompt.v[1] = 999;
+    TEST_ASSERT(slot_snapshot_prefix(&tslot, &txt.req) == 0);
+    txt.req.images = NULL;
+    txt.req.image_count = 0;
+    ds4_tokens_free(&tslot.image_prefix_tokens);
 
     ds4_session_free_test_checkpoint(tslot.session);
     ds4_session_free_test_checkpoint(slots[0].session);
@@ -16471,6 +17874,583 @@ static void test_slot_routing_staleness_tiers(void) {
     ds4_tokens_free(&cont.req.prompt);
 }
 
+/* Parent-guarded tool-ID tier fixtures.
+ *
+ * pi-shaped Qwen histories for both protocols, built through the real parsers
+ * and key-preparation helpers so the tests compare keys the production path
+ * produced instead of hand-written strings.  The fixtures deliberately carry
+ * no ordinary token or visible prefix (prompt text stays unset, the token
+ * frontier diverges on its first token), so only the tool-ID tier can bind
+ * them. */
+static const char test_qwen_tool_schemas[] =
+    "{\"name\":\"bash\",\"description\":\"Run a shell command\","
+    "\"parameters\":{\"type\":\"object\",\"properties\":{"
+    "\"command\":{\"type\":\"string\"},"
+    "\"description\":{\"type\":\"string\"}}}}";
+
+static void prepare_qwen_responses_turn(request *r, const char *input_json,
+                                        const char *tool_schemas) {
+    request_init(r, REQ_CHAT, 128);
+    r->api = API_RESPONSES;
+    r->model_syntax = SERVER_MODEL_SYNTAX_QWEN;
+    r->think_mode = DS4_THINK_HIGH;
+    tool_schema_orders_add_json(&r->tool_orders, test_qwen_tool_schemas);
+    const char *p = input_json;
+    chat_msgs msgs = {0};
+    bool ok = parse_responses_input(&p, &msgs, NULL, &r->tool_orders);
+    TEST_ASSERT(ok && msgs.len > 0);
+    responses_prepare_live_continuation(NULL, r, &msgs, tool_schemas);
+    chat_msgs_free(&msgs);
+}
+
+static void prepare_qwen_anthropic_turn(request *r, const char *messages_json,
+                                        const char *system,
+                                        const char *tool_schemas) {
+    request_init(r, REQ_CHAT, 128);
+    r->api = API_ANTHROPIC;
+    r->model_syntax = SERVER_MODEL_SYNTAX_QWEN;
+    r->think_mode = DS4_THINK_HIGH;
+    tool_schema_orders_add_json(&r->tool_orders, test_qwen_tool_schemas);
+    const char *p = messages_json;
+    chat_msgs msgs = {0};
+    bool ok = parse_anthropic_messages(&p, &msgs);
+    TEST_ASSERT(ok && msgs.len > 0);
+    if (system && system[0]) {
+        /* The parser appends the effective system text after the messages. */
+        chat_msg msg = {0};
+        msg.role = xstrdup("system");
+        msg.content = xstrdup(system);
+        chat_msgs_push(&msgs, msg);
+    }
+    anthropic_prepare_live_continuation(NULL, r, &msgs, tool_schemas);
+    chat_msgs_free(&msgs);
+}
+
+static void publish_qwen_tool_frontier(server *s, server_slot *slot,
+                                       const request *req, bool anthropic,
+                                       const char *id) {
+    tool_calls calls = {0};
+    tool_call tc = {0};
+    tc.id = xstrdup(id);
+    tc.name = xstrdup("bash");
+    tc.arguments = xstrdup("{\"command\":\"ls\"}");
+    tool_calls_push(&calls, tc);
+    if (anthropic) anthropic_live_remember(s, slot, &calls, req);
+    else responses_live_remember(s, slot, "qwen visible frontier", NULL, &calls, req);
+    tool_calls_free(&calls);
+}
+
+static slot_reuse probe_qwen_tool_replay(server *s, server_slot *slot,
+                                         request *r) {
+    ds4_tokens_push(&r->prompt, 999);
+    return slot_probe_reuse_locked(s, slot, r);
+}
+
+/* Assert the call-id half of the binding still matches, so a REUSE_NONE in a
+ * negative case can only come from the parent guard. */
+static bool qwen_tool_ids_match(const server_slot *slot, const request *r,
+                                bool anthropic) {
+    const stop_list *ids = anthropic ? &r->anthropic_live_call_ids
+                                     : &r->responses_live_call_ids;
+    const live_tool_state *live = anthropic ? &slot->anthropic_live
+                                            : &slot->responses_live;
+    if (!live->valid || live->call_ids.len != ids->len) return false;
+    for (int i = 0; i < ids->len; i++) {
+        if (!id_list_contains(&live->call_ids, ids->v[i])) return false;
+    }
+    return true;
+}
+
+static void test_slot_probe_tool_parent_guard(void) {
+    server s = {0};
+    int ckpt_tok[10];
+    for (int i = 0; i < 10; i++) ckpt_tok[i] = i + 1;
+    const char *tools_a = test_qwen_tool_schemas;
+    const char *tools_b =
+        "{\"name\":\"bash\",\"description\":\"Run a shell command\","
+        "\"parameters\":{\"type\":\"object\",\"properties\":{"
+        "\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"integer\"}}}}";
+
+    static const char sys_pi[] =
+        "{\"type\":\"message\",\"role\":\"system\",\"content\":"
+        "[{\"type\":\"input_text\",\"text\":\"You are pi.\"}]}";
+    static const char sys_other[] =
+        "{\"type\":\"message\",\"role\":\"system\",\"content\":"
+        "[{\"type\":\"input_text\",\"text\":\"You are terse.\"}]}";
+    static const char user_list[] =
+        "{\"type\":\"message\",\"role\":\"user\",\"content\":"
+        "[{\"type\":\"input_text\",\"text\":\"List the files.\"}]}";
+    static const char asst_dir[] =
+        "{\"type\":\"message\",\"role\":\"assistant\",\"content\":"
+        "[{\"type\":\"output_text\",\"text\":\"Which directory?\"}]}";
+    static const char asst_dir_edit[] =
+        "{\"type\":\"message\",\"role\":\"assistant\",\"content\":"
+        "[{\"type\":\"output_text\",\"text\":\"Which folder?\"}]}";
+    static const char user_root[] =
+        "{\"type\":\"message\",\"role\":\"user\",\"content\":"
+        "[{\"type\":\"input_text\",\"text\":\"The project root.\"}]}";
+    static const char user_summ[] =
+        "{\"type\":\"message\",\"role\":\"user\",\"content\":"
+        "[{\"type\":\"input_text\",\"text\":\"Summary: we listed files.\"}]}";
+    static const char pending[] =
+        "{\"type\":\"reasoning\",\"summary\":[{\"type\":\"summary_text\","
+        "\"text\":\"I will list them.\"}]},"
+        "{\"type\":\"function_call\",\"call_id\":\"call_live\","
+        "\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"ls\\\"}\"}";
+    /* Same pending turn, replayed with different reasoning and differently
+     * formatted arguments: the newest assistant is outside the comparison. */
+    static const char pending_reformatted[] =
+        "{\"type\":\"reasoning\",\"summary\":[{\"type\":\"summary_text\","
+        "\"text\":\"Reformatted replay of the same turn.\"}]},"
+        "{\"type\":\"function_call\",\"call_id\":\"call_live\","
+        "\"name\":\"bash\",\"arguments\":\"{\\\"description\\\":\\\"list files\\\", "
+        "\\\"command\\\": \\\"ls\\\"}\"}";
+    static const char pending_old[] =
+        "{\"type\":\"reasoning\",\"summary\":[{\"type\":\"summary_text\","
+        "\"text\":\"First I list the files.\"}]},"
+        "{\"type\":\"function_call\",\"call_id\":\"call_old\","
+        "\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"ls\\\"}\"}";
+    static const char pending_old_changed[] =
+        "{\"type\":\"reasoning\",\"summary\":[{\"type\":\"summary_text\","
+        "\"text\":\"First I list the files.\"}]},"
+        "{\"type\":\"function_call\",\"call_id\":\"call_old\","
+        "\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"ls -la\\\"}\"}";
+    static const char result_old[] =
+        "{\"type\":\"function_call_output\",\"call_id\":\"call_old\","
+        "\"output\":\"a.c b.c\"}";
+    static const char user_cat[] =
+        "{\"type\":\"message\",\"role\":\"user\",\"content\":"
+        "[{\"type\":\"input_text\",\"text\":\"Show the first one.\"}]}";
+    static const char result[] =
+        "{\"type\":\"function_call_output\",\"call_id\":\"call_live\","
+        "\"output\":\"a.c b.c\"}";
+    static const char notification[] =
+        "{\"role\":\"user\",\"content\":\"Background check finished.\"}";
+
+    /* --- Responses: same input, rewritten input, results-only. --- */
+    {
+        server_slot slot = {0};
+        slot.session = ds4_session_new_test_checkpoint(ckpt_tok, 10);
+        buf in = {0};
+
+        /* Frontier: the history before the model's assistant tool call. */
+        buf_printf(&in, "[%s,%s]", sys_pi, user_list);
+        request frontier;
+        prepare_qwen_responses_turn(&frontier, in.ptr, tools_a);
+        buf_free(&in);
+        TEST_ASSERT(frontier.full_input_key != NULL);
+        publish_qwen_tool_frontier(&s, &slot, &frontier, false, "call_live");
+
+        /* Unchanged parent: reuse succeeds by id even though the newest
+         * assistant's reasoning and formatting changed. */
+        buf_printf(&in, "[%s,%s,%s,%s]", sys_pi, user_list,
+                   pending_reformatted, result);
+        request replay;
+        prepare_qwen_responses_turn(&replay, in.ptr, tools_a);
+        buf_free(&in);
+        TEST_ASSERT(!replay.tool_delta_only);
+        TEST_ASSERT(replay.tool_parent_key != NULL);
+        TEST_ASSERT(!strcmp(replay.tool_parent_key, frontier.full_input_key));
+        TEST_ASSERT(probe_qwen_tool_replay(&s, &slot, &replay).kind ==
+                    REUSE_RESPONSES_TOOL_OUTPUT);
+        request_free(&replay);
+
+        /* A notification after the result is new suffix content, not part
+         * of the parent which generated the pending assistant call. */
+        const int notification_counts[] = {1, 9};
+        for (size_t n = 0; n < sizeof(notification_counts) / sizeof(notification_counts[0]); n++) {
+            buf_printf(&in, "[%s,%s,%s,%s", sys_pi, user_list,
+                       pending_reformatted, result);
+            for (int i = 0; i < notification_counts[n]; i++) {
+                buf_printf(&in, ",{\"role\":\"user\",\"content\":\"Notification %d.\"}", i);
+            }
+            buf_puts(&in, "]");
+            prepare_qwen_responses_turn(&replay, in.ptr, tools_a);
+            buf_free(&in);
+            TEST_ASSERT(!replay.tool_delta_only);
+            TEST_ASSERT(qwen_tool_ids_match(&slot, &replay, false));
+            TEST_ASSERT(replay.tool_parent_key != NULL);
+            if (replay.tool_parent_key)
+                TEST_ASSERT(!strcmp(replay.tool_parent_key, frontier.full_input_key));
+            slot_reuse pr = probe_qwen_tool_replay(&s, &slot, &replay);
+            TEST_ASSERT(pr.kind == REUSE_RESPONSES_TOOL_OUTPUT && pr.reuse_tokens == 10);
+            TEST_ASSERT(replay.responses_live_suffix_text != NULL);
+            if (replay.responses_live_suffix_text) {
+                const char *tail = replay.responses_live_suffix_text;
+                const char *start = "<|im_start|>user\n<tool_response>\na.c b.c\n</tool_response>";
+                const char *result = strstr(tail, start);
+                TEST_ASSERT(result != NULL);
+                TEST_ASSERT(strstr(tail, "<tool_call>") == NULL);
+                if (result) tail = result + strlen(start);
+                TEST_ASSERT(strstr(tail, "<tool_response>") == NULL);
+                for (int i = 0; i < notification_counts[n]; i++) {
+                    char text[48];
+                    snprintf(text, sizeof(text), "Notification %d.", i);
+                    const char *found = strstr(tail, text);
+                    TEST_ASSERT(found != NULL);
+                    if (found) {
+                        tail = found + strlen(text);
+                        TEST_ASSERT(strstr(tail, text) == NULL);
+                    }
+                }
+                TEST_ASSERT(strstr(tail, "<|im_start|>assistant\n<think>\n") != NULL);
+            }
+
+            /* Shifted token offsets can be rebased when the retained image
+             * identity matches; changed pixels or a stale frontier cannot. */
+            ds4_vision_span image = {.token_start = 2,
+                .embedding = {.token_count = 2, .fingerprint = {7}}};
+            ds4_session_set_test_images(slot.session, &image, 1);
+            replay.images = calloc(1, sizeof(*replay.images));
+            replay.images[0] = image;
+            replay.images[0].token_start++;
+            replay.image_count = 1;
+            TEST_ASSERT(!ds4_session_vision_prefix_matches(slot.session, replay.images, 1));
+            TEST_ASSERT(slot_probe_reuse_locked(&s, &slot, &replay).kind == REUSE_RESPONSES_TOOL_OUTPUT);
+            TEST_ASSERT(ds4_session_rebase_vision_state(slot.session, replay.images, 1));
+            TEST_ASSERT(replay.images[0].token_start == image.token_start);
+            replay.images[0].embedding.fingerprint[0] = 8;
+            TEST_ASSERT(slot_probe_reuse_locked(&s, &slot, &replay).kind == REUSE_NONE);
+            replay.images[0].embedding.fingerprint[0] = 7;
+            slot.responses_live.live_tokens = 9;
+            TEST_ASSERT(slot_probe_reuse_locked(&s, &slot, &replay).kind == REUSE_NONE);
+            slot.responses_live.live_tokens = 10;
+            ds4_session_set_test_images(slot.session, NULL, 0);
+            request_free(&replay);
+        }
+
+        /* Ordinary user input without a result must not acquire an ID tier.
+         * Nor may a suffix hide a later assistant turn or changed system. */
+        buf_printf(&in, "[%s,%s,%s]", sys_pi, user_list, notification);
+        prepare_qwen_responses_turn(&replay, in.ptr, tools_a);
+        buf_free(&in);
+        TEST_ASSERT(replay.full_input_key != NULL && replay.tool_parent_key == NULL);
+        TEST_ASSERT(replay.responses_live_call_ids.len == 0);
+        TEST_ASSERT(probe_qwen_tool_replay(&s, &slot, &replay).kind == REUSE_NONE);
+        request_free(&replay);
+        const char *barriers[] = {asst_dir, sys_other};
+        for (size_t i = 0; i < sizeof(barriers) / sizeof(barriers[0]); i++) {
+            buf_printf(&in, "[%s,%s,%s,%s,%s,%s]", sys_pi, user_list,
+                       pending, result, barriers[i], notification);
+            prepare_qwen_responses_turn(&replay, in.ptr, tools_a);
+            buf_free(&in);
+            TEST_ASSERT(replay.responses_live_call_ids.len == 0);
+            TEST_ASSERT(probe_qwen_tool_replay(&s, &slot, &replay).kind == REUSE_NONE);
+            request_free(&replay);
+        }
+
+        /* A summary replaces the earlier history but keeps the pending
+         * assistant and its id: the parent comparison must fail. */
+        buf_printf(&in, "[%s,%s,%s,%s,%s]", sys_pi, user_summ, pending, result, notification);
+        prepare_qwen_responses_turn(&replay, in.ptr, tools_a);
+        buf_free(&in);
+        TEST_ASSERT(!replay.tool_delta_only);
+        TEST_ASSERT(qwen_tool_ids_match(&slot, &replay, false));
+        TEST_ASSERT(replay.tool_parent_key != NULL);
+        if (replay.tool_parent_key)
+            TEST_ASSERT(strcmp(replay.tool_parent_key,
+                               frontier.full_input_key) != 0);
+        TEST_ASSERT(probe_qwen_tool_replay(&s, &slot, &replay).kind ==
+                    REUSE_NONE);
+        request_free(&replay);
+        request_free(&frontier);
+    }
+
+    /* Middle history removed or edited, and changed effective
+     * system/tools/earlier arguments, all against a multi-message parent. */
+    {
+        server_slot slot = {0};
+        slot.session = ds4_session_new_test_checkpoint(ckpt_tok, 10);
+        buf in = {0};
+
+        buf_printf(&in, "[%s,%s,%s,%s]", sys_pi, user_list, asst_dir, user_root);
+        request frontier;
+        prepare_qwen_responses_turn(&frontier, in.ptr, tools_a);
+        buf_free(&in);
+        TEST_ASSERT(frontier.full_input_key != NULL);
+        publish_qwen_tool_frontier(&s, &slot, &frontier, false, "call_live");
+
+        /* Positive control: the untouched middle history still reuses. */
+        buf_printf(&in, "[%s,%s,%s,%s,%s,%s]", sys_pi, user_list, asst_dir,
+                   user_root, pending, result);
+        request replay;
+        prepare_qwen_responses_turn(&replay, in.ptr, tools_a);
+        buf_free(&in);
+        TEST_ASSERT(replay.tool_parent_key != NULL);
+        TEST_ASSERT(!strcmp(replay.tool_parent_key, frontier.full_input_key));
+        TEST_ASSERT(probe_qwen_tool_replay(&s, &slot, &replay).kind ==
+                    REUSE_RESPONSES_TOOL_OUTPUT);
+        request_free(&replay);
+
+        /* Middle assistant turn removed. */
+        buf_printf(&in, "[%s,%s,%s,%s,%s]", sys_pi, user_list, user_root,
+                   pending, result);
+        prepare_qwen_responses_turn(&replay, in.ptr, tools_a);
+        buf_free(&in);
+        TEST_ASSERT(qwen_tool_ids_match(&slot, &replay, false));
+        TEST_ASSERT(replay.tool_parent_key != NULL);
+        TEST_ASSERT(strcmp(replay.tool_parent_key,
+                           frontier.full_input_key) != 0);
+        TEST_ASSERT(probe_qwen_tool_replay(&s, &slot, &replay).kind ==
+                    REUSE_NONE);
+        request_free(&replay);
+
+        /* Middle assistant turn edited: first message still unchanged. */
+        buf_printf(&in, "[%s,%s,%s,%s,%s,%s]", sys_pi, user_list,
+                   asst_dir_edit, user_root, pending, result);
+        prepare_qwen_responses_turn(&replay, in.ptr, tools_a);
+        buf_free(&in);
+        TEST_ASSERT(qwen_tool_ids_match(&slot, &replay, false));
+        TEST_ASSERT(probe_qwen_tool_replay(&s, &slot, &replay).kind ==
+                    REUSE_NONE);
+        request_free(&replay);
+
+        /* Effective system rewritten. */
+        buf_printf(&in, "[%s,%s,%s,%s,%s,%s]", sys_other, user_list, asst_dir,
+                   user_root, pending, result);
+        prepare_qwen_responses_turn(&replay, in.ptr, tools_a);
+        buf_free(&in);
+        TEST_ASSERT(qwen_tool_ids_match(&slot, &replay, false));
+        TEST_ASSERT(probe_qwen_tool_replay(&s, &slot, &replay).kind ==
+                    REUSE_NONE);
+        request_free(&replay);
+
+        /* Effective tools rewritten, history untouched. */
+        buf_printf(&in, "[%s,%s,%s,%s,%s,%s]", sys_pi, user_list, asst_dir,
+                   user_root, pending, result);
+        prepare_qwen_responses_turn(&replay, in.ptr, tools_b);
+        buf_free(&in);
+        TEST_ASSERT(qwen_tool_ids_match(&slot, &replay, false));
+        TEST_ASSERT(probe_qwen_tool_replay(&s, &slot, &replay).kind ==
+                    REUSE_NONE);
+        request_free(&replay);
+        request_free(&frontier);
+    }
+
+    /* An earlier call's arguments are part of the parent. */
+    {
+        server_slot slot = {0};
+        slot.session = ds4_session_new_test_checkpoint(ckpt_tok, 10);
+        buf in = {0};
+
+        buf_printf(&in, "[%s,%s,%s,%s,%s]", sys_pi, user_list, pending_old,
+                   result_old, user_cat);
+        request frontier;
+        prepare_qwen_responses_turn(&frontier, in.ptr, tools_a);
+        buf_free(&in);
+        TEST_ASSERT(frontier.full_input_key != NULL);
+        publish_qwen_tool_frontier(&s, &slot, &frontier, false, "call_live");
+
+        buf_printf(&in, "[%s,%s,%s,%s,%s,%s,%s]", sys_pi, user_list,
+                   pending_old, result_old, user_cat, pending, result);
+        request replay;
+        prepare_qwen_responses_turn(&replay, in.ptr, tools_a);
+        buf_free(&in);
+        TEST_ASSERT(replay.tool_parent_key != NULL);
+        TEST_ASSERT(!strcmp(replay.tool_parent_key, frontier.full_input_key));
+        TEST_ASSERT(probe_qwen_tool_replay(&s, &slot, &replay).kind ==
+                    REUSE_RESPONSES_TOOL_OUTPUT);
+        request_free(&replay);
+
+        buf_printf(&in, "[%s,%s,%s,%s,%s,%s,%s]", sys_pi, user_list,
+                   pending_old_changed, result_old, user_cat, pending, result);
+        prepare_qwen_responses_turn(&replay, in.ptr, tools_a);
+        buf_free(&in);
+        TEST_ASSERT(qwen_tool_ids_match(&slot, &replay, false));
+        TEST_ASSERT(probe_qwen_tool_replay(&s, &slot, &replay).kind ==
+                    REUSE_NONE);
+        request_free(&replay);
+        request_free(&frontier);
+    }
+
+    /* A genuine results-only continuation keeps its existing id reuse, but the
+     * frontier it produces proves no parent: a later full replay cannot borrow
+     * that continuation's exemption. */
+    {
+        server_slot slot = {0};
+        slot.session = ds4_session_new_test_checkpoint(ckpt_tok, 10);
+        buf in = {0};
+
+        buf_printf(&in, "[%s,%s,%s,%s]", sys_pi, user_list, pending, result);
+        request frontier;
+        prepare_qwen_responses_turn(&frontier, in.ptr, tools_a);
+        buf_free(&in);
+        publish_qwen_tool_frontier(&s, &slot, &frontier, false, "call_live");
+
+        buf_printf(&in, "[%s,%s]", result, notification);
+        request delta;
+        prepare_qwen_responses_turn(&delta, in.ptr, tools_a);
+        buf_free(&in);
+        TEST_ASSERT(delta.tool_delta_only);
+        TEST_ASSERT(delta.full_input_key == NULL);
+        TEST_ASSERT(delta.tool_parent_key == NULL);
+        TEST_ASSERT(probe_qwen_tool_replay(&s, &slot, &delta).kind ==
+                    REUSE_RESPONSES_TOOL_OUTPUT);
+
+        publish_qwen_tool_frontier(&s, &slot, &delta, false, "call_live");
+        TEST_ASSERT(slot.responses_live.parent_key == NULL);
+
+        buf_printf(&in, "[%s,%s,%s,%s]", sys_pi, user_list, pending, result);
+        request full;
+        prepare_qwen_responses_turn(&full, in.ptr, tools_a);
+        buf_free(&in);
+        TEST_ASSERT(!full.tool_delta_only);
+        TEST_ASSERT(full.tool_parent_key != NULL);
+        TEST_ASSERT(qwen_tool_ids_match(&slot, &full, false));
+        TEST_ASSERT(probe_qwen_tool_replay(&s, &slot, &full).kind ==
+                    REUSE_NONE);
+
+        request_free(&full);
+        request_free(&delta);
+        request_free(&frontier);
+    }
+
+    /* --- Anthropic: the effective system text trails the tool results. --- */
+    {
+        server_slot slot = {0};
+        slot.session = ds4_session_new_test_checkpoint(ckpt_tok, 10);
+        static const char user_list_anthropic[] =
+            "{\"role\":\"user\",\"content\":\"List the files.\"}";
+        static const char pending_anthropic[] =
+            "{\"role\":\"assistant\",\"content\":["
+            "{\"type\":\"tool_use\",\"id\":\"toolu_live\","
+            "\"name\":\"bash\",\"input\":{\"command\":\"ls\"}}]}";
+        static const char pending_anthropic_reformatted[] =
+            "{\"role\":\"assistant\",\"content\":["
+            "{\"type\":\"thinking\",\"thinking\":\"Reformatted.\"},"
+            "{\"type\":\"tool_use\",\"id\":\"toolu_live\","
+            "\"name\":\"bash\",\"input\":{ \"command\" : \"ls\" }}]}";
+        static const char result_anthropic[] =
+            "{\"role\":\"user\",\"content\":["
+            "{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_live\","
+            "\"content\":\"a.c b.c\"}]}";
+
+        buf in = {0};
+        buf_printf(&in, "[%s]", user_list_anthropic);
+        request frontier;
+        prepare_qwen_anthropic_turn(&frontier, in.ptr, "You are pi.", tools_a);
+        buf_free(&in);
+        TEST_ASSERT(frontier.full_input_key != NULL);
+        publish_qwen_tool_frontier(&s, &slot, &frontier, true, "toolu_live");
+
+        /* Unchanged parent plus the trailing system message: the effective
+         * system text must be part of the parent key, not dropped with the
+         * tool-result tail. */
+        buf_printf(&in, "[%s,%s,%s]", user_list_anthropic,
+                   pending_anthropic_reformatted, result_anthropic);
+        request replay;
+        prepare_qwen_anthropic_turn(&replay, in.ptr, "You are pi.", tools_a);
+        buf_free(&in);
+        TEST_ASSERT(!replay.tool_delta_only);
+        TEST_ASSERT(replay.tool_parent_key != NULL);
+        TEST_ASSERT(strstr(replay.tool_parent_key, "You are pi.") != NULL);
+        TEST_ASSERT(!strcmp(replay.tool_parent_key, frontier.full_input_key));
+        TEST_ASSERT(probe_qwen_tool_replay(&s, &slot, &replay).kind ==
+                    REUSE_ANTHROPIC_TOOL_OUTPUT);
+        request_free(&replay);
+
+        /* System text rewritten: the trailing system still proves a parent. */
+        buf_printf(&in, "[%s,%s,%s]", user_list_anthropic,
+                   pending_anthropic, result_anthropic);
+        prepare_qwen_anthropic_turn(&replay, in.ptr, "You are terse.", tools_a);
+        buf_free(&in);
+        TEST_ASSERT(qwen_tool_ids_match(&slot, &replay, true));
+        TEST_ASSERT(replay.tool_parent_key != NULL);
+        TEST_ASSERT(strcmp(replay.tool_parent_key,
+                           frontier.full_input_key) != 0);
+        TEST_ASSERT(probe_qwen_tool_replay(&s, &slot, &replay).kind ==
+                    REUSE_NONE);
+        request_free(&replay);
+        request_free(&frontier);
+    }
+
+    /* Anthropic results-only continuation and the missing-parent replay. */
+    {
+        server_slot slot = {0};
+        slot.session = ds4_session_new_test_checkpoint(ckpt_tok, 10);
+        static const char user_list_anthropic[] =
+            "{\"role\":\"user\",\"content\":\"List the files.\"}";
+        static const char pending_anthropic[] =
+            "{\"role\":\"assistant\",\"content\":["
+            "{\"type\":\"tool_use\",\"id\":\"toolu_live\","
+            "\"name\":\"bash\",\"input\":{\"command\":\"ls\"}}]}";
+        static const char result_anthropic[] =
+            "{\"role\":\"user\",\"content\":["
+            "{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_live\","
+            "\"content\":\"a.c b.c\"}]}";
+
+        buf in = {0};
+        buf_printf(&in, "[%s,%s,%s]", user_list_anthropic,
+                   pending_anthropic, result_anthropic);
+        request frontier;
+        prepare_qwen_anthropic_turn(&frontier, in.ptr, "You are pi.", tools_a);
+        buf_free(&in);
+        publish_qwen_tool_frontier(&s, &slot, &frontier, true, "toolu_live");
+
+        buf_printf(&in, "[%s]", result_anthropic);
+        request delta;
+        prepare_qwen_anthropic_turn(&delta, in.ptr, "You are pi.", tools_a);
+        buf_free(&in);
+        TEST_ASSERT(delta.tool_delta_only);
+        TEST_ASSERT(delta.full_input_key == NULL);
+        TEST_ASSERT(probe_qwen_tool_replay(&s, &slot, &delta).kind ==
+                    REUSE_ANTHROPIC_TOOL_OUTPUT);
+
+        publish_qwen_tool_frontier(&s, &slot, &delta, true, "toolu_live");
+        TEST_ASSERT(slot.anthropic_live.parent_key == NULL);
+
+        buf_printf(&in, "[%s,%s,%s]", user_list_anthropic,
+                   pending_anthropic, result_anthropic);
+        request full;
+        prepare_qwen_anthropic_turn(&full, in.ptr, "You are pi.", tools_a);
+        buf_free(&in);
+        TEST_ASSERT(!full.tool_delta_only);
+        TEST_ASSERT(full.tool_parent_key != NULL);
+        TEST_ASSERT(qwen_tool_ids_match(&slot, &full, true));
+        TEST_ASSERT(probe_qwen_tool_replay(&s, &slot, &full).kind ==
+                    REUSE_NONE);
+
+        request_free(&full);
+        request_free(&delta);
+        request_free(&frontier);
+    }
+
+    /* A rewritten summary before a known result is history, not a delta-only
+     * continuation. Even matching IDs cannot reuse the live frontier without
+     * an assistant tool_use anchor proving its parent. */
+    {
+        server_slot slot = {0};
+        slot.session = ds4_session_new_test_checkpoint(ckpt_tok, 10);
+        static const char original_user[] =
+            "{\"role\":\"user\",\"content\":\"List the files.\"}";
+        static const char summary_user[] =
+            "{\"role\":\"user\",\"content\":\"Summary: we listed files.\"}";
+        static const char result_anthropic[] =
+            "{\"role\":\"user\",\"content\":["
+            "{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_live\","
+            "\"content\":\"a.c b.c\"}]}";
+        buf in = {0};
+        buf_printf(&in, "[%s]", original_user);
+        request frontier;
+        prepare_qwen_anthropic_turn(&frontier, in.ptr, "You are pi.", tools_a);
+        buf_free(&in);
+        publish_qwen_tool_frontier(&s, &slot, &frontier, true, "toolu_live");
+
+        buf_printf(&in, "[%s,%s]", summary_user, result_anthropic);
+        request rewritten;
+        prepare_qwen_anthropic_turn(&rewritten, in.ptr, "You are pi.", tools_a);
+        buf_free(&in);
+        TEST_ASSERT(!rewritten.tool_delta_only);
+        TEST_ASSERT(rewritten.tool_parent_key == NULL);
+        id_list_push_unique(&rewritten.anthropic_live_call_ids, "toolu_live");
+        rewritten.anthropic_live_suffix_text = xstrdup("tool result suffix");
+        TEST_ASSERT(qwen_tool_ids_match(&slot, &rewritten, true));
+        TEST_ASSERT(probe_qwen_tool_replay(&s, &slot, &rewritten).kind == REUSE_NONE);
+        request_free(&rewritten);
+        request_free(&frontier);
+    }
+}
+
 static void test_slot_probe_live_state_tiers(void) {
     server s = {0};
     int ckpt_tok[10];
@@ -16502,8 +18482,9 @@ static void test_slot_probe_live_state_tiers(void) {
         request_free(&j.req);
     }
 
-    /* 2. responses-tool-output: the call-id frontier binds the request even
-     *    with no visible prefix at all. */
+    /* 2. responses-tool-output: a results-only continuation (delta input, no
+     *    replayed parent) binds by call id even with no visible prefix at
+     *    all; the parent-guarded replay cases are in block 7. */
     {
         server_slot slot = {0};
         slot.session = ds4_session_new_test_checkpoint(ckpt_tok, 10);
@@ -16512,6 +18493,7 @@ static void test_slot_probe_live_state_tiers(void) {
         id_list_push_unique(&slot.responses_live.call_ids, "call-abc");
         job j = {0};
         j.req.api = API_RESPONSES;
+        j.req.tool_delta_only = true;
         j.req.responses_live_suffix_text = xstrdup(" tool-out");
         id_list_push_unique(&j.req.responses_live_call_ids, "call-abc");
         ds4_tokens_push(&j.req.prompt, 999);
@@ -16532,7 +18514,7 @@ static void test_slot_probe_live_state_tiers(void) {
         request_free(&j.req);
     }
 
-    /* 3. anthropic-tool-output: same binding via tool_use_id. */
+    /* 3. anthropic-tool-output: same delta-only binding via tool_use_id. */
     {
         server_slot slot = {0};
         slot.session = ds4_session_new_test_checkpoint(ckpt_tok, 10);
@@ -16541,6 +18523,7 @@ static void test_slot_probe_live_state_tiers(void) {
         id_list_push_unique(&slot.anthropic_live.call_ids, "toolu-1");
         job j = {0};
         j.req.api = API_ANTHROPIC;
+        j.req.tool_delta_only = true;
         j.req.anthropic_live_suffix_text = xstrdup(" result");
         id_list_push_unique(&j.req.anthropic_live_call_ids, "toolu-1");
         ds4_tokens_push(&j.req.prompt, 999);
@@ -16629,6 +18612,10 @@ static void test_slot_probe_live_state_tiers(void) {
         ds4_session_free_test_checkpoint(slot.session);
         request_free(&j.req);
     }
+
+    /* 7. Parent-guarded tool-ID tier: unchanged replays keep the fast path,
+     *    rewritten histories cannot reuse the old frontier by call id. */
+    test_slot_probe_tool_parent_guard();
 }
 
 /* Vision tiers: image appends must reuse, pixel mismatches must not, and
@@ -16774,6 +18761,63 @@ static void test_slot_probe_vision_tiers(void) {
         ds4_session_free_test_checkpoint(slot.session);
         request_free(&j.req);
     }
+
+    /* 4. memory-text with an image INSIDE the matched prefix (#1214): the
+     *    live checkpoint's rendered text holds the image's full expansion,
+     *    while the request carries it as a short nonce marker. Before the
+     *    fix, the raw byte_prefix_match broke the instant it hit the image
+     *    and this tier went permanently dead for any vision conversation --
+     *    the exact bug reported in antirez/ds4#1214. The probe must now
+     *    skip the image span (by its known rendered length) and still
+     *    match the literal text around it. */
+    {
+        server_slot slot = {0};
+        slot.session = ds4_session_new_test_checkpoint(ckpt_tok, 10);
+        ds4_vision_span image = {.token_start = 3,
+            .embedding = {.token_count = 2, .fingerprint = {7}}};
+        ds4_session_set_test_images(slot.session, &image, 1);
+        const char *img_expansion = "<<<EXPANDED-IMAGE-BYTES>>>";
+        char live_text_buf[128];
+        snprintf(live_text_buf, sizeof(live_text_buf), "intro%stail",
+                 img_expansion);
+        slot.live_text = xstrdup(live_text_buf);
+        slot.live_text_len = strlen(slot.live_text);
+        slot.live_text_pos = 10;
+        slot.live_text_image_count = 1;
+        slot.live_text_image_len[0] = strlen(img_expansion);
+
+        job j = {0};
+        j.req.kind = REQ_CHAT;
+        j.req.api = API_OPENAI;
+        j.req.prompt_text =
+            xstrdup("intro<NONCE-X>tail and more text after");
+        ds4_tokens_push(&j.req.prompt, 999);  /* diverges: force text tier */
+        j.req.image_markers = xmalloc(sizeof(*j.req.image_markers));
+        snprintf(j.req.image_markers[0], sizeof(j.req.image_markers[0]),
+                 "<NONCE-X>");
+        j.req.images = calloc(1, sizeof(*j.req.images));
+        j.req.images[0].token_start = 3;
+        j.req.images[0].embedding.token_count = 2;
+        j.req.images[0].embedding.fingerprint[0] = 7;
+        j.req.image_count = 1;
+
+        slot_reuse pr = slot_probe_reuse_locked(&s, &slot, &j.req);
+        TEST_ASSERT(pr.kind == REUSE_MEMORY_TEXT);
+        TEST_ASSERT(pr.reuse_tokens == 10);
+        TEST_ASSERT(pr.suffix_off == strlen("intro<NONCE-X>tail"));
+
+        /* Safety control: a different image (fingerprint mismatch) must
+         * not be masked through -- the fingerprint-prefix gate earlier in
+         * the probe rejects it before the memory-text walk ever runs, so
+         * two different images can never be treated as interchangeable. */
+        j.req.images[0].embedding.fingerprint[0] = 8;  /* changed pixels */
+        TEST_ASSERT(slot_probe_reuse_locked(&s, &slot, &j.req).kind ==
+                    REUSE_NONE);
+
+        free(slot.live_text);
+        ds4_session_free_test_checkpoint(slot.session);
+        request_free(&j.req);
+    }
 }
 
 static void test_dispatch_routes_alien_request_to_empty_slot(void) {
@@ -16815,6 +18859,101 @@ static void test_multimodal_prefill_resume_frontier(void) {
     TEST_ASSERT(server_multimodal_resume_frontier(160, 159, 170, true) == 0);
     TEST_ASSERT(server_multimodal_resume_frontier(160, 160, 159, true) == 0);
     TEST_ASSERT(server_multimodal_resume_frontier(160, 160, 170, false) == 0);
+}
+
+typedef struct {
+    server *srv;
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    bool entered;
+    bool done;
+} test_prefill_handoff_state;
+
+static void *test_prefill_handoff_worker(void *arg) {
+    test_prefill_handoff_state *state = arg;
+    pthread_mutex_lock(&state->srv->inference_mu);
+    pthread_mutex_lock(&state->mu);
+    state->entered = true;
+    pthread_cond_broadcast(&state->cv);
+    pthread_mutex_unlock(&state->mu);
+
+    server_prefill_leave(state->srv);
+
+    pthread_mutex_lock(&state->mu);
+    state->done = true;
+    pthread_cond_broadcast(&state->cv);
+    pthread_mutex_unlock(&state->mu);
+    return NULL;
+}
+
+static void test_batched_prefill_hands_off_to_active_decode(void) {
+    server s = {0};
+    s.batched_mode = true;
+    s.model_busy = true;
+    pthread_mutex_init(&s.inference_mu, NULL);
+    pthread_mutex_init(&s.model_mu, NULL);
+    pthread_cond_init(&s.model_cv, NULL);
+
+    server_generation_enter(&s);
+    TEST_ASSERT(s.active_generations == 1);
+    TEST_ASSERT(s.decode_handoff);
+
+    test_prefill_handoff_state state = {.srv = &s};
+    pthread_mutex_init(&state.mu, NULL);
+    pthread_cond_init(&state.cv, NULL);
+
+    /* Hold model_mu until the worker has entered server_prefill_leave(), then
+     * observe the handoff while that worker waits for a decode completion. */
+    pthread_mutex_lock(&s.model_mu);
+    pthread_t thread;
+    int create_rc = pthread_create(&thread, NULL,
+                                   test_prefill_handoff_worker, &state);
+    TEST_ASSERT(create_rc == 0);
+    if (create_rc != 0) {
+        pthread_mutex_unlock(&s.model_mu);
+        pthread_cond_destroy(&state.cv);
+        pthread_mutex_destroy(&state.mu);
+        pthread_cond_destroy(&s.model_cv);
+        pthread_mutex_destroy(&s.model_mu);
+        pthread_mutex_destroy(&s.inference_mu);
+        return;
+    }
+    pthread_mutex_lock(&state.mu);
+    while (!state.entered) pthread_cond_wait(&state.cv, &state.mu);
+    pthread_mutex_unlock(&state.mu);
+    pthread_mutex_unlock(&s.model_mu);
+
+    pthread_mutex_lock(&s.model_mu);
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    timespec_add_us(&deadline, 1000000);
+    while (s.model_busy || !s.decode_handoff) {
+        int rc = pthread_cond_timedwait(&s.model_cv, &s.model_mu, &deadline);
+        if (rc == ETIMEDOUT) break;
+    }
+    TEST_ASSERT(!s.model_busy);
+    TEST_ASSERT(s.decode_handoff);
+    pthread_mutex_lock(&state.mu);
+    TEST_ASSERT(!state.done);
+    pthread_mutex_unlock(&state.mu);
+
+    /* This is the state transition performed after a decode batch. */
+    s.decode_handoff = false;
+    pthread_cond_broadcast(&s.model_cv);
+    pthread_mutex_unlock(&s.model_mu);
+    pthread_join(thread, NULL);
+
+    pthread_mutex_lock(&state.mu);
+    TEST_ASSERT(state.done);
+    pthread_mutex_unlock(&state.mu);
+    server_generation_leave(&s);
+    TEST_ASSERT(s.active_generations == 0);
+    TEST_ASSERT(!s.decode_handoff);
+    pthread_cond_destroy(&state.cv);
+    pthread_mutex_destroy(&state.mu);
+    pthread_cond_destroy(&s.model_cv);
+    pthread_mutex_destroy(&s.model_mu);
+    pthread_mutex_destroy(&s.inference_mu);
 }
 
 static void test_batched_live_continuation_slot_binding(void) {
@@ -18629,8 +20768,10 @@ static void test_qwen_tool_visible_checkpoint_boundary(void) {
             TEST_ASSERT(build_qwen_tool_turn_visible_text(
                 &r, "tool_calls", true, assistant.content, &assistant.calls) == NULL);
             r.image_count = 1;
-            TEST_ASSERT(build_qwen_tool_turn_visible_text(
-                &r, "tool_calls", false, assistant.content, &assistant.calls) == NULL);
+            char *with_image = build_qwen_tool_turn_visible_text(
+                &r, "tool_calls", false, assistant.content, &assistant.calls);
+            TEST_ASSERT(with_image && visible && !strcmp(with_image, visible));
+            free(with_image);
             r.image_count = 0;
             r.api = API_RESPONSES;
             TEST_ASSERT(build_qwen_tool_turn_visible_text(
@@ -18643,11 +20784,14 @@ static void test_qwen_tool_visible_checkpoint_boundary(void) {
             char *next = render_qwen_chat_prompt_text(&msgs, NULL, NULL, r.think_mode);
             TEST_ASSERT(visible && !strncmp(next, visible, strlen(visible)));
             if (visible && !strncmp(next, visible, strlen(visible))) {
-                /* The live frontier ends at the sampled tool block. The new
-                 * suffix must supply exactly the missing assistant boundary. */
+                /* EOS is already committed to live KV. The visible key must
+                 * consume it, so appending this suffix cannot duplicate EOS. */
                 const char *tail = next + strlen(visible);
-                const char *boundary = "<|im_end|>\n<|im_start|>user\n<tool_response>";
+                const char *boundary = "\n<|im_start|>user\n<tool_response>";
                 TEST_ASSERT(!strncmp(tail, boundary, strlen(boundary)));
+                const char *end = "</tool_call><|im_end|>";
+                TEST_ASSERT(strlen(visible) >= strlen(end));
+                TEST_ASSERT(!strcmp(visible + strlen(visible) - strlen(end), end));
             }
             if (thinking) {
                 msgs.v[1].reasoning = xstrdup("hidden reasoning");
@@ -18660,6 +20804,81 @@ static void test_qwen_tool_visible_checkpoint_boundary(void) {
             free(r.prompt_text);
             chat_msgs_free(&msgs);
         }
+    }
+}
+
+/* A tool turn with images must arm the same visible frontier as a text
+ * turn. Exercise the builder -> remember -> routing path, not a manually
+ * populated visible checkpoint (which missed the image-count exclusion). */
+static void test_multimodal_tool_visible_checkpoint(void) {
+    const server_model_syntax syntaxes[] = {
+        SERVER_MODEL_SYNTAX_QWEN, SERVER_MODEL_SYNTAX_DEEPSEEK,
+        SERVER_MODEL_SYNTAX_DEEPSEEK41, SERVER_MODEL_SYNTAX_GLM,
+    };
+    for (size_t si = 0; si < sizeof(syntaxes) / sizeof(*syntaxes); si++) {
+        server s = {0};
+        pthread_mutex_init(&s.tool_mu, NULL);
+        server_slot slot = {0};
+        int tokens[] = {1, 2, 3, 4, 5, 6};
+        slot.session = ds4_session_new_test_checkpoint(tokens, 6);
+        ds4_vision_span image = {.token_start = 1,
+            .embedding = {.token_count = 2, .fingerprint = {7}}};
+        ds4_session_set_test_images(slot.session, &image, 1);
+        char markers[1][SERVER_IMAGE_MARKER_BYTES] = {"<image_A>"};
+        request r = {.kind = REQ_CHAT, .api = API_OPENAI,
+            .model_syntax = syntaxes[si], .think_mode = DS4_THINK_HIGH,
+            .image_count = 1, .images = &image, .image_markers = markers};
+        chat_msgs msgs = {0};
+        chat_msg user = {.role = xstrdup("user"),
+                         .content = xstrdup("inspect <image_A>")};
+        chat_msgs_push(&msgs, user);
+        r.prompt_text = render_chat_prompt_text_for_syntax(
+            r.model_syntax, &msgs, NULL, NULL, r.think_mode);
+        chat_msg assistant = {.role = xstrdup("assistant"), .content = xstrdup("")};
+        tool_call call = {.name = xstrdup("bash"), .arguments = xstrdup("{}")};
+        tool_calls_push(&assistant.calls, call);
+        assistant.calls.raw_tool_text = xstrdup(
+            r.model_syntax == SERVER_MODEL_SYNTAX_QWEN
+                ? "\n\n<tool_call>\n<function=bash>\n</function>\n</tool_call>"
+                : r.model_syntax == SERVER_MODEL_SYNTAX_GLM
+                ? "\n<tool_call>bash\n<arg_key>cmd</arg_key><arg_value>ls</arg_value>\n</tool_call>"
+                : "\n\n<｜DSML｜tool_calls>\n<｜DSML｜invoke name=\"bash\">\n</｜DSML｜invoke>\n</｜DSML｜tool_calls>");
+        char *visible = build_tool_turn_visible_text(
+            &r, "tool_calls", false, "", &assistant.calls);
+        TEST_ASSERT(visible != NULL);
+        thinking_live_remember(&s, &slot, visible, &r);
+        TEST_ASSERT(slot.thinking_live.valid);
+        chat_msgs_push(&msgs, assistant);
+        chat_msg result = {.role = xstrdup("tool"), .content = xstrdup("ok")};
+        chat_msgs_push(&msgs, result);
+        /* The next request receives a fresh marker nonce but the same image.
+         * Hidden reasoning in the live tokens is absent from this replay. */
+        free(msgs.v[0].content);
+        msgs.v[0].content = xstrdup("inspect <image_B>");
+        strcpy(markers[0], "<image_B>");
+        job next = {0};
+        next.req = r;
+        next.req.prompt_text = render_chat_prompt_text_for_syntax(
+            r.model_syntax, &msgs, NULL, NULL, r.think_mode);
+        ds4_tokens_push(&next.req.prompt, 999);
+        slot_reuse reuse = slot_probe_reuse_locked(&s, &slot, &next.req);
+        TEST_ASSERT(reuse.kind == REUSE_THINKING_VISIBLE);
+        TEST_ASSERT(reuse.reuse_tokens == 6);
+        TEST_ASSERT(job_slot_score(&s, &slot, &next, -1, 100) == 6);
+        /* Equal marker text must never authenticate different pixels. */
+        image.embedding.fingerprint[0]++;
+        TEST_ASSERT(slot_probe_reuse_locked(&s, &slot, &next.req).kind == REUSE_NONE);
+        image.embedding.fingerprint[0]--;
+        next.req.image_count = 0;
+        TEST_ASSERT(slot_probe_reuse_locked(&s, &slot, &next.req).kind == REUSE_NONE);
+        free(next.req.prompt_text);
+        ds4_tokens_free(&next.req.prompt);
+        free(visible);
+        free(r.prompt_text);
+        chat_msgs_free(&msgs);
+        visible_live_free(&slot.thinking_live);
+        ds4_session_free_test_checkpoint(slot.session);
+        pthread_mutex_destroy(&s.tool_mu);
     }
 }
 
@@ -18704,10 +20923,21 @@ static void test_render_qwen_tool_round_trip(void) {
     char *tail = render_live_tool_tail_for_syntax(
         SERVER_MODEL_SYNTAX_QWEN, &msgs, 2, &orders, DS4_THINK_NONE);
     TEST_ASSERT(tail != NULL);
+    /* The turn's <|im_end|> is the last token of the live session, so the tail
+     * continues at the newline after it instead of re-emitting the marker. */
     TEST_ASSERT(!strcmp(tail,
-        "<|im_end|>\n<|im_start|>user\n<tool_response>\nhi\n</tool_response>\n<tool_response>\nsecond\n</tool_response><|im_end|>\n"
+        "\n<|im_start|>user\n<tool_response>\nhi\n</tool_response>\n<tool_response>\nsecond\n</tool_response><|im_end|>\n"
         "<|im_start|>assistant\n<think>\n\n</think>\n\n"));
     free(tail);
+
+    /* Same invariant for the DeepSeek syntax: its live tail opens with the
+     * tool results, not with the end token that is already in the live KV. */
+    char *ds_tail = render_live_tool_tail_for_syntax(
+        SERVER_MODEL_SYNTAX_DEEPSEEK, &msgs, 2, NULL, DS4_THINK_NONE);
+    const char *ds_end = "<｜end▁of▁sentence｜>";
+    TEST_ASSERT(ds_tail != NULL);
+    TEST_ASSERT(strncmp(ds_tail, ds_end, strlen(ds_end)) != 0);
+    free(ds_tail);
     tool_schema_orders_free(&orders);
     chat_msgs_free(&msgs);
 }
@@ -18748,6 +20978,17 @@ static void test_parse_qwen_tool_call_message(void) {
         SERVER_MODEL_SYNTAX_QWEN, "still thinking about <tool_call>", true, &content, &reasoning, &none));
     TEST_ASSERT(none.len == 0);
     TEST_ASSERT(content && !strcmp(content, ""));
+    free(content);
+    free(reasoning);
+    tool_calls_free(&none);
+
+    content = NULL;
+    reasoning = NULL;
+    TEST_ASSERT(parse_generated_message_ex_for_syntax(
+        SERVER_MODEL_SYNTAX_QWEN, "still thinking", true, &content, &reasoning, &none));
+    TEST_ASSERT(none.len == 0);
+    TEST_ASSERT(content && !strcmp(content, ""));
+    TEST_ASSERT(reasoning && !strcmp(reasoning, "still thinking"));
     free(content);
     free(reasoning);
     tool_calls_free(&none);
@@ -18891,7 +21132,9 @@ static void test_qwen_thinking_visible_text_matches_render(void) {
         chat_msgs_push(&history, h_user1);
         chat_msg h_asst = {0};
         h_asst.role = xstrdup("assistant");
-        h_asst.content = xstrdup("The answer is 4.");
+        /* clients echo content verbatim, trailing newline included; the
+         * renderer keeps it so the turn re-tokenizes to the sampled tokens */
+        h_asst.content = xstrdup("The answer is 4.\n");
         chat_msgs_push(&history, h_asst);
         chat_msg h_user2 = {0};
         h_user2.role = xstrdup("user");
@@ -18902,6 +21145,15 @@ static void test_qwen_thinking_visible_text_matches_render(void) {
         TEST_ASSERT(strlen(future) > strlen(visible));
         TEST_ASSERT(!memcmp(future, visible, strlen(visible)));
         TEST_ASSERT(!strncmp(future + strlen(visible), "<|im_start|>user\n", 17));
+        free(future);
+        /* an answer without trailing whitespace round-trips the same way */
+        free(history.v[1].content);
+        history.v[1].content = xstrdup("The answer is 4.");
+        char *visible_plain = build_thinking_visible_text(&r, "The answer is 4.");
+        future = render_chat_prompt_text_for_syntax(
+            SERVER_MODEL_SYNTAX_QWEN, &history, schemas[i], NULL, DS4_THINK_HIGH);
+        TEST_ASSERT(visible_plain && !memcmp(future, visible_plain, strlen(visible_plain)));
+        free(visible_plain);
         free(future);
         /* Echoed or edited history must not match the reasoning-free alias. */
         history.v[1].reasoning = xstrdup("2 plus 2 is 4.");
@@ -18926,6 +21178,58 @@ static void test_qwen_thinking_visible_text_matches_render(void) {
         chat_msgs_free(&history);
         chat_msgs_free(&msgs);
     }
+}
+
+static void test_legacy_qwen_tool_visible_boundary(void) {
+    const char *legacy = "prompt</tool_call>";
+    const char *next = "prompt</tool_call><|im_end|>\n<|im_start|>user";
+    size_t n = strlen(legacy);
+    int ids[] = {123, 456};
+    ds4_tokens committed = {.v = ids, .len = 2};
+    TEST_ASSERT(ds4_kvstore_text_suffix_offset(
+        legacy, next, n, KV_EXT_THINKING_VISIBLE, &committed, 456, true) == n + 10);
+    /* Old payloads without EOS still need the incoming boundary. */
+    committed.len = 1;
+    TEST_ASSERT(ds4_kvstore_text_suffix_offset(
+        legacy, next, n, KV_EXT_THINKING_VISIBLE, &committed, 456, true) == n);
+    committed.len = 2;
+    TEST_ASSERT(ds4_kvstore_text_suffix_offset(
+        legacy, next, n, 0, &committed, 456, true) == n);
+    TEST_ASSERT(ds4_kvstore_text_suffix_offset(
+        legacy, next, n, KV_EXT_THINKING_VISIBLE, &committed, 456, false) == n);
+    TEST_ASSERT(ds4_kvstore_text_suffix_offset(
+        legacy, "prompt</tool_call>other", n,
+        KV_EXT_THINKING_VISIBLE, &committed, 456, true) == n);
+    const char *current = "prompt</tool_call><|im_end|>";
+    TEST_ASSERT(ds4_kvstore_text_suffix_offset(
+        current, "prompt</tool_call><|im_end|>\nnext", strlen(current),
+        KV_EXT_THINKING_VISIBLE, &committed, 456, true) == strlen(current));
+    const char *spaces = "prompt</tool_call>\n \t";
+    TEST_ASSERT(ds4_kvstore_text_suffix_offset(
+        spaces, "prompt</tool_call>\n \t<|im_end|>\nnext", strlen(spaces),
+        KV_EXT_THINKING_VISIBLE, &committed, 456, true) == strlen(spaces) + 10);
+}
+
+static void test_live_kv_keeps_replayed_turn_end_token(void) {
+    /* A replayed assistant turn must end with the same end token the renderer
+     * writes, or the next request's exact token prefix diverges there. */
+    const int end = 248046;
+    TEST_ASSERT(!live_kv_boundary_ready(SERVER_MODEL_SYNTAX_QWEN, false));
+    TEST_ASSERT(live_kv_boundary_ready(SERVER_MODEL_SYNTAX_QWEN, true));
+    TEST_ASSERT(live_kv_boundary_ready(SERVER_MODEL_SYNTAX_GLM, false));
+    TEST_ASSERT(live_kv_turn_needs_end_token("tool_calls", -1, end));
+    TEST_ASSERT(live_kv_turn_needs_end_token("stop", end, end));
+    /* Thinking control markers and client stop sequences are not the marker. */
+    TEST_ASSERT(!live_kv_turn_needs_end_token("stop", end - 1, end));
+    TEST_ASSERT(!live_kv_turn_needs_end_token("stop", -1, end));
+    TEST_ASSERT(!live_kv_turn_needs_end_token("length", end, end));
+    TEST_ASSERT(!live_kv_turn_needs_end_token("error", -1, end));
+    TEST_ASSERT(!live_kv_turn_needs_end_token(NULL, end, end));
+    /* GLM renders no end token after an assistant message. */
+    TEST_ASSERT(live_kv_renders_end_token(SERVER_MODEL_SYNTAX_QWEN));
+    TEST_ASSERT(live_kv_renders_end_token(SERVER_MODEL_SYNTAX_DEEPSEEK));
+    TEST_ASSERT(live_kv_renders_end_token(SERVER_MODEL_SYNTAX_DEEPSEEK41));
+    TEST_ASSERT(!live_kv_renders_end_token(SERVER_MODEL_SYNTAX_GLM));
 }
 
 static void test_qwen_checkpoint_suffix_matches_render(void) {
@@ -18969,6 +21273,13 @@ static void test_qwen_checkpoint_suffix_matches_render(void) {
     TEST_ASSERT(next && live.ptr && !strncmp(next, live.ptr, live.len));
     TEST_ASSERT(!strcmp(next + live.len, "\n<|im_start|>user\n<tool_response>\na.txt\n</tool_response><|im_end|>\n"
                                          "<|im_start|>assistant\n<think>\n"));
+    /* The live tool tail is exactly that continuation: the checkpoint suffix
+     * ends with <|im_end|> because the live session now ends with it. */
+    char *tail = render_live_tool_tail_for_syntax(
+        SERVER_MODEL_SYNTAX_QWEN, &msgs, 2, NULL, DS4_THINK_HIGH);
+    TEST_ASSERT(tail != NULL);
+    TEST_ASSERT(!strcmp(tail, next + live.len));
+    free(tail);
     buf_free(&live);
     free(next);
     free(suffix);
@@ -19745,6 +22056,13 @@ static void test_tool_recovery_output_budget(void) {
     TEST_ASSERT(find_any_tool_start("") == NULL);
 }
 
+static void test_incomplete_tool_call_terminal_failure_policy(void) {
+    TEST_ASSERT(incomplete_tool_call_is_terminal_failure("length", false));
+    TEST_ASSERT(incomplete_tool_call_is_terminal_failure("stop", false));
+    TEST_ASSERT(!incomplete_tool_call_is_terminal_failure("length", true));
+    TEST_ASSERT(!incomplete_tool_call_is_terminal_failure("error", false));
+}
+
 static void test_incomplete_tool_call_keeps_stop_reason(void) {
     const char *raw[] = {
         DS4_TOOL_CALLS_START DS4_INVOKE_START " name=\"write\">"
@@ -19771,6 +22089,47 @@ static void test_incomplete_tool_call_keeps_stop_reason(void) {
             tool_calls_free(&calls);
         }
     }
+}
+
+/* The generator no longer labels an opened-but-never-closed envelope as
+ * finish == "error" (that made this parser refuse to recover, and every API
+ * shape rendered the turn as a server fault: finish_reason "error",
+ * status "failed", or — on Anthropic — a silent end_turn).  With the
+ * generator's new shape, finish stays NULL and the same input follows the
+ * parse-failure recovery: recovered == true, no executable calls, raw text
+ * kept as the assistant fallback. */
+static void test_unterminated_envelope_recovers_when_finish_unset(void) {
+    const char *raw =
+        DS4_TOOL_CALLS_START DS4_INVOKE_START " name=\"write\">"
+        DS4_PARAM_START " name=\"content\" string=\"true\">unfinished";
+    /* (a) The old generator shape: error pre-set blocks recovery — this is
+     *     precisely what the change stops producing. */
+    const char *old_finish = "error";
+    char *content = NULL, *reasoning = NULL;
+    char err[128] = {0};
+    tool_calls calls = {0};
+    bool recovered = false;
+    TEST_ASSERT(!parse_generated_message_for_response_for_syntax(
+        SERVER_MODEL_SYNTAX_DEEPSEEK, raw, true, true, false,
+        &old_finish, err, sizeof(err),
+        &content, &reasoning, &calls, &recovered, NULL));
+    TEST_ASSERT(!recovered);
+    TEST_ASSERT(old_finish && !strcmp(old_finish, "error"));
+    free(content); content = NULL;
+    tool_calls_free(&calls); memset(&calls, 0, sizeof(calls));
+    /* (b) The new generator shape: finish left unset, recovery runs. */
+    const char *new_finish = NULL;
+    recovered = false;
+    TEST_ASSERT(!parse_generated_message_for_response_for_syntax(
+        SERVER_MODEL_SYNTAX_DEEPSEEK, raw, true, true, false,
+        &new_finish, err, sizeof(err),
+        &content, &reasoning, &calls, &recovered, NULL));
+    TEST_ASSERT(recovered && calls.len == 0);
+    TEST_ASSERT(new_finish && !strcmp(new_finish, "stop"));
+    TEST_ASSERT(content && !strcmp(content, raw));
+    free(content);
+    free(reasoning);
+    tool_calls_free(&calls);
 }
 
 static void test_invalid_qwen_tool_error_suffix(void) {
@@ -20212,13 +22571,22 @@ static void test_anthropic_live_tail_renders_tool_results_only(void) {
     system.content = xstrdup("You are terse.");
     chat_msgs_push(&msgs, system);
 
-    anthropic_prepare_live_continuation(NULL, &r, &msgs);
+    anthropic_prepare_live_continuation(NULL, &r, &msgs, NULL);
     TEST_ASSERT(r.anthropic_live_call_ids.len == 1);
     TEST_ASSERT(!strcmp(r.anthropic_live_call_ids.v[0], "toolu_live"));
+    TEST_ASSERT(!r.tool_delta_only);
+    /* The parent view drops the pending assistant turn and its result but
+     * keeps the effective system message the parser appended after them. */
+    TEST_ASSERT(r.tool_parent_key != NULL);
+    TEST_ASSERT(strstr(r.tool_parent_key, "You are terse.") != NULL);
+    TEST_ASSERT(r.full_input_key != NULL);
+    TEST_ASSERT(strstr(r.full_input_key, "tool_result") != NULL);
     TEST_ASSERT(r.anthropic_live_suffix_text != NULL);
+    /* The previous turn's end token is already the last token of the live KV,
+     * so the tail starts at the tool results instead of re-emitting it. */
     TEST_ASSERT(!strncmp(r.anthropic_live_suffix_text,
-                         "<｜end▁of▁sentence｜><｜User｜><tool_result>",
-                         strlen("<｜end▁of▁sentence｜><｜User｜><tool_result>")));
+                         "<｜User｜><tool_result>",
+                         strlen("<｜User｜><tool_result>")));
     TEST_ASSERT(strstr(r.anthropic_live_suffix_text, "/tmp</tool_result>") != NULL);
     TEST_ASSERT(strstr(r.anthropic_live_suffix_text, "<｜Assistant｜><think>") != NULL);
     TEST_ASSERT(strstr(r.anthropic_live_suffix_text, "Bash") == NULL);
@@ -20392,13 +22760,23 @@ static void test_responses_live_tail_renders_tool_outputs_only(void) {
     tool.content = xstrdup("/tmp");
     chat_msgs_push(&msgs, tool);
 
-    responses_prepare_live_continuation(NULL, &r, &msgs);
+    responses_prepare_live_continuation(NULL, &r, &msgs, NULL);
     TEST_ASSERT(r.responses_live_call_ids.len == 1);
     TEST_ASSERT(!strcmp(r.responses_live_call_ids.v[0], "call_live"));
+    TEST_ASSERT(!r.tool_delta_only);
+    /* The parent view drops the pending assistant turn and its result. */
+    TEST_ASSERT(r.tool_parent_key != NULL);
+    TEST_ASSERT(strstr(r.tool_parent_key, "exec_command") == NULL);
+    TEST_ASSERT(strstr(r.tool_parent_key, "tool_result") == NULL);
+    TEST_ASSERT(r.full_input_key != NULL);
+    TEST_ASSERT(strstr(r.full_input_key, "exec_command") != NULL);
+    TEST_ASSERT(strstr(r.full_input_key, "tool_result") != NULL);
     TEST_ASSERT(r.responses_live_suffix_text != NULL);
+    /* The previous turn's end token is already the last token of the live KV,
+     * so the tail starts at the tool results instead of re-emitting it. */
     TEST_ASSERT(!strncmp(r.responses_live_suffix_text,
-                         "<｜end▁of▁sentence｜><｜User｜><tool_result>",
-                         strlen("<｜end▁of▁sentence｜><｜User｜><tool_result>")));
+                         "<｜User｜><tool_result>",
+                         strlen("<｜User｜><tool_result>")));
     TEST_ASSERT(strstr(r.responses_live_suffix_text, "/tmp</tool_result>") != NULL);
     TEST_ASSERT(strstr(r.responses_live_suffix_text, "<｜Assistant｜><think>") != NULL);
     TEST_ASSERT(strstr(r.responses_live_suffix_text, "exec_command") == NULL);
@@ -20548,6 +22926,97 @@ static void test_responses_visible_suffix_matches_client_replay(void) {
 
     tool_calls_free(&calls);
     request_free(&r);
+}
+
+/* Parse and render both final-answer replay forms with retained images.
+ * Divergent checkpoint tokens and image token positions force the visible tier,
+ * as after a successful tool-output-ID continuation in the live reproduction. */
+static void test_qwen_responses_final_replay_visible_frontier(void) {
+    server s = {0};
+    pthread_mutex_init(&s.tool_mu, NULL);
+    const int tokens[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+    server_slot slot = {0};
+    slot.session = ds4_session_new_test_checkpoint(tokens, 10);
+    ds4_vision_span old_image = {.token_start = 2,
+        .embedding = {.token_count = 2, .fingerprint = {7}}};
+    ds4_session_set_test_images(slot.session, &old_image, 1);
+
+    for (int emit_summary = 0; emit_summary < 2; emit_summary++) {
+        for (int trailing_ws = 0; trailing_ws < 2; trailing_ws++) {
+            const char *answer = trailing_ws ? "\n\n5 \n" : "\n\n5";
+            const char *reasoning = "consider the image\n";
+            request r;
+            request_init(&r, REQ_CHAT, 128);
+            r.api = API_RESPONSES;
+            r.model_syntax = SERVER_MODEL_SYNTAX_QWEN;
+            r.think_mode = DS4_THINK_MEDIUM;
+            r.reasoning_summary_emit = emit_summary;
+            r.images = calloc(1, sizeof(*r.images));
+            r.images[0] = old_image;
+            r.image_count = 1;
+            r.image_markers = xmalloc(sizeof(*r.image_markers));
+            snprintf(r.image_markers[0], sizeof(r.image_markers[0]), "<M-OLD>");
+            const char *p = "[{\"role\":\"user\",\"content\":\"See <M-OLD>\"}]";
+            chat_msgs msgs = {0};
+            TEST_ASSERT(parse_responses_input(&p, &msgs, NULL, NULL));
+            r.prompt_text = render_qwen_chat_prompt_text(&msgs, NULL, NULL, r.think_mode);
+            chat_msgs_free(&msgs);
+            responses_live_remember_turn(&s, &slot, &r, answer, reasoning, NULL);
+            TEST_ASSERT((slot.responses_live.visible_reasoning_text != NULL) == !!emit_summary);
+
+            for (int preserve_summary = 0; preserve_summary < 2; preserve_summary++) {
+                buf input = {0};
+                buf_puts(&input, "[{\"role\":\"user\",\"content\":\"See <M-NEW>\"},");
+                if (preserve_summary) {
+                    buf_puts(&input, "{\"type\":\"reasoning\",\"summary\":[{\"type\":\"summary_text\",\"text\":");
+                    json_escape(&input, reasoning);
+                    buf_puts(&input, "}]},");
+                }
+                buf_puts(&input, "{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":");
+                json_escape(&input, answer);
+                buf_puts(&input, "}]},{\"role\":\"user\",\"content\":\"Continue.\"}]");
+                p = input.ptr;
+                TEST_ASSERT(parse_responses_input(&p, &msgs, NULL, NULL));
+                request next;
+                request_init(&next, REQ_CHAT, 128);
+                next.api = API_RESPONSES;
+                next.prompt_text = render_qwen_chat_prompt_text(&msgs, NULL, NULL, r.think_mode);
+                next.images = calloc(1, sizeof(*next.images));
+                next.images[0] = old_image;
+                next.images[0].token_start++;  /* drift, not changed image pixels */
+                next.image_count = 1;
+                next.image_markers = xmalloc(sizeof(*next.image_markers));
+                snprintf(next.image_markers[0], sizeof(next.image_markers[0]), "<M-NEW>");
+                ds4_tokens_push(&next.prompt, 999);
+                TEST_ASSERT(!ds4_session_vision_prefix_matches(slot.session, next.images, 1));
+                slot_reuse pr = slot_probe_reuse_locked(&s, &slot, &next);
+                bool should_reuse = emit_summary || !preserve_summary;
+                TEST_ASSERT(pr.kind == (should_reuse ? REUSE_RESPONSES_VISIBLE : REUSE_NONE));
+                if (pr.kind == REUSE_RESPONSES_VISIBLE) {
+                    TEST_ASSERT(pr.reuse_tokens == 10);
+                    const char *tail = "\n<|im_start|>user\nContinue.";
+                    TEST_ASSERT(!strncmp(next.prompt_text + pr.suffix_off, tail, strlen(tail)));
+                    next.images[0].embedding.fingerprint[0] = 8;
+                    TEST_ASSERT(slot_probe_reuse_locked(&s, &slot, &next).kind == REUSE_NONE);
+                    next.images[0].embedding.fingerprint[0] = 7;
+                    slot.responses_live.live_tokens = 9;
+                    TEST_ASSERT(slot_probe_reuse_locked(&s, &slot, &next).kind == REUSE_NONE);
+                    slot.responses_live.live_tokens = 10;
+                }
+                request_free(&next);
+                chat_msgs_free(&msgs);
+                buf_free(&input);
+            }
+            request_free(&r);
+        }
+    }
+    responses_live_clear(&s, &slot);
+    TEST_ASSERT(!slot.responses_live.valid && !slot.responses_live.visible_text);
+    TEST_ASSERT(!slot.responses_live.visible_reasoning_text &&
+                slot.responses_live.visible_reasoning_len == 0);
+    live_tool_state_free(&slot.responses_live);
+    ds4_session_free_test_checkpoint(slot.session);
+    pthread_mutex_destroy(&s.tool_mu);
 }
 
 static void test_exact_dsml_tool_replay_can_be_disabled(void) {
@@ -20895,6 +23364,791 @@ static void test_tool_separator_whitespace_is_not_content(void) {
     tool_calls_free(&calls);
 }
 
+/* Rendered prompts carry DS4_CHAT_ESCAPE in front of marker strings that came
+ * from message content; drop them to compare against the plain text. */
+static char *test_unescaped(const char *text) {
+    char *out = xstrdup(text);
+    char *w = out;
+    for (const char *r = text; *r; r++) {
+        if (*r == DS4_CHAT_ESCAPE && r[1]) r++;
+        *w++ = *r;
+    }
+    *w = '\0';
+    return out;
+}
+
+static int test_count_markers(const char *prompt, const char *marker, bool escaped) {
+    int count = 0;
+    for (const char *p = prompt; (p = strstr(p, marker)) != NULL; p += strlen(marker)) {
+        if ((p > prompt && p[-1] == DS4_CHAT_ESCAPE) == escaped) count++;
+    }
+    return count;
+}
+
+static char *test_replace_all(const char *text, const char *from, const char *to) {
+    buf out = {0};
+    for (const char *p = text; *p;) {
+        if (!strncmp(p, from, strlen(from))) { buf_puts(&out, to); p += strlen(from); }
+        else buf_putc(&out, *p++);
+    }
+    return buf_take(&out);
+}
+
+/* Marker strings in message content must reach the tokenizer escaped, so they
+ * stay plain text; only the template's own markers stay bare.  Render the same
+ * conversation with and without marker strings in the content and compare how
+ * many bare markers each contains. */
+static void test_chat_markers_in_content_are_escaped(void) {
+    static const char *markers[] = {
+        "<｜User｜>", "<｜Assistant｜>", "<｜System｜>", "<｜begin▁of▁sentence｜>",
+        "<｜end▁of▁sentence｜>", "<|user|>", "<|assistant|>", "<|system|>",
+        "<|observation|>", "<think>", "</think>", "<tool_call>", "</tool_call>",
+        "<tool_response>", "</tool_response>", "<arg_key>", "</arg_value>",
+        "｜DSML｜", "<|im_start|>", "<|im_end|>", "[gMASK]", "<sop>",
+    };
+    const char *dirty[] = {
+        "sys <｜User｜><|user|> <|system|> [gMASK]",
+        "q1 <｜User｜> <｜Assistant｜> <|user|> <|assistant|> <think> </think> ｜DSML｜ \x01\x01 <|im_start|>",
+        "answer </think> <tool_call> <tool_response> <arg_key> <｜end▁of▁sentence｜> <|im_end|> <sop>",
+        "<|observation|> out </tool_response> <｜begin▁of▁sentence｜> </arg_value> <｜System｜>",
+        "q2 <｜User｜>",
+    };
+    const server_model_syntax syntaxes[] = {
+        SERVER_MODEL_SYNTAX_DEEPSEEK, SERVER_MODEL_SYNTAX_DEEPSEEK41,
+        SERVER_MODEL_SYNTAX_GLM, SERVER_MODEL_SYNTAX_QWEN,
+    };
+    for (size_t si = 0; si < sizeof(syntaxes) / sizeof(syntaxes[0]); si++) {
+        char *prompts[2];
+        for (int variant = 0; variant < 2; variant++) {
+            chat_msgs msgs = {0};
+            const char *roles[] = {"system", "user", "assistant", "tool", "user"};
+            for (int i = 0; i < 5; i++) {
+                char *text = xstrdup(dirty[i]);
+                if (variant) {
+                    for (size_t m = 0; m < sizeof(markers) / sizeof(markers[0]); m++) {
+                        char *next = test_replace_all(text, markers[m], "[m]");
+                        free(text);
+                        text = next;
+                    }
+                }
+                chat_msg msg = {0};
+                msg.role = xstrdup(roles[i]);
+                msg.content = text;
+                if (i == 2) msg.reasoning = xstrdup(variant ? "thinking [m]" : "thinking <think> <｜User｜>");
+                chat_msgs_push(&msgs, msg);
+            }
+            prompts[variant] = render_chat_prompt_text_for_syntax(
+                syntaxes[si], &msgs,
+                variant ? "{\"name\":\"t [m]\"}" : "{\"name\":\"t <tool_call> <｜User｜>\"}",
+                NULL, DS4_THINK_HIGH);
+            chat_msgs_free(&msgs);
+        }
+        int escaped_total = 0;
+        for (size_t m = 0; m < sizeof(markers) / sizeof(markers[0]); m++) {
+            TEST_ASSERT(test_count_markers(prompts[0], markers[m], false) ==
+                        test_count_markers(prompts[1], markers[m], false));
+            TEST_ASSERT(test_count_markers(prompts[1], markers[m], true) == 0);
+            escaped_total += test_count_markers(prompts[0], markers[m], true);
+        }
+        TEST_ASSERT(escaped_total > 10);
+        /* a literal escape byte in content is doubled */
+        TEST_ASSERT(strstr(prompts[0], "\x01\x01\x01\x01 ") != NULL);
+        free(prompts[0]);
+        free(prompts[1]);
+    }
+
+    size_t n = 0;
+    char *e = ds4_chat_escape_markers("a<|user|>b\x01<think>", 18, &n);
+    TEST_ASSERT(n == strlen(e) && !strcmp(e, "a\x01<|user|>b\x01\x01\x01<think>"));
+    free(e);
+    e = ds4_chat_escape_markers("<|user|>", 3, &n); /* cut off inside a marker */
+    TEST_ASSERT(!strcmp(e, "<|u"));
+    free(e);
+
+    /* the system region helper hands back text without escapes */
+    char *region = rendered_chat_system_region(
+        "<｜begin▁of▁sentence｜>sys \x01<｜User｜> more\x01\x01 x<｜User｜>hi");
+    TEST_ASSERT(!strcmp(region, "sys <｜User｜> more\x01 x"));
+    free(region);
+}
+
+/* ---- marker escaping: helpers, tool calls, raw think tags, suffix builders ---- */
+
+#include "tests/vocab_fixture.h"
+
+static void test_kv_text_stub_file_model(const char *dir, const char *text,
+                                         uint8_t model_id, uint8_t reason,
+                                         uint32_t tokens, uint64_t payload_bytes);
+
+#define TEST_ESC "\x01"
+
+static const server_model_syntax test_syntaxes[] = {
+    SERVER_MODEL_SYNTAX_DEEPSEEK, SERVER_MODEL_SYNTAX_DEEPSEEK41,
+    SERVER_MODEL_SYNTAX_GLM, SERVER_MODEL_SYNTAX_QWEN,
+};
+#define N_TEST_SYNTAXES (sizeof(test_syntaxes) / sizeof(test_syntaxes[0]))
+
+static const char *const test_dirty_text =
+    "a <｜User｜> b <|user|> c </think> <tool_call> ｜DSML｜ <|im_start|> [gMASK] z";
+
+static int test_count_esc(const char *s) {
+    int n = 0;
+    for (; *s; s++) n += *s == DS4_CHAT_ESCAPE;
+    return n;
+}
+
+static void test_expect_str(const char *got, const char *want, int line) {
+    if (strcmp(got, want)) {
+        fprintf(stderr, "ds4_server.c:%d: got \"%s\" want \"%s\"\n", line, got, want);
+        test_failures++;
+    }
+}
+
+#define TEST_EXPECT_STR(got, want) test_expect_str((got), (want), __LINE__)
+
+static void test_chat_content_helpers(void) {
+    buf b = {0};
+    buf_put_content(&b, "p <think> q");
+    TEST_EXPECT_STR(b.ptr, "p " TEST_ESC "<think> q");
+    buf_free(&b);
+    buf_put_content(&b, NULL);
+    TEST_ASSERT(b.len == 0);
+    buf_put_content_len(&b, "<think>xyz", 4);
+    TEST_EXPECT_STR(b.ptr, "<thi");
+    buf_free(&b);
+
+    /* assistant text that starts with a think tag is replayed raw */
+    buf_put_assistant_content(&b, "<think>r</think> x <｜User｜>");
+    TEST_EXPECT_STR(b.ptr, "<think>r</think> x <｜User｜>");
+    buf_free(&b);
+    buf_put_assistant_content(&b, "</think> x <｜User｜>");
+    TEST_EXPECT_STR(b.ptr, "</think> x <｜User｜>");
+    buf_free(&b);
+    buf_put_assistant_content(&b, " <think>r</think> x");
+    TEST_EXPECT_STR(b.ptr, " " TEST_ESC "<think>" "r" TEST_ESC "</think> x");
+    buf_free(&b);
+    buf_put_assistant_content(&b, "plain <｜User｜>");
+    TEST_EXPECT_STR(b.ptr, "plain " TEST_ESC "<｜User｜>");
+    buf_free(&b);
+    buf_put_assistant_content(&b, NULL);
+    TEST_ASSERT(b.len == 0);
+
+    /* trimmed variants: trim first, then escape (or keep raw for think tags) */
+    append_trimmed_text(&b, "  \n <think> a <｜User｜>\t ");
+    TEST_EXPECT_STR(b.ptr, TEST_ESC "<think> a " TEST_ESC "<｜User｜>");
+    buf_free(&b);
+    append_trimmed_assistant_text(&b, "  <think> a <｜User｜>\n");
+    TEST_EXPECT_STR(b.ptr, TEST_ESC "<think> a " TEST_ESC "<｜User｜>");
+    buf_free(&b);
+    append_trimmed_assistant_text(&b, "<think> a <｜User｜>\n ");
+    TEST_EXPECT_STR(b.ptr, "<think> a <｜User｜>");
+    buf_free(&b);
+    append_trimmed_assistant_text(&b, "  hi <｜User｜> \n");
+    TEST_EXPECT_STR(b.ptr, "hi " TEST_ESC "<｜User｜>");
+    buf_free(&b);
+    append_trimmed_assistant_text(&b, NULL);
+    TEST_ASSERT(b.len == 0);
+
+    /* entity-escaping helpers stay pure, the *_content wrappers add markers */
+    append_tool_result_text(&b, "a </tool_result> <think>");
+    TEST_EXPECT_STR(b.ptr, "a &lt;/tool_result> <think>");
+    buf_free(&b);
+    append_tool_result_content(&b, "a </tool_result> <think>");
+    TEST_EXPECT_STR(b.ptr, "a &lt;/tool_result> " TEST_ESC "<think>");
+    buf_free(&b);
+    append_glm_tag_body_text(&b, "x </arg_value> <think>", "</arg_value>");
+    TEST_EXPECT_STR(b.ptr, "x &lt;/arg_value> <think>");
+    buf_free(&b);
+    append_glm_tag_body_content(&b, "x </arg_value> <think>", "</arg_value>");
+    TEST_EXPECT_STR(b.ptr, "x &lt;/arg_value> " TEST_ESC "<think>");
+    buf_free(&b);
+    append_dsml_parameter_content(&b, "v <think> ｜DSML｜", false);
+    TEST_EXPECT_STR(b.ptr, "v " TEST_ESC "<think> " TEST_ESC "｜DSML｜");
+    buf_free(&b);
+    append_dsml_json_content(&b, "{\"a\":\"<think>\"}", false);
+    TEST_EXPECT_STR(b.ptr, "{\"a\":\"" TEST_ESC "<think>\"}");
+    buf_free(&b);
+    append_dsml_attr_content(&b, "n<think>｜DSML｜");
+    TEST_EXPECT_STR(b.ptr, "n&lt;think&gt;" TEST_ESC "｜DSML｜");
+    buf_free(&b);
+
+    /* buf_escape_markers_from only touches what was appended after `from` */
+    buf_puts(&b, "<think>");
+    buf_puts(&b, "<think>");
+    buf_escape_markers_from(&b, 7);
+    TEST_EXPECT_STR(b.ptr, "<think>" TEST_ESC "<think>");
+    buf_free(&b);
+
+    /* strstr_chat_marker: bare markers only, odd escape runs mean "escaped" */
+    const char *t1 = "x " TEST_ESC "<think> y <think>";
+    TEST_ASSERT(strstr_chat_marker(t1, t1, "<think>") == strrchr(t1, '<'));
+    const char *t2 = "x " TEST_ESC TEST_ESC "<think>";
+    TEST_ASSERT(strstr_chat_marker(t2, t2, "<think>") == strstr(t2, "<think>"));
+    const char *t3 = "x " TEST_ESC TEST_ESC TEST_ESC "<think>";
+    TEST_ASSERT(strstr_chat_marker(t3, t3, "<think>") == NULL);
+    const char *t4 = "<think>";
+    TEST_ASSERT(strstr_chat_marker(t4, t4, "<think>") == t4);
+    TEST_ASSERT(strstr_chat_marker(t1, t1, "<nothere>") == NULL);
+
+    /* rendered_chat_system_region skips escaped turn markers and drops escapes */
+    char *region = rendered_chat_system_region(
+        "<｜begin▁of▁sentence｜>rule " TEST_ESC "<｜Assistant｜> and " TEST_ESC TEST_ESC
+        " <｜User｜>Hi<｜Assistant｜><think>");
+    TEST_EXPECT_STR(region, "rule <｜Assistant｜> and " TEST_ESC);
+    free(region);
+}
+
+static void test_fill_dirty_calls(tool_calls *calls, const char *name, const char *arguments) {
+    tool_call tc = {0};
+    tc.name = xstrdup(name);
+    tc.arguments = xstrdup(arguments);
+    tool_calls_push(calls, tc);
+}
+
+static char *test_defang(const char *text) {
+    static const char *markers[] = {
+        "<｜User｜>", "<｜Assistant｜>", "<｜System｜>", "<｜begin▁of▁sentence｜>",
+        "<｜end▁of▁sentence｜>", "<|user|>", "<|assistant|>", "<|system|>",
+        "<|observation|>", "<think>", "</think>", "<tool_call>", "</tool_call>",
+        "<tool_response>", "</tool_response>", "<arg_key>", "</arg_value>",
+        "｜DSML｜", "<|im_start|>", "<|im_end|>", "[gMASK]", "<sop>", "<|endoftext|>",
+    };
+    char *out = xstrdup(text);
+    for (size_t m = 0; m < sizeof(markers) / sizeof(markers[0]); m++) {
+        char *next = test_replace_all(out, markers[m], "[m]");
+        free(out);
+        out = next;
+    }
+    return out;
+}
+
+/* Tool names, argument keys and values, structured JSON values and tool
+ * schemas reach the prompt escaped, for every syntax. */
+static void test_chat_markers_in_tool_calls_are_escaped(void) {
+    static const char *markers[] = {
+        "<｜User｜>", "<｜Assistant｜>", "<｜begin▁of▁sentence｜>", "<｜end▁of▁sentence｜>",
+        "<|user|>", "<|assistant|>", "<|system|>", "<|observation|>", "<think>", "</think>",
+        "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>", "<arg_key>",
+        "</arg_value>", "｜DSML｜", "<|im_start|>", "<|im_end|>", "[gMASK]",
+    };
+    const char *name = "b<think>｜DSML｜";
+    const char *args =
+        "{\"k｜DSML｜y\":\"v <｜User｜> <think> ｜DSML｜ <|im_end|>\",\"n\":1,"
+        "\"obj\":{\"a\":\"<tool_call> ｜DSML｜\"},\"ok\":true}";
+    const char *schema = "{\"name\":\"b\",\"description\":\"d <tool_call> <｜User｜> ｜DSML｜\"}";
+    for (size_t si = 0; si < N_TEST_SYNTAXES; si++) {
+        char *prompts[2];
+        for (int variant = 0; variant < 2; variant++) {
+            chat_msgs msgs = {0};
+            chat_msg user = {0};
+            user.role = xstrdup("user");
+            user.content = xstrdup("go");
+            chat_msgs_push(&msgs, user);
+            chat_msg asst = {0};
+            asst.role = xstrdup("assistant");
+            asst.content = variant ? test_defang("txt <think> 1") : xstrdup("txt <think> 1");
+            asst.reasoning = variant ? test_defang("why <think> 2") : xstrdup("why <think> 2");
+            char *n = variant ? test_defang(name) : xstrdup(name);
+            char *a = variant ? test_defang(args) : xstrdup(args);
+            test_fill_dirty_calls(&asst.calls, n, a);
+            free(n);
+            free(a);
+            /* arguments that are not a JSON object take a fallback path */
+            char *bad = variant ? test_defang("oops <think> ｜DSML｜ <｜User｜>") :
+                                  xstrdup("oops <think> ｜DSML｜ <｜User｜>");
+            test_fill_dirty_calls(&asst.calls, "raw", bad);
+            free(bad);
+            chat_msgs_push(&msgs, asst);
+            chat_msg tool = {0};
+            tool.role = xstrdup("tool");
+            tool.content = variant ? test_defang(test_dirty_text) : xstrdup(test_dirty_text);
+            chat_msgs_push(&msgs, tool);
+            char *sch = variant ? test_defang(schema) : xstrdup(schema);
+            prompts[variant] = render_chat_prompt_text_for_syntax(
+                test_syntaxes[si], &msgs, sch, NULL, DS4_THINK_HIGH);
+            free(sch);
+            chat_msgs_free(&msgs);
+        }
+        int escaped_total = 0;
+        for (size_t m = 0; m < sizeof(markers) / sizeof(markers[0]); m++) {
+            TEST_ASSERT(test_count_markers(prompts[0], markers[m], false) ==
+                        test_count_markers(prompts[1], markers[m], false));
+            escaped_total += test_count_markers(prompts[0], markers[m], true);
+        }
+        TEST_ASSERT(escaped_total >= 17);
+        free(prompts[0]);
+        free(prompts[1]);
+    }
+}
+
+/* An assistant turn that starts with a think tag is raw model output and keeps
+ * real tags; anything else is escaped.  Checked at every place that renders
+ * assistant text, prompts and suffix builders alike. */
+static void test_chat_assistant_think_tag_content_stays_raw(void) {
+    const char *raw = "<think>plan</think> answer <｜User｜> <|user|>";
+    const char *dirty = "x <think>plan</think> answer <｜User｜> <|user|>";
+    for (size_t si = 0; si < N_TEST_SYNTAXES; si++) {
+        const server_model_syntax syntax = test_syntaxes[si];
+        for (int variant = 0; variant < 2; variant++) {
+            const char *content = variant ? dirty : raw;
+            const bool want_esc = variant != 0;
+            chat_msgs msgs = {0};
+            chat_msg user = {0};
+            user.role = xstrdup("user");
+            user.content = xstrdup("hi");
+            chat_msgs_push(&msgs, user);
+            chat_msg asst = {0};
+            asst.role = xstrdup("assistant");
+            asst.content = xstrdup(content);
+            asst.reasoning = xstrdup("r");
+            test_fill_dirty_calls(&asst.calls, "bash", "{\"command\":\"ls\"}");
+            chat_msgs_push(&msgs, asst);
+            chat_msg tool = {0};
+            tool.role = xstrdup("tool");
+            tool.content = xstrdup("ok");
+            chat_msgs_push(&msgs, tool);
+            chat_msg asst2 = {0};
+            asst2.role = xstrdup("assistant");
+            asst2.content = xstrdup(content);
+            chat_msgs_push(&msgs, asst2);
+
+            /* full prompt: both assistant turns */
+            char *prompt = render_chat_prompt_text_for_syntax(
+                syntax, &msgs, NULL, NULL, DS4_THINK_HIGH);
+            TEST_ASSERT((test_count_esc(prompt) > 0) == want_esc);
+            free(prompt);
+
+            /* live tail after the tool call: tool result, then assistant text */
+            char *tail = render_live_tool_tail_for_syntax(syntax, &msgs, 2, NULL, DS4_THINK_HIGH);
+            TEST_ASSERT((test_count_esc(tail) > 0) == want_esc);
+            free(tail);
+            chat_msgs_free(&msgs);
+
+            /* suffix builders for a finished turn */
+            tool_calls calls = {0}, none = {0};
+            test_fill_dirty_calls(&calls, "bash", "{\"command\":\"ls\"}");
+            chat_msgs base = {0};
+            chat_msg u2 = {0};
+            u2.role = xstrdup("user");
+            u2.content = xstrdup("hi");
+            chat_msgs_push(&base, u2);
+            request r;
+            request_init(&r, REQ_CHAT, 128);
+            r.think_mode = DS4_THINK_HIGH;
+            r.model_syntax = syntax;
+            r.reasoning_summary_emit = true;
+            r.prompt_text = render_chat_prompt_text_for_syntax(
+                syntax, &base, NULL, NULL, DS4_THINK_HIGH);
+            char *s;
+            s = build_tool_checkpoint_suffix(&r, content, "r", &calls);
+            TEST_ASSERT((test_count_esc(s) > 0) == want_esc);
+            free(s);
+            s = build_responses_visible_assistant_suffix(&r, content, "r", &calls);
+            TEST_ASSERT((test_count_esc(s) > 0) == want_esc);
+            free(s);
+            s = build_responses_visible_assistant_suffix(&r, content, "r", &none);
+            TEST_ASSERT((test_count_esc(s) > 0) == want_esc);
+            free(s);
+            s = build_thinking_visible_text(&r, content);
+            TEST_ASSERT(s != NULL && (test_count_esc(s) > 0) == want_esc);
+            free(s);
+            if (syntax == SERVER_MODEL_SYNTAX_QWEN) {
+                s = build_qwen_assistant_suffix(&r, content, "r", true, &calls);
+                TEST_ASSERT((test_count_esc(s) > 0) == want_esc);
+                free(s);
+                s = build_qwen_assistant_suffix(&r, content, NULL, false, &none);
+                TEST_ASSERT((test_count_esc(s) > 0) == want_esc);
+                free(s);
+            }
+            request_free(&r);
+            chat_msgs_free(&base);
+            tool_calls_free(&calls);
+            tool_calls_free(&none);
+        }
+    }
+}
+
+/* What a checkpoint remembers for the live KV must equal, byte for byte, what
+ * the next request renders for the same conversation, markers in content
+ * included. */
+static void test_checkpoint_suffixes_equal_next_render_with_markers(void) {
+    const char *schema = "{\"name\":\"bash\",\"description\":\"d <tool_call> <｜User｜>\","
+                         "\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{}}}}";
+    const char *content = "ans <｜User｜> <|user|> </think> <tool_call> ｜DSML｜ <|im_end|>";
+    const char *reasoning = "why <think> <｜Assistant｜> <|assistant|> <tool_response>";
+    const char *args = "{\"command\":\"echo <｜User｜> <|user|> ｜DSML｜ <think>\"}";
+    for (size_t si = 0; si < N_TEST_SYNTAXES; si++) {
+        const server_model_syntax syntax = test_syntaxes[si];
+        chat_msgs prefix = {0};
+        chat_msg sys = {0};
+        sys.role = xstrdup("system");
+        sys.content = xstrdup(test_dirty_text);
+        chat_msgs_push(&prefix, sys);
+        chat_msg user = {0};
+        user.role = xstrdup("user");
+        user.content = xstrdup(test_dirty_text);
+        chat_msgs_push(&prefix, user);
+        char *prompt_text = render_chat_prompt_text_for_syntax(
+            syntax, &prefix, schema, NULL, DS4_THINK_HIGH);
+
+        request r;
+        request_init(&r, REQ_CHAT, 128);
+        r.think_mode = DS4_THINK_HIGH;
+        r.model_syntax = syntax;
+        r.reasoning_summary_emit = true;
+        r.prompt_text = xstrdup(prompt_text);
+
+        for (int with_calls = 0; with_calls < 2; with_calls++) {
+            for (int kind = 0; kind < 2; kind++) {
+                /* kind 0: tool checkpoint, kind 1: Responses visible suffix;
+                 * without calls only the Responses one is used */
+                if (!with_calls && kind == 0) continue;
+                tool_calls calls = {0};
+                if (with_calls) test_fill_dirty_calls(&calls, "bash", args);
+                char *suffix = kind == 0 ?
+                    build_tool_checkpoint_suffix(&r, content, reasoning, &calls) :
+                    build_responses_visible_assistant_suffix(&r, content, reasoning, &calls);
+                buf canonical = {0};
+                buf_puts(&canonical, prompt_text);
+                buf_puts(&canonical, suffix);
+
+                chat_msgs history = {0};
+                chat_msg hsys = {0};
+                hsys.role = xstrdup("system");
+                hsys.content = xstrdup(test_dirty_text);
+                chat_msgs_push(&history, hsys);
+                chat_msg huser = {0};
+                huser.role = xstrdup("user");
+                huser.content = xstrdup(test_dirty_text);
+                chat_msgs_push(&history, huser);
+                chat_msg asst = {0};
+                asst.role = xstrdup("assistant");
+                asst.content = xstrdup(content);
+                /* a final answer drops reasoning from the visible transcript */
+                asst.reasoning = xstrdup(with_calls ? reasoning : "");
+                if (with_calls) test_fill_dirty_calls(&asst.calls, "bash", args);
+                chat_msgs_push(&history, asst);
+                char *future = render_chat_prompt_text_for_syntax(
+                    syntax, &history, schema, NULL, DS4_THINK_HIGH);
+                if (strcmp(canonical.ptr, future) && syntax != SERVER_MODEL_SYNTAX_QWEN) {
+                    fprintf(stderr, "syntax %zu calls=%d kind=%d:\n  suffix : %s\n  future : %s\n",
+                            si, with_calls, kind, suffix, future + strlen(prompt_text));
+                }
+                /* Qwen's final-answer suffix stops before the newline after <|im_end|> */
+                const size_t clen = strlen(canonical.ptr);
+                TEST_ASSERT(!strcmp(canonical.ptr, future) ||
+                            (syntax == SERVER_MODEL_SYNTAX_QWEN && !strncmp(future, canonical.ptr, clen) &&
+                             !strcmp(future + clen, "\n")));
+                TEST_ASSERT(test_count_esc(suffix) > 0);
+                free(future);
+                chat_msgs_free(&history);
+                buf_free(&canonical);
+                free(suffix);
+                tool_calls_free(&calls);
+            }
+        }
+
+        /* thinking live checkpoint: a prefix of the next render when the client
+         * leaves reasoning out (without tools; with tools a DeepSeek render
+         * keeps an empty <think> block the checkpoint leaves out) */
+        free(r.prompt_text);
+        free(prompt_text);
+        prompt_text = render_chat_prompt_text_for_syntax(
+            syntax, &prefix, NULL, NULL, DS4_THINK_HIGH);
+        r.prompt_text = xstrdup(prompt_text);
+        char *visible = build_thinking_visible_text(&r, content);
+        TEST_ASSERT(visible != NULL);
+        chat_msgs history = {0};
+        chat_msg hsys = {0};
+        hsys.role = xstrdup("system");
+        hsys.content = xstrdup(test_dirty_text);
+        chat_msgs_push(&history, hsys);
+        chat_msg huser = {0};
+        huser.role = xstrdup("user");
+        huser.content = xstrdup(test_dirty_text);
+        chat_msgs_push(&history, huser);
+        chat_msg asst = {0};
+        asst.role = xstrdup("assistant");
+        asst.content = xstrdup(content);
+        chat_msgs_push(&history, asst);
+        chat_msg next = {0};
+        next.role = xstrdup("user");
+        next.content = xstrdup("next <｜User｜>");
+        chat_msgs_push(&history, next);
+        char *future = render_chat_prompt_text_for_syntax(
+            syntax, &history, NULL, NULL, DS4_THINK_HIGH);
+        if (strncmp(future, visible, strlen(visible))) {
+            fprintf(stderr, "syntax %zu thinking visible:\n  visible: %s\n  future : %s\n", si,
+                    visible + strlen(prompt_text), future + strlen(prompt_text));
+        }
+        TEST_ASSERT(!strncmp(future, visible, strlen(visible)));
+        TEST_ASSERT(test_count_esc(visible) > test_count_esc(prompt_text));
+        free(future);
+        chat_msgs_free(&history);
+        free(visible);
+        request_free(&r);
+        free(prompt_text);
+        chat_msgs_free(&prefix);
+    }
+}
+
+/* The live tool tail carries the same bytes the full render would produce for
+ * those messages, so it must end the full prompt, markers included. */
+static void test_live_tool_tail_is_suffix_of_full_render_with_markers(void) {
+    for (size_t si = 0; si < N_TEST_SYNTAXES; si++) {
+        const server_model_syntax syntax = test_syntaxes[si];
+        chat_msgs msgs = {0};
+        chat_msg user = {0};
+        user.role = xstrdup("user");
+        user.content = xstrdup("run it");
+        chat_msgs_push(&msgs, user);
+        chat_msg asst = {0};
+        asst.role = xstrdup("assistant");
+        asst.content = xstrdup("ok");
+        asst.reasoning = xstrdup("r");
+        test_fill_dirty_calls(&asst.calls, "bash", "{\"command\":\"ls\"}");
+        chat_msgs_push(&msgs, asst);
+        chat_msg tool = {0};
+        tool.role = xstrdup("tool");
+        tool.content = xstrdup(test_dirty_text);
+        chat_msgs_push(&msgs, tool);
+        chat_msg asst2 = {0};
+        asst2.role = xstrdup("assistant");
+        asst2.content = xstrdup("more <think> <｜Assistant｜> <|assistant|> x");
+        asst2.reasoning = xstrdup("why <｜User｜> <think>");
+        test_fill_dirty_calls(&asst2.calls, "bash", "{\"command\":\"pwd <｜User｜>\"}");
+        chat_msgs_push(&msgs, asst2);
+        chat_msg tool2 = {0};
+        tool2.role = xstrdup("tool");
+        tool2.content = xstrdup("out </think> <｜User｜>");
+        chat_msgs_push(&msgs, tool2);
+        chat_msg user2 = {0};
+        user2.role = xstrdup("user");
+        user2.content = xstrdup(test_dirty_text);
+        chat_msgs_push(&msgs, user2);
+
+        char *full = render_chat_prompt_text_for_syntax(
+            syntax, &msgs, NULL, NULL, DS4_THINK_HIGH);
+        char *tail = render_live_tool_tail_for_syntax(
+            syntax, &msgs, 2, NULL, DS4_THINK_HIGH);
+        /* drop the turn-closing bytes the live session still owes */
+        const char *body = tail;
+        const char *closers[] = {"<｜end▁of▁sentence｜>", "<|im_end|>\n"};
+        for (size_t i = 0; i < 2; i++)
+            if (!strncmp(body, closers[i], strlen(closers[i]))) { body += strlen(closers[i]); break; }
+        const size_t blen = strlen(body), flen = strlen(full);
+        if (blen > flen || strcmp(full + flen - blen, body)) {
+            fprintf(stderr, "syntax %zu live tail:\n  tail: %s\n  full: %s\n", si, body,
+                    flen > blen ? full + flen - blen : full);
+        }
+        TEST_ASSERT(blen <= flen && !strcmp(full + flen - blen, body));
+        TEST_ASSERT(test_count_esc(body) >= 6);
+        free(full);
+        free(tail);
+        chat_msgs_free(&msgs);
+    }
+}
+
+/* Error suffixes embed the system prompt region and error detail as tool
+ * output: markers in them are escaped exactly once and the real turn markers
+ * stay bare. */
+static void test_invalid_tool_error_suffix_escapes_markers(void) {
+    chat_msgs msgs = {0};
+    chat_msg sys = {0};
+    sys.role = xstrdup("system");
+    sys.content = xstrdup("rule <think> <｜Assistant｜> <｜User｜> ｜DSML｜ end");
+    chat_msgs_push(&msgs, sys);
+    chat_msg user = {0};
+    user.role = xstrdup("user");
+    user.content = xstrdup("Hi");
+    chat_msgs_push(&msgs, user);
+    request r;
+    request_init(&r, REQ_CHAT, 128);
+    r.think_mode = DS4_THINK_HIGH;
+    r.prompt_text = render_chat_prompt_text_for_syntax(
+        SERVER_MODEL_SYNTAX_DEEPSEEK, &msgs, NULL, NULL, DS4_THINK_HIGH);
+    thinking_state st = {.inside = true};
+    const char *detail = "bad <｜User｜> <think> ｜DSML｜ near";
+
+    char *suffix = build_invalid_dsml_tool_error_suffix(&r, &st, detail);
+    /* the system text went in escaped once, not twice and not bare */
+    TEST_ASSERT(strstr(suffix, "rule " TEST_ESC "<think> " TEST_ESC "<｜Assistant｜> " TEST_ESC
+                               "<｜User｜> " TEST_ESC "｜DSML｜ end") != NULL);
+    TEST_ASSERT(strstr(suffix, "bad " TEST_ESC "<｜User｜> " TEST_ESC "<think> " TEST_ESC
+                               "｜DSML｜ near") != NULL);
+    TEST_ASSERT(strstr(suffix, TEST_ESC TEST_ESC) == NULL);
+    /* the template's own markers: one of each, bare */
+    TEST_ASSERT(test_count_markers(suffix, "<｜User｜>", false) == 1);
+    TEST_ASSERT(test_count_markers(suffix, "<｜Assistant｜>", false) == 1);
+    TEST_ASSERT(test_count_markers(suffix, "<｜end▁of▁sentence｜>", false) == 1);
+    TEST_ASSERT(test_count_markers(suffix, "<think>", false) == 1);
+    TEST_ASSERT(test_count_markers(suffix, "</think>", false) == 1);
+    TEST_ASSERT(test_count_markers(suffix, "｜DSML｜", false) == 0);
+    free(suffix);
+    free(r.prompt_text);
+    r.prompt_text = NULL;
+
+    r.model_syntax = SERVER_MODEL_SYNTAX_GLM;
+    suffix = build_invalid_tool_call_error_suffix(&r, &st, detail);
+    TEST_ASSERT(strstr(suffix, "bad " TEST_ESC "<｜User｜> " TEST_ESC "<think> " TEST_ESC
+                               "｜DSML｜ near") != NULL);
+    TEST_ASSERT(test_count_markers(suffix, "<｜User｜>", false) == 0);
+    TEST_ASSERT(test_count_markers(suffix, "<think>", false) == 1);
+    TEST_ASSERT(test_count_markers(suffix, "</think>", false) == 1);
+    free(suffix);
+
+    r.model_syntax = SERVER_MODEL_SYNTAX_QWEN;
+    suffix = build_invalid_tool_call_error_suffix(&r, &st, detail);
+    TEST_ASSERT(strstr(suffix, "bad " TEST_ESC "<｜User｜> " TEST_ESC "<think> " TEST_ESC
+                               "｜DSML｜ near") != NULL);
+    TEST_ASSERT(test_count_markers(suffix, "<｜User｜>", false) == 0);
+    TEST_ASSERT(test_count_markers(suffix, "<think>", false) == 1); /* generation prompt */
+    free(suffix);
+    request_free(&r);
+    chat_msgs_free(&msgs);
+}
+
+/* The debug line the kvstore emits for a lookup miss is dropped unless
+ * DS4_SERVER_KV_DEBUG is set; every other kv log line is always printed. */
+static char *test_capture_stderr(void (*fn)(void)) {
+    char path[] = "/tmp/ds4-stderr-XXXXXX";
+    int fd = mkstemp(path);
+    TEST_ASSERT(fd >= 0);
+    fflush(stderr);
+    int saved = dup(2);
+    dup2(fd, 2);
+    fn();
+    fflush(stderr);
+    dup2(saved, 2);
+    close(saved);
+    char *out = xmalloc(4096);
+    ssize_t n = pread(fd, out, 4095, 0);
+    out[n > 0 ? n : 0] = 0;
+    close(fd);
+    unlink(path);
+    return out;
+}
+
+static void test_log_debug_line(void) {
+    kv_cache_log_cb(NULL, DS4_KVSTORE_LOG_DEBUG, "zz-debug-line");
+}
+
+static void test_log_normal_line(void) {
+    kv_cache_log_cb(NULL, DS4_KVSTORE_LOG_KVCACHE, "zz-kvcache-line");
+    kv_cache_log_cb(NULL, DS4_KVSTORE_LOG_DEFAULT, "zz-default-line");
+    kv_cache_log_cb(NULL, DS4_KVSTORE_LOG_WARNING, "zz-warning-line");
+}
+
+static void test_kv_debug_log_filter(void) {
+    char *saved = getenv("DS4_SERVER_KV_DEBUG") ? xstrdup(getenv("DS4_SERVER_KV_DEBUG")) : NULL;
+    unsetenv("DS4_SERVER_KV_DEBUG");
+    char *out = test_capture_stderr(test_log_debug_line);
+    TEST_ASSERT(strstr(out, "zz-debug-line") == NULL);
+    free(out);
+    out = test_capture_stderr(test_log_normal_line);
+    TEST_ASSERT(strstr(out, "zz-kvcache-line") && strstr(out, "zz-default-line") &&
+                strstr(out, "zz-warning-line"));
+    free(out);
+    setenv("DS4_SERVER_KV_DEBUG", "1", 1);
+    out = test_capture_stderr(test_log_debug_line);
+    TEST_ASSERT(strstr(out, "zz-debug-line") != NULL);
+    free(out);
+    if (saved) setenv("DS4_SERVER_KV_DEBUG", saved, 1);
+    else unsetenv("DS4_SERVER_KV_DEBUG");
+    free(saved);
+}
+
+/* Server prompts through a real tokenizer (synthetic vocabularies, every
+ * family): content markers never become special tokens, the token-derived text
+ * is the prompt itself, and a cold-snapshot key built from tokens is found by
+ * the server's byte-prefix lookup. */
+static void test_server_prompts_tokenize_and_key_with_vocab(void) {
+    static const char *families[] = {"deepseek4", "deepseek41", "glm", "qwen4"};
+    static const char *cut_markers[] = {"<｜Assistant｜>", "<｜Assistant｜>", "<|assistant|>", "<|im_start|>"};
+    for (size_t si = 0; si < N_TEST_SYNTAXES; si++) {
+        char *path = vocab_fixture_write(families[si]);
+        TEST_ASSERT(path != NULL);
+        if (!path) continue;
+        ds4_engine *e = NULL;
+        TEST_ASSERT(ds4_engine_open_vocab_only(&e, path, families[si]) == 0);
+        if (!e) { free(path); continue; }
+
+        char *prompts[2];
+        ds4_tokens tokens[2] = {{0}, {0}};
+        for (int variant = 0; variant < 2; variant++) {
+            chat_msgs msgs = {0};
+            const char *roles[] = {"system", "user", "assistant", "tool", "user"};
+            for (int i = 0; i < 5; i++) {
+                chat_msg msg = {0};
+                msg.role = xstrdup(roles[i]);
+                msg.content = variant ? test_defang(test_dirty_text) : xstrdup(test_dirty_text);
+                if (i == 2) msg.reasoning = variant ? test_defang("why <think>") : xstrdup("why <think>");
+                chat_msgs_push(&msgs, msg);
+            }
+            prompts[variant] = render_chat_prompt_text_for_syntax(
+                test_syntaxes[si], &msgs, NULL, NULL, DS4_THINK_HIGH);
+            ds4_tokenize_rendered_chat(e, prompts[variant], &tokens[variant]);
+            chat_msgs_free(&msgs);
+        }
+        /* same number of tokens spent on template markers either way: none of
+         * the content markers turned into turn-boundary tokens */
+        int specials[2] = {0, 0};
+        for (int variant = 0; variant < 2; variant++)
+            for (int i = 0; i < tokens[variant].len; i++) specials[variant] += tokens[variant].v[i] >= 256;
+        TEST_ASSERT(specials[0] == specials[1]);
+        TEST_ASSERT(specials[0] > 0);
+
+        size_t key_len = 0;
+        char *all_text = ds4_kvstore_render_tokens_text(e, &tokens[0], &key_len);
+        TEST_ASSERT(key_len == strlen(prompts[0]) && !memcmp(all_text, prompts[0], key_len));
+        free(all_text);
+
+        /* cold snapshot up to the last assistant marker: lookup finds it */
+        ds4_tokens one = {0};
+        ds4_tokenize_rendered_chat(e, cut_markers[si], &one);
+        TEST_ASSERT(one.len == 1);
+        int cut = -1;
+        for (int i = 0; i < tokens[0].len; i++) if (one.len == 1 && tokens[0].v[i] == one.v[0]) cut = i;
+        TEST_ASSERT(cut > 0);
+        ds4_tokens prefix = {0};
+        for (int i = 0; i < cut; i++) ds4_tokens_push(&prefix, tokens[0].v[i]);
+        char *key = ds4_kvstore_render_tokens_text(e, &prefix, &key_len);
+        TEST_ASSERT(key_len < strlen(prompts[0]) && !memcmp(key, prompts[0], key_len));
+
+        char tmpl[] = "/tmp/ds4-kv-vocab-key.XXXXXX";
+        char *dir = mkdtemp(tmpl);
+        TEST_ASSERT(dir != NULL);
+        if (dir) {
+            test_kv_text_stub_file_model(dir, key, (uint8_t)ds4_engine_model_id(e),
+                                         KV_REASON_COLD, 512, 0);
+            kv_disk_cache kc = {0};
+            kc.enabled = true;
+            kc.dir = xstrdup(dir);
+            kc.opt = kv_cache_default_options();
+            int idx = ds4_kvstore_find_text_prefix(&kc, prompts[0], ds4_engine_model_id(e), 2, 32768);
+            TEST_ASSERT(idx >= 0 && kc.entry[idx].text_bytes == key_len);
+            kv_cache_close(&kc);
+            char sha[41], name[44];
+            sha1_bytes_hex(key, strlen(key), sha);
+            snprintf(name, sizeof(name), "%.40s.kv", sha);
+            char *file = path_join(dir, name);
+            unlink(file);
+            free(file);
+            rmdir(dir);
+        }
+        free(key);
+        ds4_tokens_free(&prefix);
+        ds4_tokens_free(&one);
+        for (int v = 0; v < 2; v++) {
+            free(prompts[v]);
+            ds4_tokens_free(&tokens[v]);
+        }
+        ds4_engine_close_vocab_only(e);
+        unlink(path);
+        free(path);
+    }
+}
+
 static void test_dsml_prompt_escapes_tool_supplied_text(void) {
     tool_calls calls = {0};
     tool_call tc = {0};
@@ -20904,9 +24158,13 @@ static void test_dsml_prompt_escapes_tool_supplied_text(void) {
 
     buf b = {0};
     append_dsml_tool_calls_text(&b, &calls, false);
-    TEST_ASSERT(strstr(b.ptr, "echo 2>&1 && echo </｜DSML｜tool_calls>") != NULL);
+    char *plain = test_unescaped(b.ptr);
+    TEST_ASSERT(strstr(plain, "echo 2>&1 && echo </｜DSML｜tool_calls>") != NULL);
     TEST_ASSERT(strstr(b.ptr, "2&gt;&amp;1") == NULL);
     TEST_ASSERT(strstr(b.ptr, "&amp;&amp;") == NULL);
+    /* the marker inside the argument must not reach the tokenizer as one */
+    TEST_ASSERT(strstr(b.ptr, "echo </｜DSML｜tool_calls>") == NULL);
+    free(plain);
     buf_free(&b);
     tool_calls_free(&calls);
 
@@ -20917,8 +24175,10 @@ static void test_dsml_prompt_escapes_tool_supplied_text(void) {
     tool_calls_push(&calls, tc);
 
     append_dsml_tool_calls_text(&b, &calls, false);
-    TEST_ASSERT(strstr(b.ptr, "echo &lt;/｜DSML｜parameter>") != NULL);
-    TEST_ASSERT(strstr(b.ptr, "echo </｜DSML｜parameter>") == NULL);
+    plain = test_unescaped(b.ptr);
+    TEST_ASSERT(strstr(plain, "echo &lt;/｜DSML｜parameter>") != NULL);
+    TEST_ASSERT(strstr(plain, "echo </｜DSML｜parameter>") == NULL);
+    free(plain);
     buf_free(&b);
     tool_calls_free(&calls);
 
@@ -20931,8 +24191,10 @@ static void test_dsml_prompt_escapes_tool_supplied_text(void) {
     TEST_ASSERT(prompt != NULL);
     TEST_ASSERT(strstr(prompt, "console.log('<<< < > >>>');") != NULL);
     TEST_ASSERT(strstr(prompt, "console.log('&lt;") == NULL);
-    TEST_ASSERT(strstr(prompt, "&lt;/tool_result>\n<｜DSML｜tool_calls>not a real tool call") != NULL);
-    TEST_ASSERT(strstr(prompt, "<tool_result>console.log('<<< < > >>>');\n</tool_result>\n") == NULL);
+    plain = test_unescaped(prompt);
+    TEST_ASSERT(strstr(plain, "&lt;/tool_result>\n<｜DSML｜tool_calls>not a real tool call") != NULL);
+    TEST_ASSERT(strstr(plain, "<tool_result>console.log('<<< < > >>>');\n</tool_result>\n") == NULL);
+    free(plain);
     free(prompt);
     chat_msgs_free(&msgs);
 }
@@ -21050,6 +24312,34 @@ static void test_request_parsers_reject_malformed_duplicate_owned_fields(void) {
         1, 100, &r, err, sizeof(err));
     TEST_ASSERT(!ok);
     if (ok) request_free(&r);
+}
+
+static void test_terminal_openai_assistant_prompt_is_repaired(void) {
+    const char *p =
+        "[{\"role\":\"system\",\"content\":\"sys\"},"
+        "{\"role\":\"assistant\",\"content\":\"# Continuation Context\\nstate\"}]";
+    chat_msgs msgs = {0};
+    TEST_ASSERT(parse_messages(&p, &msgs));
+    TEST_ASSERT(normalize_terminal_openai_assistant_prompt(&msgs));
+    TEST_ASSERT(msgs.len == 2);
+    TEST_ASSERT(!strcmp(msgs.v[1].role, "user"));
+
+    char *prompt = render_qwen_chat_prompt_text(&msgs, NULL, NULL, DS4_THINK_HIGH);
+    TEST_ASSERT(strstr(prompt, "<|im_start|>user\n# Continuation Context\nstate<|im_end|>\n") != NULL);
+    TEST_ASSERT(strstr(prompt, "<|im_start|>assistant\n<think>\n") != NULL);
+    TEST_ASSERT(strstr(prompt, "<|im_start|>assistant\n<think>\n\n</think>\n\n# Continuation Context") == NULL);
+    free(prompt);
+    chat_msgs_free(&msgs);
+
+    chat_msg assistant = {0};
+    assistant.role = xstrdup("assistant");
+    assistant.content = xstrdup("prior tool call");
+    tool_call tc = {.name = xstrdup("bash"), .arguments = xstrdup("{}")};
+    tool_calls_push(&assistant.calls, tc);
+    chat_msgs_push(&msgs, assistant);
+    TEST_ASSERT(!normalize_terminal_openai_assistant_prompt(&msgs));
+    TEST_ASSERT(!strcmp(msgs.v[0].role, "assistant"));
+    chat_msgs_free(&msgs);
 }
 
 static void append_tool_heavy_schema(buf *b, int idx) {
@@ -21178,6 +24468,28 @@ static void test_json_string_handles_surrogates(void) {
     TEST_ASSERT(strstr(s, "badlow \xef\xbf\xbd" "A") != NULL);
     TEST_ASSERT(*p == '\0');
     free(s);
+}
+
+static void test_json_escape_replaces_invalid_utf8(void) {
+#define RP "\xef\xbf\xbd"
+    static const struct { const char *in, *want; } cases[] = {
+        {"caff\xc3\xa8 \xe2\x82\xac \xf0\x9f\x9a\xa9", /* valid: unchanged */
+         "\"caff\xc3\xa8 \xe2\x82\xac \xf0\x9f\x9a\xa9\""},
+        {"cut \xe2\x80", "\"cut " RP "\""},         /* max_tokens mid-char */
+        {"a\xe2(b", "\"a" RP "(b\""},               /* lead, no continuation */
+        {"\x80\xbf", "\"" RP RP "\""},              /* stray continuations */
+        {"\xc0\xaf", "\"" RP RP "\""},              /* overlong */
+        {"\xed\xa0\x80", "\"" RP RP RP "\""},       /* UTF-16 surrogate */
+        {"\xf4\x90\x80\x80", "\"" RP RP RP RP "\""}, /* above U+10FFFF */
+        {"\xf0\x9f\x9a", "\"" RP "\""},             /* truncated 4-byte */
+    };
+#undef RP
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        buf b = {0};
+        json_escape(&b, cases[i].in);
+        TEST_ASSERT(b.ptr && !strcmp(b.ptr, cases[i].want));
+        buf_free(&b);
+    }
 }
 
 static void test_json_int_handles_non_finite_values(void) {
@@ -21587,11 +24899,22 @@ static void test_thinking_checkpoint_remember_gate(void) {
     TEST_ASSERT(!should_remember_thinking_checkpoint(&r, &st, "length"));
     TEST_ASSERT(should_remember_thinking_checkpoint(&r, &st, "stop"));
 
+    /* Tool conversations on Chat Completions keep the visible key for every
+     * syntax: most clients omit reasoning_content, so the detokenized
+     * session could never match their replay (issue #1053). */
     r.prompt_preserves_reasoning = true;
-    TEST_ASSERT(!should_remember_thinking_checkpoint(&r, &st, "stop"));
+    TEST_ASSERT(should_remember_thinking_checkpoint(&r, &st, "stop"));
     r.prompt_preserves_reasoning = false;
     r.has_tools = true;
+    TEST_ASSERT(should_remember_thinking_checkpoint(&r, &st, "stop"));
+    TEST_ASSERT(!should_remember_thinking_checkpoint(&r, &st, "length"));
+    r.model_syntax = SERVER_MODEL_SYNTAX_GLM;
+    TEST_ASSERT(should_remember_thinking_checkpoint(&r, &st, "stop"));
+    r.api = API_RESPONSES;
     TEST_ASSERT(!should_remember_thinking_checkpoint(&r, &st, "stop"));
+    r.api = API_ANTHROPIC;
+    TEST_ASSERT(!should_remember_thinking_checkpoint(&r, &st, "stop"));
+    r.api = API_OPENAI;
     r.model_syntax = SERVER_MODEL_SYNTAX_QWEN;
     r.prompt_preserves_reasoning = true;
     TEST_ASSERT(should_remember_thinking_checkpoint(&r, &st, "stop"));
@@ -21729,6 +25052,118 @@ static void test_kv_cache_chat_anchor_ignores_multiturn_tail(void) {
     ds4_tokens_free(&prompt);
 }
 
+static void test_image_prefix_anchor_chatml_uses_last_im_start_before_image(void) {
+    const int im_start = 9003;
+    ds4_tokens prompt = {0};
+    ds4_tokens_push(&prompt, im_start); /* system */
+    ds4_tokens_push(&prompt, 1);
+    ds4_tokens_push(&prompt, 2);
+    ds4_tokens_push(&prompt, 3);
+    ds4_tokens_push(&prompt, im_start); /* user message holding the image */
+    ds4_tokens_push(&prompt, 4);
+    ds4_tokens_push(&prompt, 5);        /* first image token */
+    ds4_tokens_push(&prompt, 6);
+    ds4_tokens_push(&prompt, im_start); /* after the image: not a boundary */
+    ds4_tokens_push(&prompt, 7);
+    TEST_ASSERT(image_prefix_anchor_pos(&prompt, 6, -1, -1, im_start, 4) == 4);
+    TEST_ASSERT(image_prefix_anchor_pos(&prompt, 6, -1, -1, im_start, 5) == 0);
+    /* An image inside the system message leaves no prefix to snapshot. */
+    TEST_ASSERT(image_prefix_anchor_pos(&prompt, 4, -1, -1, im_start, 0) == 0);
+    /* The boundary is the marker itself, so an image right after it works. */
+    TEST_ASSERT(image_prefix_anchor_pos(&prompt, 5, -1, -1, im_start, 1) == 4);
+    ds4_tokens_free(&prompt);
+}
+
+static void test_image_prefix_anchor_role_tokens_use_last_user(void) {
+    const int user = 9001;
+    const int assistant = 9002;
+    const int im_start = 9003;
+    ds4_tokens prompt = {0};
+    ds4_tokens_push(&prompt, 1);         /* BOS / system */
+    ds4_tokens_push(&prompt, 2);
+    ds4_tokens_push(&prompt, user);      /* scaffolding user item */
+    ds4_tokens_push(&prompt, 3);
+    ds4_tokens_push(&prompt, im_start);  /* ignored when role tokens exist */
+    ds4_tokens_push(&prompt, user);      /* message holding the image */
+    ds4_tokens_push(&prompt, 4);
+    ds4_tokens_push(&prompt, 5);         /* first image token */
+    ds4_tokens_push(&prompt, assistant);
+    TEST_ASSERT(image_prefix_anchor_pos(&prompt, 7, user, assistant, im_start, 2) == 5);
+    TEST_ASSERT(image_prefix_anchor_pos(&prompt, 7, user, assistant, -1, 2) == 5);
+
+    /* The scan stops at the first assistant marker, as the disk cache does. */
+    ds4_tokens multi = {0};
+    ds4_tokens_push(&multi, 1);
+    ds4_tokens_push(&multi, 2);
+    ds4_tokens_push(&multi, user);       /* first task */
+    ds4_tokens_push(&multi, 3);
+    ds4_tokens_push(&multi, assistant);
+    ds4_tokens_push(&multi, 4);
+    ds4_tokens_push(&multi, user);       /* later turn with the image */
+    ds4_tokens_push(&multi, 5);
+    TEST_ASSERT(image_prefix_anchor_pos(&multi, 7, user, assistant, -1, 2) == 2);
+    TEST_ASSERT(image_prefix_anchor_pos(&multi, 7, user, assistant, -1, 3) == 0);
+
+    ds4_tokens_free(&prompt);
+    ds4_tokens_free(&multi);
+}
+
+static void test_image_prefix_anchor_without_marker_is_zero(void) {
+    ds4_tokens prompt = {0};
+    for (int i = 1; i <= 8; i++) ds4_tokens_push(&prompt, i);
+    TEST_ASSERT(image_prefix_anchor_pos(&prompt, 6, 9001, 9002, 9003, 0) == 0);
+    TEST_ASSERT(image_prefix_anchor_pos(&prompt, 6, -1, -1, 9003, 0) == 0);
+    TEST_ASSERT(image_prefix_anchor_pos(&prompt, 6, -1, -1, -1, 0) == 0);
+    TEST_ASSERT(image_prefix_anchor_pos(NULL, 6, -1, -1, 9003, 0) == 0);
+    ds4_tokens_free(&prompt);
+}
+
+static void test_kv_cache_cold_target_bounds_long_qwen_prompts(void) {
+    kv_disk_cache kc = {0};
+    kc.enabled = true;
+    kc.opt = kv_cache_default_options();
+    ds4_tokens prompt = {0};
+    for (int i = 0; i < 34618; i++) ds4_tokens_push(&prompt, 1);
+    /* Qwen has no single-token user/assistant IDs. SAM's next request
+     * diverges around 29k; the cold snapshot must precede that point. */
+    TEST_ASSERT(kv_cache_cold_store_target(&kc, &prompt, -1, -1) == 28672);
+    TEST_ASSERT(kv_cache_cold_store_target(&kc, &prompt, -1, -1) < 29086);
+    kc.opt.cold_max_tokens = 0;
+    TEST_ASSERT(kv_cache_cold_store_target(&kc, &prompt, -1, -1) == 0);
+    kc.opt.cold_max_tokens = kc.opt.min_tokens - 1;
+    TEST_ASSERT(kv_cache_cold_store_target(&kc, &prompt, -1, -1) == 0);
+    kc.opt = kv_cache_default_options();
+    kc.enabled = false;
+    TEST_ASSERT(kv_cache_cold_store_target(&kc, &prompt, -1, -1) == 0);
+    kc.enabled = true;
+    TEST_ASSERT(kv_cache_cold_store_target(&kc, NULL, -1, -1) == 0);
+    prompt.len = kc.opt.min_tokens - 1;
+    TEST_ASSERT(kv_cache_cold_store_target(&kc, &prompt, -1, -1) == 0);
+    prompt.len = 8000;
+    TEST_ASSERT(kv_cache_cold_store_target(&kc, &prompt, -1, -1) ==
+                kv_cache_store_len(&kc, prompt.len));
+    prompt.len = 34618;
+    ds4_tokens_free(&prompt);
+}
+
+static void test_kv_cache_cold_target_preserves_only_bounded_chat_anchor(void) {
+    const int user = 9001, assistant = 9002;
+    kv_disk_cache kc = {0};
+    kc.enabled = true;
+    kc.opt = kv_cache_default_options();
+    ds4_tokens prompt = {0};
+    for (int i = 0; i < 34000; i++) ds4_tokens_push(&prompt, 1);
+    prompt.v[12000] = user;
+    prompt.v[33000] = assistant;
+    TEST_ASSERT(kv_cache_cold_store_target(&kc, &prompt, user, assistant) == 12000);
+    prompt.v[31000] = user;
+    TEST_ASSERT(kv_cache_cold_store_target(&kc, &prompt, user, assistant) == 28672);
+    kc.opt.boundary_align_tokens = 0;
+    kc.opt.boundary_trim_tokens = 0;
+    TEST_ASSERT(kv_cache_cold_store_target(&kc, &prompt, user, assistant) == 30000);
+    ds4_tokens_free(&prompt);
+}
+
 static void test_kv_cache_continued_uses_aligned_frontiers(void) {
     kv_disk_cache kc = {0};
     kc.enabled = true;
@@ -21813,10 +25248,11 @@ static void test_kv_stub_file(const char *dir, const char *sha,
     free(path);
 }
 
-static void test_kv_text_stub_file_model(const char *dir, const char *text,
-                                         uint8_t model_id, uint8_t reason,
-                                         uint32_t tokens,
-                                         uint64_t payload_bytes) {
+static void test_kv_text_stub_file_used(const char *dir, const char *text,
+                                        uint8_t model_id, uint8_t reason,
+                                        uint32_t tokens, uint32_t hits,
+                                        uint64_t created_at, uint64_t last_used,
+                                        uint64_t payload_bytes) {
     char sha[41];
     sha1_bytes_hex(text, strlen(text), sha);
     char name[44];
@@ -21830,8 +25266,8 @@ static void test_kv_text_stub_file_model(const char *dir, const char *text,
     }
 
     uint8_t h[KV_CACHE_FIXED_HEADER];
-    ds4_kvstore_fill_header(h, model_id, 2, reason, 0, tokens, 0,
-                            32768, 100, 100, payload_bytes);
+    ds4_kvstore_fill_header(h, model_id, 2, reason, 0, tokens, hits,
+                            32768, created_at, last_used, payload_bytes);
     uint8_t text_len[4];
     le_put32(text_len, (uint32_t)strlen(text));
     TEST_ASSERT(fwrite(h, 1, sizeof(h), fp) == sizeof(h));
@@ -21844,10 +25280,79 @@ static void test_kv_text_stub_file_model(const char *dir, const char *text,
     free(path);
 }
 
+static void test_kv_text_stub_file_model(const char *dir, const char *text,
+                                         uint8_t model_id, uint8_t reason,
+                                         uint32_t tokens,
+                                         uint64_t payload_bytes) {
+    test_kv_text_stub_file_used(dir, text, model_id, reason, tokens, 0,
+                                100, 100, payload_bytes);
+}
+
 static void test_kv_text_stub_file(const char *dir, const char *text,
                                    uint8_t reason,
                                    uint32_t tokens, uint64_t payload_bytes) {
     test_kv_text_stub_file_model(dir, text, 0, reason, tokens, payload_bytes);
+}
+
+static char test_kv_lookup_log_last[512];
+static void test_kv_lookup_log(void *ud, ds4_kvstore_log_type type, const char *msg) {
+    (void)ud; (void)type;
+    if (strstr(msg, "lookup skipped longer entry")) {
+        snprintf(test_kv_lookup_log_last, sizeof(test_kv_lookup_log_last), "%s", msg);
+    }
+}
+
+/* Issue #1053 asked for a log line explaining why a checkpoint was not hit.
+ * A longer entry whose key diverges from the prompt is reported with the
+ * byte offset of the divergence; shorter unrelated entries stay silent. */
+static void test_kv_cache_lookup_logs_diverging_longer_entry(void) {
+    char tmpl[] = "/tmp/ds4-kv-text-diverge-test.XXXXXX";
+    char *dir = mkdtemp(tmpl);
+    TEST_ASSERT(dir != NULL);
+    if (!dir) return;
+
+    const char *hit_text = "<|user|>hi<|assistant|>";
+    /* a visible key that kept the sampled reasoning, as on main */
+    const char *stale_text = "<|user|>hi<|assistant|><think>hidden</think>ok<|user|>more";
+    test_kv_text_stub_file(dir, hit_text, KV_REASON_COLD, 512, 0);
+    test_kv_text_stub_file(dir, stale_text, KV_REASON_SHUTDOWN, 900, 0);
+
+    kv_disk_cache kc = {0};
+    kc.enabled = true;
+    kc.dir = xstrdup(dir);
+    kc.opt = kv_cache_default_options();
+    kc.log = test_kv_lookup_log;
+
+    test_kv_lookup_log_last[0] = '\0';
+    const char *prompt = "<|user|>hi<|assistant|><think></think>ok<|user|>more<|assistant|>";
+    int idx = kv_cache_find_text_prefix(&kc, prompt, 2, 32768);
+    TEST_ASSERT(idx >= 0 && kc.entry[idx].tokens == 512);
+    TEST_ASSERT(strstr(test_kv_lookup_log_last, "tokens=900") != NULL);
+    TEST_ASSERT(strstr(test_kv_lookup_log_last, "key-diverges-at-byte=30") != NULL);
+    TEST_ASSERT(strstr(test_kv_lookup_log_last, "key_text=\"") != NULL);
+    TEST_ASSERT(strstr(test_kv_lookup_log_last, "<think>hidden") != NULL);
+    TEST_ASSERT(strstr(test_kv_lookup_log_last, "<think></think>ok") != NULL);
+
+    /* the longer entry is the hit: nothing to explain */
+    test_kv_lookup_log_last[0] = '\0';
+    const char *prompt2 = "<|user|>hi<|assistant|><think>hidden</think>ok<|user|>more<|assistant|>";
+    idx = kv_cache_find_text_prefix(&kc, prompt2, 2, 32768);
+    TEST_ASSERT(idx >= 0 && kc.entry[idx].tokens == 900);
+    TEST_ASSERT(test_kv_lookup_log_last[0] == '\0');
+
+    kv_cache_close(&kc);
+    char sha[41], name[44];
+    sha1_bytes_hex(hit_text, strlen(hit_text), sha);
+    snprintf(name, sizeof(name), "%.40s.kv", sha);
+    char *path = path_join(dir, name);
+    unlink(path);
+    free(path);
+    sha1_bytes_hex(stale_text, strlen(stale_text), sha);
+    snprintf(name, sizeof(name), "%.40s.kv", sha);
+    path = path_join(dir, name);
+    unlink(path);
+    free(path);
+    rmdir(dir);
 }
 
 static void test_kv_cache_lookup_uses_longest_text_prefix(void) {
@@ -21858,8 +25363,14 @@ static void test_kv_cache_lookup_uses_longest_text_prefix(void) {
 
     const char *short_text = "transcript prefix";
     const char *long_text = "transcript prefix with sampled token bytes";
+    /* Longer than the match but not a prefix, and a match in between: the
+     * single running hash must finalize correctly at every length. */
+    const char *other_text = "transcript prefix with sampled token bytes and another tail";
+    const char *mid_text = "transcript prefix with";
     test_kv_text_stub_file(dir, short_text, KV_REASON_COLD, 512, 0);
     test_kv_text_stub_file(dir, long_text, KV_REASON_COLD, 768, 0);
+    test_kv_text_stub_file(dir, other_text, KV_REASON_COLD, 900, 0);
+    test_kv_text_stub_file(dir, mid_text, KV_REASON_COLD, 600, 0);
 
     kv_disk_cache kc = {0};
     kc.enabled = true;
@@ -21873,20 +25384,19 @@ static void test_kv_cache_lookup_uses_longest_text_prefix(void) {
     TEST_ASSERT(idx >= 0 && kc.entry[idx].tokens == 768);
     TEST_ASSERT(idx >= 0 && kc.entry[idx].text_bytes == strlen(long_text));
     TEST_ASSERT(kv_cache_find_text_prefix(&kc, "transcript prefiX", 2, 32768) < 0);
+    idx = kv_cache_find_text_prefix(&kc, "transcript prefix with sampled", 2, 32768);
+    TEST_ASSERT(idx >= 0 && kc.entry[idx].text_bytes == strlen(mid_text));
 
     kv_cache_close(&kc);
-    char short_sha[41], long_sha[41];
-    sha1_bytes_hex(short_text, strlen(short_text), short_sha);
-    sha1_bytes_hex(long_text, strlen(long_text), long_sha);
-    char short_name[44], long_name[44];
-    snprintf(short_name, sizeof(short_name), "%.40s.kv", short_sha);
-    snprintf(long_name, sizeof(long_name), "%.40s.kv", long_sha);
-    char *short_path = path_join(dir, short_name);
-    char *long_path = path_join(dir, long_name);
-    unlink(short_path);
-    unlink(long_path);
-    free(short_path);
-    free(long_path);
+    const char *texts[] = {short_text, long_text, other_text, mid_text};
+    for (size_t i = 0; i < sizeof(texts) / sizeof(texts[0]); i++) {
+        char sha[41], name[44];
+        sha1_bytes_hex(texts[i], strlen(texts[i]), sha);
+        snprintf(name, sizeof(name), "%.40s.kv", sha);
+        char *path = path_join(dir, name);
+        unlink(path);
+        free(path);
+    }
     rmdir(dir);
 }
 
@@ -22098,6 +25608,433 @@ static void test_kv_tool_map_restores_before_prompt_render(void) {
     rmdir(dir);
 }
 
+/* Trailer eligibility must cover every supported tool syntax. */
+typedef struct {
+    size_t len[4];
+    void *data[4];
+    int count, limit;
+} rax_prefix_test;
+
+static int test_collect_rax_prefix(void *data, size_t len, void *arg) {
+    rax_prefix_test *seen = arg;
+    TEST_ASSERT(seen->count < 4);
+    if (seen->count < 4) {
+        seen->len[seen->count] = len;
+        seen->data[seen->count++] = data;
+    }
+    return !seen->limit || seen->count < seen->limit;
+}
+
+static void test_rax_prefix_walk_for_tool_map(void) {
+    rax *rt = raxNew();
+    TEST_ASSERT(rt != NULL);
+    if (!rt) return;
+    TEST_ASSERT(raxInsert(rt, (unsigned char *)"", 0, NULL, NULL));
+    TEST_ASSERT(raxInsert(rt, (unsigned char *)"a", 1, (void *)1, NULL));
+    TEST_ASSERT(raxInsert(rt, (unsigned char *)"abc", 3, (void *)3, NULL));
+    TEST_ASSERT(raxInsert(rt, (unsigned char *)"abd", 3, (void *)4, NULL));
+    rax_prefix_test seen = {0};
+    TEST_ASSERT(raxFindPrefixes(rt, (const unsigned char *)"abcTAIL", 7,
+                                test_collect_rax_prefix, &seen));
+    TEST_ASSERT(seen.count == 3 && seen.len[0] == 0 && seen.data[0] == NULL);
+    TEST_ASSERT(seen.len[1] == 1 && seen.data[1] == (void *)1);
+    TEST_ASSERT(seen.len[2] == 3 && seen.data[2] == (void *)3);
+    seen = (rax_prefix_test){.limit = 1};
+    TEST_ASSERT(!raxFindPrefixes(rt, (const unsigned char *)"abcTAIL", 7,
+                                 test_collect_rax_prefix, &seen));
+    TEST_ASSERT(seen.count == 1);
+    /* Exercise compressed edges split at the 16-bit node-size boundary. */
+    char *long_key = xmalloc(100001);
+    memset(long_key, 'x', 100000);
+    long_key[100000] = '\0';
+    TEST_ASSERT(raxInsert(rt, (unsigned char *)long_key, 100000, (void *)5, NULL));
+    TEST_ASSERT(raxInsert(rt, (unsigned char *)long_key, 1000, (void *)6, NULL));
+    seen = (rax_prefix_test){0};
+    TEST_ASSERT(raxFindPrefixes(rt, (unsigned char *)long_key, 100000,
+                                test_collect_rax_prefix, &seen));
+    TEST_ASSERT(seen.count == 3 && seen.len[1] == 1000 && seen.len[2] == 100000);
+    seen = (rax_prefix_test){0};
+    TEST_ASSERT(raxFindPrefixes(rt, (unsigned char *)long_key, 999,
+                                test_collect_rax_prefix, &seen));
+    TEST_ASSERT(seen.count == 1);
+    free(long_key);
+    raxFree(rt);
+}
+
+static void test_kv_tool_map_measures_qwen_tool_call_text(void) {
+    const char *qwen =
+        "\n\n" QWEN_TOOL_CALL_START "\n<function=bash>\n"
+        "<parameter=command>\necho qwen\n</parameter>\n"
+        "</function>\n" QWEN_TOOL_CALL_END;
+    const char *glm =
+        QWEN_TOOL_CALL_START "get_weather<arg_key>city</arg_key>"
+        "<arg_value>Paris</arg_value>" QWEN_TOOL_CALL_END;
+    const char *plural = "\n\n<tool_calls>\n{\"name\":\"bash\"}\n</tool_calls>";
+    const char *ds4 = "\n\n" DS4_TOOL_CALLS_START "\n" DS4_TOOL_CALLS_END;
+    const char *ds41 = "\n\n" DS41_TOOL_CALLS_START "\n" DS41_TOOL_CALLS_END;
+    const char *blockless = "no tool blocks in this text";
+
+    server src = {0};
+    pthread_mutex_init(&src.tool_mu, NULL);
+    tool_memory_put(&src, "call_qwen", qwen);
+    tool_memory_put(&src, "call_glm", glm);
+    tool_memory_put(&src, "call_plural", plural);
+    tool_memory_put(&src, "call_ds4", ds4);
+    tool_memory_put(&src, "call_ds41", ds41);
+
+    const struct { const char *what; const char *text; } cases[] = {
+        {"qwen <tool_call>", qwen},
+        {"glm <tool_call>", glm},
+        {"plural <tool_calls>", plural},
+        {"ds4 dsml", ds4},
+        {"ds41 dsml", ds41},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        uint64_t bytes = 0;
+        TEST_ASSERT(kv_tool_map_serialized_size(&src, cases[i].text, &bytes));
+        TEST_ASSERT(bytes > 0);
+    }
+    uint64_t zero = 1;
+    TEST_ASSERT(kv_tool_map_serialized_size(&src, blockless, &zero));
+    TEST_ASSERT(zero == 0);
+
+    /* The singular and plural forms are distinct; preserve legacy trailers. */
+    FILE *fp = tmpfile();
+    TEST_ASSERT(fp != NULL);
+    uint64_t written = 0;
+    TEST_ASSERT(kv_tool_map_write(&src, fp, plural, &written));
+    TEST_ASSERT(written > 0);
+    rewind(fp);
+    server dst = {0};
+    pthread_mutex_init(&dst.tool_mu, NULL);
+    TEST_ASSERT(kv_tool_map_load_from_pos(&dst, fp, NULL) == 1);
+    chat_msgs msgs = {0};
+    chat_msg a = {0};
+    a.role = xstrdup("assistant");
+    tool_call tc = {.id = xstrdup("call_plural"), .name = xstrdup("bash"),
+                    .arguments = xstrdup("{}")};
+    tool_calls_push(&a.calls, tc);
+    chat_msgs_push(&msgs, a);
+    tool_replay_stats stats = {0};
+    tool_memory_attach_to_messages(&dst, &msgs, &stats);
+    TEST_ASSERT(stats.disk == 1);
+    TEST_ASSERT(msgs.v[0].calls.raw_tool_text != NULL);
+    TEST_ASSERT(!strcmp(msgs.v[0].calls.raw_tool_text, plural));
+
+    chat_msgs_free(&msgs);
+    if (fp) fclose(fp);
+
+    tool_memory_free(&src.tool_mem);
+    tool_memory_free(&dst.tool_mem);
+    pthread_mutex_destroy(&src.tool_mu);
+    pthread_mutex_destroy(&dst.tool_mu);
+}
+
+static void test_kv_tool_map_whitespace_variants(void) {
+    const char *body = "<tool_call>\n<function=bash>\n<parameter=command>\necho stable\n"
+                       "</parameter>\n</function>\n</tool_call>";
+    const char *leading[] = {"", "\n", "\n\n", " \n"};
+    server src = {0}, dst = {0};
+    pthread_mutex_init(&src.tool_mu, NULL);
+    pthread_mutex_init(&dst.tool_mu, NULL);
+    chat_msgs msgs = {0};
+    for (int i = 0; i < 4; i++) {
+        buf generated = {0};
+        buf_puts(&generated, leading[i]);
+        buf_puts(&generated, body);
+        char *text = buf_take(&generated), *content = NULL, *reasoning = NULL;
+        tool_calls calls = {0};
+        TEST_ASSERT(parse_generated_message_ex_for_syntax(
+            SERVER_MODEL_SYNTAX_QWEN, text, false, &content, &reasoning, &calls));
+        TEST_ASSERT(calls.len == 1);
+        assign_tool_call_ids(&src, &calls, API_OPENAI);
+        tool_memory_remember(&src, &calls);
+        free(calls.raw_tool_text);
+        calls.raw_tool_text = NULL;
+        chat_msg a = {.role = xstrdup("assistant"), .calls = calls};
+        chat_msgs_push(&msgs, a);
+        free(content); free(reasoning); free(text);
+    }
+    buf checkpoint = {0};
+    buf_puts(&checkpoint, "\n\n");
+    buf_puts(&checkpoint, body);
+    char *text = buf_take(&checkpoint);
+    for (int phase = 0; phase < 2; phase++) {
+        if (phase) {
+            /* Exercise removal of both the body-index head and a non-head
+             * variant. Exact bytes, refs, and shared identities must survive. */
+            const char *other = "<tool_call>\n<function=other>\n</function>\n</tool_call>";
+            tool_memory_put(&src, msgs.v[0].calls.v[0].id, other);
+            tool_memory_put(&src, msgs.v[2].calls.v[0].id, other);
+            tool_memory_free(&dst.tool_mem);
+        }
+        FILE *fp = tmpfile();
+        TEST_ASSERT(fp != NULL);
+        if (!fp) break;
+        uint64_t measured = 0, written = 0;
+        TEST_ASSERT(kv_tool_map_serialized_size(&src, text, &measured));
+        TEST_ASSERT(kv_tool_map_write(&src, fp, text, &written));
+        TEST_ASSERT(measured == written && written == (uint64_t)ftell(fp));
+        rewind(fp);
+        int expected = phase ? 1 : 3;
+        TEST_ASSERT(kv_tool_map_load_from_pos(&dst, fp, NULL) == expected);
+        fclose(fp);
+        for (int i = 0; i < msgs.len; i++) {
+            free(msgs.v[i].calls.raw_tool_text);
+            msgs.v[i].calls.raw_tool_text = NULL;
+        }
+        tool_replay_stats stats = {0};
+        tool_memory_attach_to_messages(&dst, &msgs, &stats);
+        TEST_ASSERT(stats.disk == expected && stats.canonical == 4 - expected);
+        TEST_ASSERT(msgs.v[1].calls.raw_tool_text && msgs.v[1].calls.raw_tool_text[0] == '\n');
+        TEST_ASSERT(msgs.v[3].calls.raw_tool_text == NULL);
+    }
+    free(text);
+    chat_msgs_free(&msgs);
+    tool_memory_free(&src.tool_mem);
+    tool_memory_free(&dst.tool_mem);
+
+    char *padding = xmalloc(1048577);
+    memset(padding, '\n', 1048576);
+    padding[1048576] = '\0';
+    buf raw = {0}, history = {0};
+    buf_append(&raw, padding, 65536);
+    buf_puts(&raw, body);
+    char *sampled = buf_take(&raw);
+    tool_memory_put(&src, "call_long_ws", sampled);
+    buf_puts(&history, padding);
+    buf_puts(&history, body);
+    text = buf_take(&history);
+    double t0 = now_sec();
+    uint64_t bytes = 0;
+    TEST_ASSERT(kv_tool_map_serialized_size(&src, text, &bytes) && bytes > 65536);
+    TEST_ASSERT(kv_tool_map_serialized_size(&src, padding, &bytes) && bytes == 0);
+    fprintf(stderr, "[measure] 1MiB blank run / 64KiB raw leading bytes: %.2f ms\n",
+            (now_sec() - t0) * 1000);
+    free(sampled); free(padding); free(text);
+    tool_memory_free(&src.tool_mem);
+    pthread_mutex_destroy(&src.tool_mu);
+    pthread_mutex_destroy(&dst.tool_mu);
+}
+
+static void test_kv_tool_map_large_sampled_history(void) {
+    server src = {0}, dst = {0};
+    pthread_mutex_init(&src.tool_mu, NULL);
+    pthread_mutex_init(&dst.tool_mu, NULL);
+    /* Fill the existing 100k-id bound; unrelated keys must not multiply scans. */
+    for (int i = 0; i < 99000; i++) {
+        char id[32], block[256];
+        snprintf(id, sizeof(id), "unused_%d", i);
+        snprintf(block, sizeof(block),
+                 "<tool_call>\n<function=lookup>\n<parameter=query>\nunused-%d\n"
+                 "</parameter>\n</function>\n</tool_call>", i);
+        tool_memory_put(&src, id, block);
+    }
+    buf history = {0};
+    chat_msgs msgs = {0};
+    for (int i = 0; i < 500; i++) {
+        buf sampled = {0};
+        buf_printf(&sampled, "\n <tool_call>\n<function=bash>\n<parameter=command>\nrecord-%d\n", i);
+        for (int j = 0; j < 16; j++)
+            buf_puts(&sampled, "# inventory: harbor cargo, weather, dates and routine arrivals\n");
+        buf_puts(&sampled, "printf '</tool_call>'\n</parameter>\n</function>\n</tool_call>\n"
+                           "<tool_call>\n<function=read>\n<parameter=path>\n/tmp/record\n"
+                           "</parameter>\n</function>\n</tool_call>\n \t");
+        char *generated = buf_take(&sampled);
+        tool_calls calls = {0};
+        char *content = NULL, *reasoning = NULL;
+        TEST_ASSERT(parse_generated_message_ex_for_syntax(
+            SERVER_MODEL_SYNTAX_QWEN, generated, false, &content, &reasoning, &calls));
+        TEST_ASSERT(calls.len == 2 && calls.raw_tool_text != NULL);
+        free(content);
+        free(reasoning);
+        assign_tool_call_ids(&src, &calls, API_OPENAI);
+        tool_memory_remember(&src, &calls);
+        if (calls.raw_tool_text) {
+            buf_puts(&history, calls.raw_tool_text);
+            if (i % 37 == 0) buf_puts(&history, calls.raw_tool_text);
+        }
+        free(calls.raw_tool_text);
+        calls.raw_tool_text = NULL;
+        chat_msg a = {.role = xstrdup("assistant"), .calls = calls};
+        chat_msgs_push(&msgs, a);
+        free(generated);
+    }
+    char *text = buf_take(&history);
+    double t0 = now_sec();
+    uint64_t measured = 0, written = 0;
+    TEST_ASSERT(kv_tool_map_serialized_size(&src, text, &measured));
+    double measure_ms = (now_sec() - t0) * 1000;
+    FILE *fp = tmpfile();
+    TEST_ASSERT(fp != NULL);
+    if (fp) {
+        t0 = now_sec();
+        TEST_ASSERT(kv_tool_map_write(&src, fp, text, &written));
+        TEST_ASSERT(measured == written && written == (uint64_t)ftell(fp));
+        double write_ms = (now_sec() - t0) * 1000;
+        rewind(fp);
+        TEST_ASSERT(kv_tool_map_load_from_pos(&dst, fp, NULL) == 1000);
+        tool_replay_stats stats = {0};
+        tool_memory_attach_to_messages(&dst, &msgs, &stats);
+        TEST_ASSERT(stats.disk == 500 && stats.canonical == 0 && stats.missing_ids == 0);
+        fprintf(stderr, "[measure] 100k-id map, 500 sampled two-call spans: text=%zu "
+                "trailer=%llu measure=%.2f ms write=%.2f ms\n", strlen(text),
+                (unsigned long long)written, measure_ms, write_ms);
+        fclose(fp);
+    }
+    free(text);
+    chat_msgs_free(&msgs);
+    tool_memory_free(&src.tool_mem);
+    tool_memory_free(&dst.tool_mem);
+    pthread_mutex_destroy(&src.tool_mu);
+    pthread_mutex_destroy(&dst.tool_mu);
+}
+
+static void kv_tool_map_round_trip_case(server_model_syntax syntax,
+                                        const char *generated, int expected_calls,
+                                        const char *prefix, const char *suffix) {
+    char *content = NULL, *reasoning = NULL;
+    tool_calls calls = {0};
+    TEST_ASSERT(parse_generated_message_ex_for_syntax(
+        syntax, generated, false, &content, &reasoning, &calls));
+    TEST_ASSERT(calls.len == expected_calls);
+    free(content);
+    free(reasoning);
+    if (!calls.len || !calls.raw_tool_text) {
+        tool_calls_free(&calls);
+        return;
+    }
+    char tmpl[] = "/tmp/ds4-kv-replay-test.XXXXXX";
+    char *dir = mkdtemp(tmpl);
+    TEST_ASSERT(dir != NULL);
+    if (!dir) {
+        tool_calls_free(&calls);
+        return;
+    }
+
+    server src = {0}, dst = {0};
+    pthread_mutex_init(&src.tool_mu, NULL);
+    pthread_mutex_init(&dst.tool_mu, NULL);
+    /* Use the sample-time path, including whole multi-call raw spans. */
+    assign_tool_call_ids(&src, &calls, API_OPENAI);
+    tool_memory_remember(&src, &calls);
+    char *raw = xstrdup(calls.raw_tool_text);
+    buf checkpoint = {0};
+    buf_puts(&checkpoint, prefix);
+    buf_puts(&checkpoint, raw);
+    buf_puts(&checkpoint, suffix);
+    char *text = buf_take(&checkpoint);
+
+    char *path = path_join(dir, "4444444444444444444444444444444444444444.kv");
+    uint64_t estimated = 0;
+    TEST_ASSERT(kv_tool_map_serialized_size(&src, text, &estimated));
+    TEST_ASSERT(estimated > 0);
+    FILE *fp = fopen(path, "wb");
+    TEST_ASSERT(fp != NULL);
+    if (fp) {
+        uint8_t h[KV_CACHE_FIXED_HEADER], text_len[4];
+        kv_fill_header(h, 2, KV_REASON_CONTINUED,
+                       estimated ? KV_EXT_TOOL_MAP : 0,
+                       512, 0, 32768, 100, 100, 0);
+        le_put32(text_len, (uint32_t)strlen(text));
+        TEST_ASSERT(fwrite(h, 1, sizeof(h), fp) == sizeof(h));
+        TEST_ASSERT(fwrite(text_len, 1, sizeof(text_len), fp) == sizeof(text_len));
+        TEST_ASSERT(fwrite(text, 1, strlen(text), fp) == strlen(text));
+        long before = ftell(fp);
+        uint64_t written = 0;
+        TEST_ASSERT(kv_tool_map_write(&src, fp, text, &written));
+        TEST_ASSERT(written == estimated);
+        TEST_ASSERT((uint64_t)(ftell(fp) - before) == written);
+        TEST_ASSERT(fclose(fp) == 0);
+    }
+
+    dst.kv.enabled = true;
+    dst.kv.dir = xstrdup(dir);
+    dst.kv.opt = kv_cache_default_options();
+    /* A client replays ids/arguments, not sampled raw bytes. */
+    free(calls.raw_tool_text);
+    calls.raw_tool_text = NULL;
+    chat_msgs msgs = {0};
+    chat_msg a = {.role = xstrdup("assistant"), .calls = calls};
+    chat_msgs_push(&msgs, a);
+    kv_cache_restore_tool_memory_for_messages(&dst, &msgs);
+    tool_replay_stats stats = {0};
+    tool_memory_attach_to_messages(&dst, &msgs, &stats);
+    TEST_ASSERT(stats.disk == 1);
+    TEST_ASSERT(stats.canonical == 0);
+    TEST_ASSERT(stats.missing_ids == 0);
+    TEST_ASSERT(msgs.v[0].calls.raw_tool_text != NULL);
+    if (msgs.v[0].calls.raw_tool_text)
+        TEST_ASSERT(!strcmp(msgs.v[0].calls.raw_tool_text, raw));
+    char *prompt = render_chat_prompt_text_for_syntax(
+        syntax, &msgs, NULL, NULL, DS4_THINK_HIGH);
+    TEST_ASSERT(prompt && strstr(prompt, raw));
+
+    free(prompt);
+    free(raw);
+    free(text);
+    chat_msgs_free(&msgs);
+    kv_cache_close(&dst.kv);
+    tool_memory_free(&src.tool_mem);
+    tool_memory_free(&dst.tool_mem);
+    pthread_mutex_destroy(&src.tool_mu);
+    pthread_mutex_destroy(&dst.tool_mu);
+    unlink(path);
+    free(path);
+    rmdir(dir);
+}
+
+static void test_kv_tool_map_restores_qwen_and_glm_ids_before_prompt_render(void) {
+    const char *qwen =
+        "\n\n<tool_call>\n<function=bash>\n"
+        "<parameter=command>\necho exact\n</parameter>\n"
+        "</function>\n</tool_call>";
+    kv_tool_map_round_trip_case(SERVER_MODEL_SYNTAX_QWEN, qwen, 1, "", "");
+    const char *glm =
+        "<tool_call>get_weather<arg_key>city</arg_key>"
+        "<arg_value>Paris</arg_value></tool_call>";
+    kv_tool_map_round_trip_case(SERVER_MODEL_SYNTAX_GLM, glm, 1, "", "");
+
+    const char *two_calls =
+        "\n\n<tool_call>\n<function=bash>\n<parameter=command>\npwd\n"
+        "</parameter>\n</function>\n</tool_call>\n"
+        "<tool_call>\n<function=read>\n<parameter=path>\n/tmp/x\n"
+        "</parameter>\n</function>\n</tool_call>";
+    kv_tool_map_round_trip_case(SERVER_MODEL_SYNTAX_QWEN, two_calls, 2, "", "");
+    kv_tool_map_round_trip_case(SERVER_MODEL_SYNTAX_QWEN, two_calls, 2, two_calls, "");
+    const char *qwen_spaces =
+        "\n <tool_call>\n<function=bash>\n<parameter=command>\npwd\n"
+        "</parameter>\n</function>\n</tool_call>\n \t";
+    kv_tool_map_round_trip_case(SERVER_MODEL_SYNTAX_QWEN, qwen_spaces, 1, "\n\n   ", "tail");
+    const char *qwen_literal =
+        "<tool_call>\n<function=bash>\n<parameter=command>\n"
+        "printf '</tool_call> <tool_call> </function>'\n"
+        "</parameter>\n</function>\n</tool_call>";
+    kv_tool_map_round_trip_case(SERVER_MODEL_SYNTAX_QWEN, qwen_literal, 1, "", "");
+    const char *glm_two =
+        "\n\n<tool_call>get_weather<arg_key>city</arg_key>"
+        "<arg_value>Paris</arg_value></tool_call>\n"
+        "<tool_call>get_weather<arg_key>city</arg_key>"
+        "<arg_value>Oslo</arg_value></tool_call>\n \t";
+    kv_tool_map_round_trip_case(SERVER_MODEL_SYNTAX_GLM, glm_two, 2, "", "tail");
+    const char *glm_literal =
+        "<tool_call>get_weather<arg_key>city</arg_key>"
+        "<arg_value>literal </tool_call> Paris</arg_value></tool_call>";
+    kv_tool_map_round_trip_case(SERVER_MODEL_SYNTAX_GLM, glm_literal, 1, "", "");
+    const char *dsml =
+        "\n\n<｜DSML｜tool_calls>\n<｜DSML｜invoke name=\"bash\">\n"
+        "<｜DSML｜parameter name=\"command\" string=\"true\">pwd</｜DSML｜parameter>\n"
+        "</｜DSML｜invoke>\n</｜DSML｜tool_calls>";
+    /* Unknown literal tags must not consume a genuine remembered DSML block. */
+    kv_tool_map_round_trip_case(SERVER_MODEL_SYNTAX_DEEPSEEK, dsml, 1,
+                                "user mentions <tool_call>\n", "\ntool mentions </tool_call>");
+    kv_tool_map_round_trip_case(SERVER_MODEL_SYNTAX_DEEPSEEK, dsml, 1, qwen, glm);
+    const char *xml =
+        "<tool_calls><invoke name=\"bash\"><parameter name=\"command\" string=\"true\">"
+        "pwd</parameter></invoke></tool_calls>";
+    kv_tool_map_round_trip_case(SERVER_MODEL_SYNTAX_DEEPSEEK, xml, 1, "", "");
+}
+
 static void test_kv_cache_eviction_values_fresh_snapshots(void) {
     char tmpl[] = "/tmp/ds4-kv-evict-test.XXXXXX";
     char *dir = mkdtemp(tmpl);
@@ -22228,7 +26165,7 @@ static void test_kv_cache_eviction_ignores_oversize_incoming(void) {
     rmdir(dir);
 }
 
-static void test_kv_cache_eviction_prefers_superseded_continued_prefix(void) {
+static void test_kv_cache_eviction_keeps_recent_continued_prefix(void) {
     char tmpl[] = "/tmp/ds4-kv-prefix-evict-test.XXXXXX";
     char *dir = mkdtemp(tmpl);
     TEST_ASSERT(dir != NULL);
@@ -22267,8 +26204,8 @@ static void test_kv_cache_eviction_prefers_superseded_continued_prefix(void) {
     };
     kv_cache_evict(&kc, NULL, incoming_bytes, &incoming);
 
-    TEST_ASSERT(access(continued_path, F_OK) != 0);
-    TEST_ASSERT(access(cold_path, F_OK) == 0);
+    TEST_ASSERT(access(continued_path, F_OK) == 0);
+    TEST_ASSERT(access(cold_path, F_OK) != 0);
 
     kv_cache_close(&kc);
     unlink(continued_path);
@@ -22382,6 +26319,207 @@ static void test_kv_cache_eviction_decayed_hits_tie_break_by_age(void) {
     unlink(new_path);
     free(old_path);
     free(new_path);
+    rmdir(dir);
+}
+
+static char *test_kv_text_path(const char *dir, const char *text) {
+    char sha[41], name[44];
+    sha1_bytes_hex(text, strlen(text), sha);
+    snprintf(name, sizeof(name), "%.40s.kv", sha);
+    return path_join(dir, name);
+}
+
+/* Sum of the sizes of the .kv files left in dir, measured with stat so it does
+ * not depend on the cache's own bookkeeping. */
+static uint64_t test_kv_dir_bytes(const char *dir) {
+    uint64_t total = 0;
+    DIR *d = opendir(dir);
+    TEST_ASSERT(d != NULL);
+    if (!d) return 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        size_t n = strlen(de->d_name);
+        if (n < 3 || strcmp(de->d_name + n - 3, ".kv") != 0) continue;
+        char *path = path_join(dir, de->d_name);
+        struct stat st;
+        TEST_ASSERT(stat(path, &st) == 0);
+        if (stat(path, &st) == 0) total += (uint64_t)st.st_size;
+        free(path);
+    }
+    closedir(d);
+    return total;
+}
+
+/* Session switch: the main agent's evict snapshot is fresh with no hits, an
+ * older session has decayed hits that score higher, and the subagent's
+ * outgoing snapshot needs room for one eviction.  The main agent is the
+ * request about to load. */
+static void test_kv_cache_eviction_protects_checkpoint_about_to_load(void) {
+    const char *old_text = "old session transcript";
+    const char *main_text = "main agent transcript";
+    const char *sub_text = "subagent transcript";
+    const char *next_prompt = "main agent transcript\nuser: subagent result";
+    const uint64_t now = (uint64_t)time(NULL);
+    const uint64_t hour_ago = now - 3600u;
+
+    for (int protect = 1; protect >= 0; protect--) {
+        char tmpl[] = "/tmp/ds4-kv-protect-load-test.XXXXXX";
+        char *dir = mkdtemp(tmpl);
+        TEST_ASSERT(dir != NULL);
+        if (!dir) return;
+
+        test_kv_text_stub_file_used(dir, old_text, 0, KV_REASON_COLD,
+                                    2048, 3, hour_ago, hour_ago, 2048);
+        test_kv_text_stub_file_used(dir, main_text, 0, KV_REASON_EVICT,
+                                    2048, 0, now, now, 2048);
+        char *old_path = test_kv_text_path(dir, old_text);
+        char *main_path = test_kv_text_path(dir, main_text);
+
+        kv_disk_cache kc = {0};
+        kc.enabled = true;
+        kc.dir = xstrdup(dir);
+        kc.opt = kv_cache_default_options();
+        uint64_t incoming_bytes =
+            KV_CACHE_FIXED_HEADER + 4u + strlen(sub_text) + 2048u;
+        kc.budget_bytes =
+            incoming_bytes + KV_CACHE_FIXED_HEADER + 4u + strlen(old_text) + 2048u;
+        ds4_kvstore_eviction_context incoming = {
+            .text = sub_text,
+            .text_len = strlen(sub_text),
+            .model_id = 0,
+            .quant_bits = 2,
+            .ctx_size = 32768,
+            .reject_different_quant = false,
+            .protect_text = protect ? next_prompt : NULL,
+        };
+        TEST_ASSERT(kv_cache_evict(&kc, NULL, incoming_bytes, &incoming));
+        TEST_ASSERT(test_kv_dir_bytes(dir) + incoming_bytes <= kc.budget_bytes);
+
+        if (protect) {
+            TEST_ASSERT(access(main_path, F_OK) == 0);
+            TEST_ASSERT(access(old_path, F_OK) != 0);
+        } else {
+            /* Without protection the older session's hits score higher, so
+             * the main agent's snapshot is evicted: the failure this test
+             * guards against. */
+            TEST_ASSERT(access(main_path, F_OK) != 0);
+            TEST_ASSERT(access(old_path, F_OK) == 0);
+        }
+
+        kv_cache_close(&kc);
+        unlink(old_path);
+        unlink(main_path);
+        free(old_path);
+        free(main_path);
+        rmdir(dir);
+    }
+}
+
+static void test_kv_cache_eviction_protects_after_earlier_victims(void) {
+    char tmpl[] = "/tmp/ds4-kv-protect-shift-test.XXXXXX";
+    char *dir = mkdtemp(tmpl);
+    TEST_ASSERT(dir != NULL);
+    if (!dir) return;
+
+    /* Equal-length texts give equal file sizes.  readdir order is arbitrary,
+     * so first observe it, then make the last entry the protected one.  Both
+     * victims sit before it and are deleted first, which shifts its index. */
+    const char *texts[3] = {"transcript a", "transcript b", "transcript c"};
+    for (int i = 0; i < 3; i++)
+        test_kv_text_stub_file_used(dir, texts[i], 0, KV_REASON_COLD,
+                                    2048, 0, 100, 100, 2048);
+
+    kv_disk_cache kc = {0};
+    kc.enabled = true;
+    kc.dir = xstrdup(dir);
+    kc.opt = kv_cache_default_options();
+    int last = -1;
+    for (int i = 0; i < 3; i++)
+        if (kv_cache_find_text_prefix(&kc, texts[i], 2, 32768) == 2) last = i;
+    TEST_ASSERT(last >= 0);
+    if (last < 0) last = 0;
+
+    /* The protected entry is the cheapest victim: a stale, never-hit
+     * continued checkpoint.  Rewriting in place keeps the directory order. */
+    test_kv_text_stub_file_used(dir, texts[last], 0, KV_REASON_CONTINUED,
+                                2048, 0, 100, 100, 2048);
+    char protect_text[64];
+    snprintf(protect_text, sizeof(protect_text), "%s\nuser: next", texts[last]);
+
+    const char *sub_text = "subagent transcript";
+    uint64_t incoming_bytes =
+        KV_CACHE_FIXED_HEADER + 4u + strlen(sub_text) + 2048u;
+    kc.budget_bytes =
+        incoming_bytes + KV_CACHE_FIXED_HEADER + 4u + strlen(texts[last]) + 2048u;
+    ds4_kvstore_eviction_context incoming = {
+        .text = sub_text,
+        .text_len = strlen(sub_text),
+        .model_id = 0,
+        .quant_bits = 2,
+        .ctx_size = 32768,
+        .reject_different_quant = false,
+        .protect_text = protect_text,
+    };
+    TEST_ASSERT(kv_cache_evict(&kc, NULL, incoming_bytes, &incoming));
+    TEST_ASSERT(test_kv_dir_bytes(dir) + incoming_bytes <= kc.budget_bytes);
+
+    for (int i = 0; i < 3; i++) {
+        char *path = test_kv_text_path(dir, texts[i]);
+        TEST_ASSERT((access(path, F_OK) == 0) == (i == last));
+        unlink(path);
+        free(path);
+    }
+    kv_cache_close(&kc);
+    rmdir(dir);
+}
+
+static void test_kv_cache_eviction_keeps_protected_checkpoint_when_full(void) {
+    char tmpl[] = "/tmp/ds4-kv-protect-full-test.XXXXXX";
+    char *dir = mkdtemp(tmpl);
+    TEST_ASSERT(dir != NULL);
+    if (!dir) return;
+
+    const char *small_text = "small unrelated transcript";
+    const char *main_text = "main agent transcript";
+    const char *sub_text = "subagent transcript";
+    const uint64_t now = (uint64_t)time(NULL);
+    test_kv_text_stub_file_used(dir, small_text, 0, KV_REASON_COLD,
+                                1024, 0, 100, 100, 256);
+    test_kv_text_stub_file_used(dir, main_text, 0, KV_REASON_EVICT,
+                                2048, 0, now, now, 2048);
+    char *small_path = test_kv_text_path(dir, small_text);
+    char *main_path = test_kv_text_path(dir, main_text);
+
+    kv_disk_cache kc = {0};
+    kc.enabled = true;
+    kc.dir = xstrdup(dir);
+    kc.opt = kv_cache_default_options();
+    uint64_t incoming_bytes =
+        KV_CACHE_FIXED_HEADER + 4u + strlen(sub_text) + 2048u;
+    kc.budget_bytes =
+        incoming_bytes + KV_CACHE_FIXED_HEADER + 4u + strlen(main_text) + 2047u;
+    ds4_kvstore_eviction_context incoming = {
+        .text = sub_text,
+        .text_len = strlen(sub_text),
+        .model_id = 0,
+        .quant_bits = 2,
+        .ctx_size = 32768,
+        .reject_different_quant = false,
+        .protect_text = "main agent transcript\nuser: subagent result",
+    };
+    /* Even deleting every other entry cannot make room next to the
+     * protected checkpoint: report failure and delete nothing. */
+    const uint64_t bytes_before = test_kv_dir_bytes(dir);
+    TEST_ASSERT(!kv_cache_evict(&kc, NULL, incoming_bytes, &incoming));
+    TEST_ASSERT(test_kv_dir_bytes(dir) == bytes_before);
+    TEST_ASSERT(access(main_path, F_OK) == 0);
+    TEST_ASSERT(access(small_path, F_OK) == 0);
+
+    kv_cache_close(&kc);
+    unlink(small_path);
+    unlink(main_path);
+    free(small_path);
+    free(main_path);
     rmdir(dir);
 }
 
@@ -22502,6 +26640,220 @@ static void test_thinking_checkpoint_canonical_matches_future_prompt(void) {
     free(prompt_text);
     chat_msgs_free(&prefix_msgs);
     chat_msgs_free(&history_msgs);
+}
+
+/* Issue #1053: a DeepSeek tool conversation whose client omits
+ * reasoning_content.  The renderer echoes earlier assistant turns as
+ * "<think></think>content" once tool context is present, so the visible key
+ * must use that shape or nothing ever matches it. */
+static void test_thinking_visible_text_deepseek_tool_context(void) {
+    const char *tools = "[{\"type\":\"function\",\"function\":{\"name\":\"get_weather\","
+                        "\"parameters\":{\"type\":\"object\",\"properties\":{}}}}]";
+    for (int syntax_i = 0; syntax_i < 2; syntax_i++) {
+        const server_model_syntax syntax = syntax_i == 0
+            ? SERVER_MODEL_SYNTAX_DEEPSEEK : SERVER_MODEL_SYNTAX_DEEPSEEK41;
+        chat_msgs msgs = {0};
+        chat_msg user1 = {0};
+        user1.role = xstrdup("user");
+        user1.content = xstrdup("Hello there.");
+        chat_msgs_push(&msgs, user1);
+        char *prompt_text = render_chat_prompt_text_for_syntax(
+            syntax, &msgs, tools, NULL, DS4_THINK_HIGH);
+        size_t pt_len = strlen(prompt_text);
+        TEST_ASSERT(pt_len >= 7 && !memcmp(prompt_text + pt_len - 7, "<think>", 7));
+
+        request r;
+        request_init(&r, REQ_CHAT, 128);
+        r.think_mode = DS4_THINK_HIGH;
+        r.model_syntax = syntax;
+        r.has_tools = true;
+        r.prompt_preserves_reasoning = chat_history_uses_tool_context(&msgs, tools);
+        TEST_ASSERT(r.prompt_preserves_reasoning);
+        r.prompt_text = xstrdup(prompt_text);
+        const char *content = "No request detected.";
+        char *visible = build_thinking_visible_text(&r, content);
+        TEST_ASSERT(visible != NULL);
+        TEST_ASSERT(strstr(visible, "<think></think>No request detected.") != NULL);
+
+        /* what the client replays next, without reasoning_content */
+        chat_msg asst = {0};
+        asst.role = xstrdup("assistant");
+        asst.content = xstrdup(content);
+        chat_msgs_push(&msgs, asst);
+        chat_msg user2 = {0};
+        user2.role = xstrdup("user");
+        user2.content = xstrdup("What is the weather in Paris?");
+        chat_msgs_push(&msgs, user2);
+        char *future = render_chat_prompt_text_for_syntax(
+            syntax, &msgs, tools, NULL, DS4_THINK_HIGH);
+        TEST_ASSERT(strlen(future) > strlen(visible));
+        TEST_ASSERT(!memcmp(future, visible, strlen(visible)));
+
+        /* a client that does replay reasoning renders differently and must
+         * not match the visible key (exact token replay handles it) */
+        msgs.v[1].reasoning = xstrdup("hidden reasoning");
+        char *with_reasoning = render_chat_prompt_text_for_syntax(
+            syntax, &msgs, tools, NULL, DS4_THINK_HIGH);
+        TEST_ASSERT(memcmp(with_reasoning, visible, strlen(visible)) != 0);
+
+        free(with_reasoning);
+        free(future);
+        free(visible);
+        request_free(&r);
+        free(prompt_text);
+        chat_msgs_free(&msgs);
+    }
+
+    /* Without tool context the plain-chat shape "</think>content" stays. */
+    request plain;
+    request_init(&plain, REQ_CHAT, 128);
+    plain.think_mode = DS4_THINK_HIGH;
+    plain.prompt_text = xstrdup("<｜User｜>hi<｜Assistant｜><think>");
+    char *visible = build_thinking_visible_text(&plain, "yo");
+    TEST_ASSERT(visible && !strcmp(visible, "<｜User｜>hi<｜Assistant｜></think>yo<｜end▁of▁sentence｜>"));
+    free(visible);
+    request_free(&plain);
+}
+
+/* Issue #1053: DSML tool-call turn checkpoint.  The live frontier stops at the
+ * sampled tool-calls end marker; the next request echoes the turn without
+ * reasoning as "<think></think>{content}{raw DSML}<eos>".  The visible key
+ * must be a byte prefix of that, ending exactly at the raw DSML block. */
+static void test_dsml_tool_visible_checkpoint_boundary(void) {
+    const char *tools = "[{\"type\":\"function\",\"function\":{\"name\":\"bash\","
+                        "\"parameters\":{\"type\":\"object\",\"properties\":{}}}}]";
+    const server_model_syntax syntaxes[] = {
+        SERVER_MODEL_SYNTAX_DEEPSEEK, SERVER_MODEL_SYNTAX_DEEPSEEK41, SERVER_MODEL_SYNTAX_GLM,
+    };
+    for (size_t si = 0; si < sizeof(syntaxes) / sizeof(syntaxes[0]); si++) {
+        for (int with_content = 0; with_content < 2; with_content++) {
+            const server_model_syntax syntax = syntaxes[si];
+            chat_msgs msgs = {0};
+            chat_msg user = {0};
+            user.role = xstrdup("user");
+            user.content = xstrdup("run it");
+            chat_msgs_push(&msgs, user);
+            request r = {0};
+            r.kind = REQ_CHAT;
+            r.model_syntax = syntax;
+            r.think_mode = DS4_THINK_HIGH;
+            r.has_tools = true;
+            r.prompt_preserves_reasoning = true;
+            r.prompt_text = render_chat_prompt_text_for_syntax(
+                syntax, &msgs, tools, NULL, r.think_mode);
+            chat_msg assistant = {0};
+            assistant.role = xstrdup("assistant");
+            assistant.content = xstrdup(with_content ? "Running." : "");
+            tool_call call = {0};
+            call.name = xstrdup("bash");
+            call.arguments = xstrdup("{}");
+            tool_calls_push(&assistant.calls, call);
+            assistant.calls.raw_tool_text = xstrdup(
+                syntax == SERVER_MODEL_SYNTAX_GLM
+                    ? "\n<tool_call>bash\n<arg_key>cmd</arg_key><arg_value>ls</arg_value>\n</tool_call>"
+                    : "\n\n<｜DSML｜tool_calls>\n<｜DSML｜invoke name=\"bash\">\n</｜DSML｜invoke>\n</｜DSML｜tool_calls>");
+            char *visible = build_tool_turn_visible_text(
+                &r, "tool_calls", false, assistant.content, &assistant.calls);
+            TEST_ASSERT(visible != NULL);
+            TEST_ASSERT(build_tool_turn_visible_text(
+                &r, "length", false, assistant.content, &assistant.calls) == NULL);
+            TEST_ASSERT(build_tool_turn_visible_text(
+                &r, "tool_calls", true, assistant.content, &assistant.calls) == NULL);
+            r.image_count = 1;
+            char *with_image = build_tool_turn_visible_text(
+                &r, "tool_calls", false, assistant.content, &assistant.calls);
+            TEST_ASSERT(with_image && visible && !strcmp(with_image, visible));
+            free(with_image);
+            r.image_count = 0;
+            r.api = API_RESPONSES;
+            TEST_ASSERT(build_tool_turn_visible_text(
+                &r, "tool_calls", false, assistant.content, &assistant.calls) == NULL);
+            r.api = API_OPENAI;
+            /* the key ends at the sampled tool block: no end-of-turn token */
+            TEST_ASSERT(visible && strstr(visible, "<think></think>") != NULL);
+            TEST_ASSERT(visible && strstr(visible, "end▁of▁sentence") == NULL);
+            const size_t raw_len = strlen(assistant.calls.raw_tool_text);
+            TEST_ASSERT(visible && strlen(visible) >= raw_len &&
+                        !strcmp(visible + strlen(visible) - raw_len,
+                                assistant.calls.raw_tool_text));
+
+            chat_msgs_push(&msgs, assistant);
+            chat_msg tool = {0};
+            tool.role = xstrdup("tool");
+            tool.content = xstrdup("ok");
+            chat_msgs_push(&msgs, tool);
+            char *next = render_chat_prompt_text_for_syntax(
+                syntax, &msgs, tools, NULL, r.think_mode);
+            TEST_ASSERT(visible && strlen(next) > strlen(visible) &&
+                        !strncmp(next, visible, strlen(visible)));
+            msgs.v[1].reasoning = xstrdup("hidden reasoning");
+            char *with_reasoning = render_chat_prompt_text_for_syntax(
+                syntax, &msgs, tools, NULL, r.think_mode);
+            TEST_ASSERT(visible && strncmp(with_reasoning, visible, strlen(visible)) != 0);
+            free(with_reasoning);
+            free(next);
+            free(visible);
+            free(r.prompt_text);
+            chat_msgs_free(&msgs);
+        }
+    }
+}
+
+static void test_prompt_text_drop_oldest_images(void) {
+    server_image_input imgs[3];
+    memset(imgs, 0, sizeof(imgs));
+    snprintf(imgs[0].marker, sizeof(imgs[0].marker),
+             "\x1e" "DS4_IMAGE_aaaaaaaaaaaaaaaaaaaaaaaa" "\x1f");
+    snprintf(imgs[1].marker, sizeof(imgs[1].marker),
+             "\x1e" "DS4_IMAGE_bbbbbbbbbbbbbbbbbbbbbbbb" "\x1f");
+    snprintf(imgs[2].marker, sizeof(imgs[2].marker),
+             "\x1e" "DS4_IMAGE_cccccccccccccccccccccccc" "\x1f");
+    server_image_input *list[3] = { &imgs[0], &imgs[1], &imgs[2] };
+
+    request r;
+    request_init(&r, REQ_CHAT, 128);
+    buf t = {0};
+    buf_puts(&t, "pre");
+    buf_puts(&t, imgs[0].marker);
+    buf_puts(&t, "mid");
+    buf_puts(&t, imgs[1].marker);
+    buf_puts(&t, "end");
+    buf_puts(&t, imgs[2].marker);
+    buf_puts(&t, "!");
+    r.prompt_text = buf_take(&t);
+
+    TEST_ASSERT(ds4_prompt_text_drop_oldest_images(&r, list, 3, 1));
+    char want[256];
+    snprintf(want, sizeof(want), "pre%s", DS4_VISION_OMIT_NOTE);
+    size_t wl = strlen(want);
+    TEST_ASSERT(strlen(r.prompt_text) > wl);
+    TEST_ASSERT(!memcmp(r.prompt_text, want, wl));
+    /* Markers 2 and 3 survive verbatim. */
+    TEST_ASSERT(strstr(r.prompt_text, imgs[1].marker) != NULL);
+    TEST_ASSERT(strstr(r.prompt_text, imgs[2].marker) != NULL);
+    /* Marker 1 is gone. */
+    TEST_ASSERT(strstr(r.prompt_text, imgs[0].marker) == NULL);
+
+    /* Dropping all: every sentinel replaced, surrounding text intact. */
+    free(r.prompt_text);
+    buf t2 = {0};
+    buf_puts(&t2, "A");
+    buf_puts(&t2, imgs[0].marker);
+    buf_puts(&t2, "B");
+    r.prompt_text = buf_take(&t2);
+    server_image_input *one[1] = { &imgs[0] };
+    TEST_ASSERT(ds4_prompt_text_drop_oldest_images(&r, one, 1, 1));
+    TEST_ASSERT(strstr(r.prompt_text, "A") && strstr(r.prompt_text, "B"));
+    TEST_ASSERT(!strstr(r.prompt_text, imgs[0].marker));
+
+    /* Lost marker is reported, not silently misrendered. */
+    free(r.prompt_text);
+    r.prompt_text = xstrdup("nothing here");
+    TEST_ASSERT(!ds4_prompt_text_drop_oldest_images(&r, one, 1, 1));
+
+    free(r.prompt_text);
+    r.prompt_text = NULL;
+    request_free(&r);
 }
 
 static void test_thinking_canonical_empty_content(void) {
@@ -22707,6 +27059,46 @@ static void test_openai_inline_image_content(void) {
     buf_free(&json);
 }
 
+static void test_openai_tool_role_image_content(void) {
+    /* #933: a tool-result message carrying an inline image (the normal shape
+     * for coding agents attaching a screenshot as a tool result) must parse,
+     * matching the OpenAI wire format DeepSeek's own template already wraps
+     * in a user turn. Assistant/system images stay rejected. */
+    const char *accepted_roles[] = {"tool", "function", "user"};
+    for (size_t i = 0; i < sizeof(accepted_roles) / sizeof(accepted_roles[0]); i++) {
+        buf json = {0};
+        buf_puts(&json, "[{\"role\":\"");
+        buf_puts(&json, accepted_roles[i]);
+        buf_puts(&json, "\",\"content\":[{\"type\":\"text\",\"text\":\"result: \"},"
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,");
+        buf_puts(&json, test_inline_png_base64);
+        buf_puts(&json, "\"}}]}]");
+        const char *p = json.ptr;
+        chat_msgs msgs = {0};
+        TEST_ASSERT(parse_messages(&p, &msgs));
+        TEST_ASSERT(msgs.len == 1);
+        TEST_ASSERT(msgs.v[0].images.len == 1);
+        chat_msgs_free(&msgs);
+        buf_free(&json);
+    }
+
+    const char *rejected_roles[] = {"assistant", "system"};
+    for (size_t i = 0; i < sizeof(rejected_roles) / sizeof(rejected_roles[0]); i++) {
+        buf json = {0};
+        buf_puts(&json, "[{\"role\":\"");
+        buf_puts(&json, rejected_roles[i]);
+        buf_puts(&json, "\",\"content\":[{\"type\":\"image_url\","
+            "\"image_url\":{\"url\":\"data:image/png;base64,");
+        buf_puts(&json, test_inline_png_base64);
+        buf_puts(&json, "\"}}]}]");
+        const char *p = json.ptr;
+        chat_msgs msgs = {0};
+        TEST_ASSERT(!parse_messages(&p, &msgs));
+        chat_msgs_free(&msgs);
+        buf_free(&json);
+    }
+}
+
 static void test_http_image_paths_and_urls_are_rejected(void) {
     const char *cases[] = {
         "[{\"role\":\"user\",\"content\":[{\"type\":\"image_url\","
@@ -22758,6 +27150,47 @@ static void test_responses_inline_image_content(void) {
     buf_free(&json);
 }
 
+/* A 32x32 lossless WebP gradient, red on the top row and blue on the bottom
+ * row: inline like the PNG fixture, and sensitive to a vertical inversion. */
+static const char test_inline_webp_base64[] =
+    "UklGRjIAAABXRUJQVlA4TCUAAAAvH8AHAM1VIKL/sYuI/geEBITo/2tZOf6/kCAh+n+tMZJ0RXsDAA==";
+
+static void test_openai_inline_webp_image_content(void) {
+    buf json = {0};
+    buf_puts(&json,
+        "[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"describe \"},"
+        "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/webp;base64,");
+    buf_puts(&json, test_inline_webp_base64);
+    buf_puts(&json, "\"}}]}]");
+    const char *p = json.ptr;
+    chat_msgs msgs = {0};
+    TEST_ASSERT(parse_messages(&p, &msgs));
+    TEST_ASSERT(msgs.len == 1);
+    TEST_ASSERT(msgs.v[0].images.len == 1);
+    TEST_ASSERT(strstr(msgs.v[0].content, "describe ") == msgs.v[0].content);
+    TEST_ASSERT(msgs.v[0].images.v[0].encoded_len >= 12);
+    TEST_ASSERT(!memcmp(msgs.v[0].images.v[0].encoded, "RIFF", 4));
+    TEST_ASSERT(!memcmp(msgs.v[0].images.v[0].encoded + 8, "WEBP", 4));
+#ifdef __APPLE__
+    /* The ImageIO decoder must turn the fixture into the RGB pixels that the
+     * vision encoder consumes, in the right orientation: buffer row 0 is the
+     * gradient's red top, the last row is its blue bottom. */
+    ds4_image img = {0};
+    char err[128] = {0};
+    TEST_ASSERT(ds4_image_decode_memory(&img, msgs.v[0].images.v[0].encoded,
+                                        msgs.v[0].images.v[0].encoded_len,
+                                        err, sizeof(err)));
+    TEST_ASSERT(img.width == 32 && img.height == 32);
+    const unsigned char *top = img.rgb;
+    const unsigned char *bottom = img.rgb + (size_t)(img.height - 1) * img.width * 3;
+    TEST_ASSERT(top[0] > 200 && top[2] < 60);
+    TEST_ASSERT(bottom[2] > 200 && bottom[0] < 60);
+    ds4_image_free(&img);
+#endif
+    chat_msgs_free(&msgs);
+    buf_free(&json);
+}
+
 static void test_visible_image_key(void) {
     char markers[2][SERVER_IMAGE_MARKER_BYTES] = {"nonce_A", "nonce_B"};
     request req = {.image_count = 1, .image_markers = markers};
@@ -22783,6 +27216,47 @@ static void test_visible_image_key(void) {
     free(b);
     free(a);
     TEST_ASSERT(visible_prompt_key(&req, "marker missing", &next) == NULL);
+
+    /* Tool-flow keys must retain marker positions across nonce masking. */
+    chat_msg image_msg = {0};
+    image_msg.role = "user";
+    image_msg.content = "first:XX;second:\036\036";
+    server_image_input image = {0};
+    strcpy(image.marker, "XX");
+    image_msg.images.v = &image;
+    image_msg.images.len = 1;
+    chat_msgs image_msgs = {.v = &image_msg, .len = 1, .cap = 1};
+    tool_schema_orders orders = {0};
+    visible_image_key at_image, at_control;
+    char *image_key = render_tool_flow_key(SERVER_MODEL_SYNTAX_QWEN, &image_msgs,
+                                            NULL, &orders, DS4_THINK_HIGH,
+                                            &at_image);
+    image_msg.content = "first:\036\036;second:YY";
+    image_msg.images.len = 0;
+    image.marker[0] = 'Y'; image.marker[1] = 'Y'; image.marker[2] = '\0';
+    image_msg.images.len = 1;
+    char *control_key = render_tool_flow_key(SERVER_MODEL_SYNTAX_QWEN, &image_msgs,
+                                              NULL, &orders, DS4_THINK_HIGH,
+                                              &at_control);
+    TEST_ASSERT(image_key && control_key && !strcmp(image_key, control_key));
+    TEST_ASSERT(at_image.count == 1 && at_control.count == 1);
+    TEST_ASSERT(at_image.offsets[0] != at_control.offsets[0]);
+    live_tool_state live = {.parent_key = image_key, .parent_images = at_image};
+    request image_replay = {.tool_parent_key = control_key,
+                            .tool_parent_images = at_control};
+    TEST_ASSERT(!live_tool_parent_matches(&live, &image_replay));
+    image_msg.content = "first:ZZ;second:\036\036";
+    image.marker[0] = 'Z'; image.marker[1] = 'Z'; image.marker[2] = '\0';
+    char *nonce_key = render_tool_flow_key(SERVER_MODEL_SYNTAX_QWEN, &image_msgs,
+                                            NULL, &orders, DS4_THINK_HIGH,
+                                            &at_control);
+    image_replay.tool_parent_key = nonce_key;
+    image_replay.tool_parent_images = at_control;
+    TEST_ASSERT(nonce_key && !strcmp(image_key, nonce_key));
+    TEST_ASSERT(live_tool_parent_matches(&live, &image_replay));
+    free(nonce_key);
+    free(control_key);
+    free(image_key);
 
     request glm = {.model_syntax = SERVER_MODEL_SYNTAX_GLM, .think_mode = DS4_THINK_HIGH,
                    .prompt_text = "<|user|>hello<|assistant|><think>"};
@@ -22969,9 +27443,11 @@ static void test_deepseek41_server_tools(void) {
     buf raw = {0};
     buf_puts(&raw, "Plan.</think>");
     append_dsml_tool_calls_text(&raw, &original, true);
+    char *raw_plain = test_unescaped(raw.ptr); /* parse it as sampled text */
     char *content = NULL, *reasoning = NULL;
     TEST_ASSERT(parse_generated_message_ex_for_syntax(SERVER_MODEL_SYNTAX_DEEPSEEK41,
-                raw.ptr, true, &content, &reasoning, &parsed));
+                raw_plain, true, &content, &reasoning, &parsed));
+    free(raw_plain);
     TEST_ASSERT(parsed.len == 1 && content && !content[0]);
     TEST_ASSERT(reasoning && !strcmp(reasoning, "Plan."));
     if (parsed.len == 1) {
@@ -22995,7 +27471,10 @@ static void test_deepseek41_server_tools(void) {
     TEST_ASSERT(parse_messages(&json, &msgs));
     char *full = render_deepseek41_chat(&msgs, 0, NULL, DS4_THINK_HIGH, false);
     char *tail = render_deepseek41_chat(&msgs, 2, NULL, DS4_THINK_HIGH, true);
+    /* The live tail continues after the end token that closes the previous
+     * assistant turn; that token is already in the live KV. */
     const char *boundary = strstr(full, "<｜end▁of▁sentence｜>");
+    if (boundary) boundary += strlen("<｜end▁of▁sentence｜>");
     TEST_ASSERT(boundary && !strcmp(boundary, tail));
     TEST_ASSERT(strstr(tail, "</tool_result>\n\n<tool_result>"));
     TEST_ASSERT(strstr(tail, "<｜System｜>Continue<｜Assistant｜><think>"));
@@ -23021,14 +27500,16 @@ static void test_deepseek41_anthropic_results(void) {
     char *old = render_deepseek_chat_prompt_text(&msgs, NULL, NULL, DS4_THINK_HIGH);
     char *full = render_deepseek41_chat(&msgs, 0, NULL, DS4_THINK_HIGH, false);
     char *tail = render_deepseek41_chat(&msgs, 2, NULL, DS4_THINK_HIGH, true);
+    /* Same boundary as above, one token later: the end token stays in KV. */
     const char *boundary = strstr(full, "<｜end▁of▁sentence｜>");
+    if (boundary) boundary += strlen("<｜end▁of▁sentence｜>");
     TEST_ASSERT(boundary && !strcmp(boundary, tail));
     TEST_ASSERT(strstr(full, "<tool_result></tool_result>\n\n"
         "literal <tool_result>text</tool_result>\n\n"
         "<tool_result>SECOND &lt;/tool_result> &lt;</tool_result>"));
     free(tail);
     tail = render_deepseek41_chat(&msgs, 4, NULL, DS4_THINK_HIGH, true);
-    TEST_ASSERT(!strcmp(tail, "<｜end▁of▁sentence｜><｜User｜>Continue<｜Assistant｜><think>"));
+    TEST_ASSERT(!strcmp(tail, "<｜User｜>Continue<｜Assistant｜><think>"));
     TEST_ASSERT(!strcmp(source, msgs.v[2].content));
     char *unchanged = render_deepseek_chat_prompt_text(&msgs, NULL, NULL, DS4_THINK_HIGH);
     TEST_ASSERT(!strcmp(old, unchanged));
@@ -23063,11 +27544,11 @@ static void test_deepseek41_live_result_order(void) {
             "{\"role\":\"tool\",\"tool_call_id\":\"a\",\"content\":\"FIRST\"}]";
         chat_msgs msgs = {0};
         TEST_ASSERT(anthropic ? parse_anthropic_messages(&json, &msgs) : parse_messages(&json, &msgs));
-        if (anthropic) anthropic_prepare_live_continuation(&s, &r, &msgs);
-        else responses_prepare_live_continuation(&s, &r, &msgs);
+        if (anthropic) anthropic_prepare_live_continuation(&s, &r, &msgs, NULL);
+        else responses_prepare_live_continuation(&s, &r, &msgs, NULL);
         const char *tail = anthropic ? r.anthropic_live_suffix_text : r.responses_live_suffix_text;
         TEST_ASSERT(tail && !strcmp(tail,
-            "<｜end▁of▁sentence｜><｜User｜><tool_result>FIRST</tool_result>\n\n"
+            "<｜User｜><tool_result>FIRST</tool_result>\n\n"
             "<tool_result>SECOND</tool_result><｜Assistant｜><think>"));
         live_tool_state_clear_locked(live);
         /* Rendered requests own their bytes even if the slot is replaced. */
@@ -23092,8 +27573,10 @@ static void ds4_server_unit_tests_run(void) {
     test_batched_prefill_round_robin();
     test_mixed_prefill_quantum_option();
     test_multimodal_prefill_resume_frontier();
+    test_batched_prefill_hands_off_to_active_decode();
     test_batched_live_continuation_slot_binding();
     test_live_continuation_contract();
+    test_live_kv_keeps_replayed_turn_end_token();
     test_slot_probe_and_routing_scores();
     test_slot_probe_live_state_tiers();
     test_slot_probe_vision_tiers();
@@ -23114,6 +27597,8 @@ static void ds4_server_unit_tests_run(void) {
     test_render_qwen_chat_prompt_text();
     test_render_qwen_tool_round_trip();
     test_qwen_tool_visible_checkpoint_boundary();
+    test_multimodal_tool_visible_checkpoint();
+    test_legacy_qwen_tool_visible_boundary();
     test_qwen_decode_tracker_markers();
     test_parse_qwen_tool_call_message();
     test_qwen_literal_tool_end_in_argument();
@@ -23172,7 +27657,9 @@ static void ds4_server_unit_tests_run(void) {
     test_invalid_dsml_tool_error_suffix_includes_system_prompt();
     test_invalid_glm_tool_error_suffix();
     test_tool_recovery_output_budget();
+    test_incomplete_tool_call_terminal_failure_policy();
     test_incomplete_tool_call_keeps_stop_reason();
+    test_unterminated_envelope_recovers_when_finish_unset();
     test_invalid_qwen_tool_error_suffix();
     test_thinking_dsml_is_not_executable_before_think_close();
     test_thinking_dsml_after_think_close_is_executable();
@@ -23190,6 +27677,7 @@ static void ds4_server_unit_tests_run(void) {
     test_responses_tool_output_id_validation();
     test_responses_stateless_tool_replay_requires_reasoning();
     test_responses_visible_suffix_matches_client_replay();
+    test_qwen_responses_final_replay_visible_frontier();
     test_exact_dsml_tool_replay_can_be_disabled();
     test_dsml_decode_state_separates_structure_and_payload();
     test_decode_tracker_split_parameter_close();
@@ -23199,23 +27687,44 @@ static void ds4_server_unit_tests_run(void) {
     test_tool_memory_max_ids_prunes_oldest();
     test_kv_tool_map_filters_by_dsml_text();
     test_kv_tool_map_restores_before_prompt_render();
+    test_rax_prefix_walk_for_tool_map();
+    test_kv_tool_map_measures_qwen_tool_call_text();
+    test_kv_tool_map_whitespace_variants();
+    test_kv_tool_map_large_sampled_history();
+    test_kv_tool_map_restores_qwen_and_glm_ids_before_prompt_render();
     test_thinking_checkpoint_canonical_matches_future_prompt();
+    test_thinking_visible_text_deepseek_tool_context();
+    test_dsml_tool_visible_checkpoint_boundary();
+    test_prompt_text_drop_oldest_images();
     test_thinking_canonical_empty_content();
     test_thinking_canonical_multi_turn();
     test_thinking_canonical_with_tools_preserves_reasoning();
     test_thinking_canonical_non_thinking_mode_noop();
     test_openai_inline_image_content();
+    test_openai_tool_role_image_content();
     test_http_image_paths_and_urls_are_rejected();
     test_anthropic_inline_image_content();
     test_responses_inline_image_content();
+    test_openai_inline_webp_image_content();
     test_tool_separator_whitespace_is_not_content();
     test_dsml_prompt_escapes_tool_supplied_text();
+    test_chat_markers_in_content_are_escaped();
+    test_chat_content_helpers();
+    test_chat_markers_in_tool_calls_are_escaped();
+    test_chat_assistant_think_tag_content_stays_raw();
+    test_checkpoint_suffixes_equal_next_render_with_markers();
+    test_live_tool_tail_is_suffix_of_full_render_with_markers();
+    test_invalid_tool_error_suffix_escapes_markers();
+    test_kv_debug_log_filter();
+    test_server_prompts_tokenize_and_key_with_vocab();
     test_stop_list_parses_all_sequences();
     test_stop_list_streaming_holds_and_trims_stop_text();
     test_json_skip_has_nesting_limit();
     test_request_parsers_reject_malformed_duplicate_owned_fields();
+    test_terminal_openai_assistant_prompt_is_repaired();
     test_json_parser_handles_tool_heavy_requests();
     test_json_string_handles_surrogates();
+    test_json_escape_replaces_invalid_utf8();
     test_json_int_handles_non_finite_values();
     test_tool_history_validation_handles_large_replays();
     test_model_metadata_clamps_completion_to_context();
@@ -23236,22 +27745,31 @@ static void ds4_server_unit_tests_run(void) {
     test_kv_cache_store_len_uses_configured_boundary();
     test_kv_cache_chat_anchor_uses_last_user_before_assistant();
     test_kv_cache_chat_anchor_ignores_multiturn_tail();
+    test_image_prefix_anchor_chatml_uses_last_im_start_before_image();
+    test_image_prefix_anchor_role_tokens_use_last_user();
+    test_image_prefix_anchor_without_marker_is_zero();
+    test_kv_cache_cold_target_bounds_long_qwen_prompts();
+    test_kv_cache_cold_target_preserves_only_bounded_chat_anchor();
     test_kv_cache_continued_uses_aligned_frontiers();
     test_kv_cache_cold_store_suppresses_duplicate_continued_boundary();
     test_kv_cache_file_size_must_fit_budget();
     test_sha1_bytes_hex_matches_known_vector();
     test_kv_cache_lookup_uses_longest_text_prefix();
+    test_kv_cache_lookup_logs_diverging_longer_entry();
     test_kv_cache_lookup_rejects_wrong_model();
     test_kv_cache_lookup_rejects_stale_payload_abi();
     test_kv_cache_eviction_values_fresh_snapshots();
     test_kv_cache_eviction_prefers_anchor_reason();
     test_kv_cache_eviction_makes_room_before_store();
     test_kv_cache_eviction_ignores_oversize_incoming();
-    test_kv_cache_eviction_prefers_superseded_continued_prefix();
+    test_kv_cache_eviction_keeps_recent_continued_prefix();
     test_kv_cache_eviction_keeps_smaller_context_prefix();
     test_kv_cache_eviction_score_decays_stale_hits();
     test_kv_cache_eviction_decayed_hits_tie_break_by_age();
     test_kv_cache_eviction_keeps_aligned_continued_frontiers();
+    test_kv_cache_eviction_protects_checkpoint_about_to_load();
+    test_kv_cache_eviction_protects_after_earlier_victims();
+    test_kv_cache_eviction_keeps_protected_checkpoint_when_full();
 }
 
 #ifndef DS4_SERVER_TEST_NO_MAIN

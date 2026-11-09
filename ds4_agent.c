@@ -1587,10 +1587,12 @@ static void agent_append_system_prompt(ds4_engine *engine, ds4_tokens *tokens,
      * supplied -sys text: arbitrary user text containing <｜User｜>, <think>, or
      * ｜DSML｜ must remain plain content, not control tokens. */
     char *tools_prompt = agent_build_tools_prompt(engine, edit_upto);
-    if (agent_syntax_is_xml_tool_call(agent_tool_syntax_for_engine(engine)))
+    if (agent_tool_syntax_for_engine(engine) == AGENT_TOOL_SYNTAX_QWEN)
         ds4_chat_append_message(engine, tokens, "system", tools_prompt);
     else {
-        if (ds4_engine_is_deepseek41(engine))
+        /* GLM's tool prompt is control text too: its <tool_call>/<arg_key>
+         * examples must become the dedicated tokens. */
+        if (ds4_engine_is_deepseek41(engine) || ds4_engine_is_glm_dsa(engine))
             ds4_chat_append_message(engine, tokens, "system", "");
         ds4_tokenize_rendered_chat(engine, tools_prompt, tokens);
     }
@@ -1644,8 +1646,11 @@ static void agent_worker_maybe_append_system_prompt_reminder(agent_worker *w) {
     agent_publish_system_status(w, "Re-injecting system prompt reminder...");
     agent_trace(w, "system prompt reminder injected at transcript=%d",
                 w->transcript.len);
-    if (agent_syntax_is_xml_tool_call(agent_tool_syntax_for_engine(w->engine))) {
+    if (agent_tool_syntax_for_engine(w->engine) == AGENT_TOOL_SYNTAX_QWEN) {
         ds4_chat_append_message(w->engine, &w->transcript, "system", reminder);
+    } else if (agent_tool_syntax_for_engine(w->engine) == AGENT_TOOL_SYNTAX_GLM) {
+        ds4_chat_append_message(w->engine, &w->transcript, "system", "");
+        ds4_tokenize_rendered_chat(w->engine, reminder, &w->transcript);
     } else {
         ds4_tokenize_rendered_chat(w->engine, reminder, &w->transcript);
     }
@@ -6829,6 +6834,11 @@ static bool agent_parse_bool_default(const char *s, bool def) {
 #define AGENT_READ_SMALL_CONTEXT_MAX 8192
 #define AGENT_READ_MEDIUM_CONTEXT_MAX 16384
 #define AGENT_TOOL_RESULT_RESERVE_TOKENS 1024
+/* Invalid tool calls one user turn may make before the agent stops and hands
+ * control back.  Each one is answered with a syntax reminder; a model that
+ * keeps failing (for example, trying to quote tool markup it read from a
+ * file) otherwise loops forever, alternating with ordinary tool calls. */
+#define AGENT_INVALID_TOOL_CALLS_PER_TURN 8
 #define AGENT_EDIT_UPTO_MIN_PREFIX_BYTES 64
 #define AGENT_EDIT_UPTO_MIN_PREFIX_LINES 2
 #define AGENT_COMPACT_SOFT_PERCENT 85
@@ -10681,6 +10691,7 @@ static int worker_run_turn(agent_worker *w, const char *user_text) {
     int carried_generation = 0;
     bool resume_assistant = false, resume_in_think = false;
     int resume_start = 0;
+    int invalid_tool_calls = 0;
     for (int tool_round = 0; ; tool_round++) {
         if (!resume_assistant &&
             !agent_worker_compact_if_needed(w, "soft limit before assistant continuation",
@@ -11071,6 +11082,11 @@ static int worker_run_turn(agent_worker *w, const char *user_text) {
             }
             agent_set_status(w, AGENT_WORKER_IDLE);
             return 0;
+        }
+        if (malformed_tool && ++invalid_tool_calls > AGENT_INVALID_TOOL_CALLS_PER_TURN) {
+            agent_dsml_parser_free(&dsml);
+            agent_set_error(w, "stopped after repeated invalid tool calls in this turn");
+            return 1;
         }
 
         agent_tool_observation observation;

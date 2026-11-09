@@ -2726,6 +2726,340 @@ kernel void kernel_qwen4_attn_mm(
     }
 }
 
+/* Prefill attention on the Metal 4 tensor ops (M5 neural accelerators):
+ * one (kv head, token) per threadgroup of 2 simdgroups (64 threads), the
+ * group's query heads as ONE 16-row tensor tile (rows >= group idle) and
+ * the 256 head dims split 128/128 between the simdgroups, which exchange
+ * the partial scores through threadgroup memory.  The key loop walks the
+ * query's own selection list (dense mode: every causal position) 32 keys
+ * per step, so every step is exactly the query's own keys: no per-row
+ * masks, only slots past the list and positions past the query are masked.
+ * Ops are 16x32x32 matmul2d: Q K^T over 32 head dims per run, P@V with the
+ * step's two 16-key P fragments packed along K (P is stored half, so no
+ * hi/lo pieces).  O lives in persistent cooperative tensors across the key
+ * loop (no per-tile store/load), Q is re-read from device each step, and O
+ * is rescaled only when a row max changed.  The scalar softmax (m/l per
+ * row, P rounded to half) and the normalize + sigmoid-gate epilogue match
+ * kernel_qwen4_attn_mm; only the accumulation order changes (tensor trees
+ * vs the classic sequential chains), so outputs drift by about an ulp on a
+ * fraction of elements (measured max |delta| < 1e-4 on random data).
+ *
+ * Cooperative tensor slot layout (execution_simdgroup, 32 lanes): slot
+ * 8c + 4r + j of a 16x16 fragment c holds row (fm + 8r) x col (fn + j).
+ * Left operands are (M rows x K cols), right operands mirror the stored
+ * [key][dim] matrix (transpose_right says which stored axis is K),
+ * destinations are (M rows x N cols).  Head dims are permuted per lane
+ * (cols fn..fn+3 <-> dims 2fn..2fn+3 within each 16-wide fragment pair),
+ * so one 16-byte load feeds both fragments; Q and K share the permutation,
+ * V and the O store undo it. */
+#ifdef DS4_METAL_HAS_TENSOR
+kernel void kernel_qwen4_attn_mm_nax(
+        constant ds4_metal_args_qwen4_attn_decode & args,
+        device const float   *q,          /* [T][H*D] */
+        device const float   *gate,       /* [T][H*D] */
+        device const half    *k_cache,    /* [cap][Hkv*D] */
+        device const half    *v_cache,    /* [cap][Hkv*D] */
+        device const int32_t *sel_tokens, /* [T][sel_stride] */
+        device const uint32_t *n_sel,     /* [T] */
+        device float         *out,        /* [T][H*D] */
+        uint3 tgpig [[threadgroup_position_in_grid]],
+        ushort tid [[thread_index_in_threadgroup]],
+        ushort sgitg [[simdgroup_index_in_threadgroup]],
+        ushort tiisg [[thread_index_in_simdgroup]]) {
+    const uint kvh = tgpig.x, tok = tgpig.y;
+    if (kvh >= args.n_head_kv || tok >= args.n_tokens) return;
+    constexpr uint D = 256;
+    constexpr uint SK = 32;                 /* keys per step */
+    const uint H = args.n_head, Hkv = args.n_head_kv, group = H / Hkv;
+    const uint qpos = args.pos0 + tok;
+    const uint n = args.use_sel ? n_sel[tok] : qpos + 1;
+    device const int32_t *sel = sel_tokens + (uint64_t)tok * args.sel_stride;
+
+    const ushort dh = sgitg;                /* 0/1: which 128-dim half of D */
+    const ushort lane = tiisg;
+    const short qid = lane >> 2;
+    const short fm = (qid & 4) | ((lane >> 1) & 3);   /* row of the 16-row tile */
+    const short fn = ((qid & 2) | (lane & 1)) * 4;    /* first of four columns */
+    const short fcol = 2 * fn;
+    const bool row_ok[2] = { (uint)fm < group, (uint)(fm + 8) < group };
+    const uint head[2] = { kvh * group + (uint)fm, kvh * group + (uint)(fm + 8) };
+    const uint64_t qrow[2] = {
+        (uint64_t)tok * H * D + (uint64_t)head[0] * D,
+        (uint64_t)tok * H * D + (uint64_t)head[1] * D };
+    const uint64_t kvr = (uint64_t)Hkv * D;           /* cache row stride */
+    const uint64_t kvh_off = (uint64_t)kvh * D;
+
+    threadgroup float xchg[2][8 * 32];      /* partial scores, one simdgroup each */
+
+    /* The position of a key slot, or -1 when masked (past the list or past
+     * the query).  Masked rows read cache row 0: P = 0 never meets an
+     * unwritten cache row (0 * NaN = NaN). */
+    auto key_pos = [&](uint idx) -> int {
+        if (idx >= n) return -1;
+        const int p = args.use_sel ? sel[idx] : (int)idx;
+        return (p < 0 || p > (int)qpos) ? -1 : p;
+    };
+    int krow[4];                            /* this lane's four K/V key rows */
+    bool kcol[2][4];                        /* this lane's eight S columns */
+    auto fetch = [&](uint t0) {
+#pragma unroll
+        for (short r = 0; r < 4; ++r) {
+            /* step keys fm, 8 + fm, 16 + fm, 24 + fm */
+            const int p = key_pos(t0 + 16 * (r >> 1) + (uint)fm + 8 * (r & 1));
+            krow[r] = p >= 0 ? p : 0;
+        }
+#pragma unroll
+        for (short f = 0; f < 2; ++f) {
+#pragma unroll
+            for (short j = 0; j < 4; ++j) {
+                kcol[f][j] = key_pos(t0 + 16 * f + (uint)fn + j) >= 0;
+            }
+        }
+    };
+    fetch(0);
+
+    constexpr auto qk_desc = matmul2d_descriptor(
+        16, 32, 32, false, true, false,
+        matmul2d_descriptor::mode::multiply_accumulate);
+    matmul2d<qk_desc, execution_simdgroup> qk_op;
+    constexpr auto pv_desc = matmul2d_descriptor(
+        16, 32, 32, false, false, false,
+        matmul2d_descriptor::mode::multiply_accumulate);
+    matmul2d<pv_desc, execution_simdgroup> pv_op;
+    auto qa_ct = qk_op.template get_left_input_cooperative_tensor<half, half, float>();
+    auto kb_ct = qk_op.template get_right_input_cooperative_tensor<half, half, float>();
+    using qa_t = metal::remove_addrspace_t<decltype(qa_ct)>;
+    using kb_t = metal::remove_addrspace_t<decltype(kb_ct)>;
+    auto pa_ct = pv_op.template get_left_input_cooperative_tensor<half, half, float>();
+    auto vb_ct = pv_op.template get_right_input_cooperative_tensor<half, half, float>();
+    using pa_t = metal::remove_addrspace_t<decltype(pa_ct)>;
+    using vb_t = metal::remove_addrspace_t<decltype(vb_ct)>;
+    /* O over this half of D: o<j> holds dim fragments (2j, 2j + 1), i.e.
+     * dims 32 j .. 32 j + 31 of the half */
+    auto o0 = pv_op.template get_destination_cooperative_tensor<pa_t, vb_t, float>();
+    auto o1 = pv_op.template get_destination_cooperative_tensor<pa_t, vb_t, float>();
+    auto o2 = pv_op.template get_destination_cooperative_tensor<pa_t, vb_t, float>();
+    auto o3 = pv_op.template get_destination_cooperative_tensor<pa_t, vb_t, float>();
+#pragma unroll
+    for (short i = 0; i < 16; ++i) {
+        o0[i] = 0.0f;
+        o1[i] = 0.0f;
+        o2[i] = 0.0f;
+        o3[i] = 0.0f;
+    }
+    float max_s[2] = { -3.0e38f, -3.0e38f };   /* m per row (rows fm, fm + 8) */
+    float sum_s[2] = { 0.0f, 0.0f };           /* l per row */
+
+    const uint nsteps = (n + SK - 1) / SK;
+    for (uint step = 0; step < nsteps; ++step) {
+        const uint t0 = step * SK;
+
+        /* S = Q K^T over this half of D: one 16x32x32 op per 32 head dims */
+        auto s_ct = qk_op.template get_destination_cooperative_tensor<qa_t, kb_t, float>();
+#pragma unroll
+        for (short i = 0; i < 16; ++i) s_ct[i] = 0.0f;
+#pragma unroll
+        for (short jj = 0; jj < 4; ++jj) {
+            const uint d0 = (uint)dh * 128 + 32 * (uint)jj + (uint)fcol;
+            half4 q0l = half4(0.0h), q0h = half4(0.0h), q1l = half4(0.0h), q1h = half4(0.0h);
+            if (row_ok[0]) {
+                q0l = half4(*(device const float4 *)(q + qrow[0] + d0) * args.scale);
+                q0h = half4(*(device const float4 *)(q + qrow[0] + d0 + 4) * args.scale);
+            }
+            if (row_ok[1]) {
+                q1l = half4(*(device const float4 *)(q + qrow[1] + d0) * args.scale);
+                q1h = half4(*(device const float4 *)(q + qrow[1] + d0 + 4) * args.scale);
+            }
+            const uint64_t r0 = (uint64_t)krow[0] * kvr + kvh_off;
+            const uint64_t r1 = (uint64_t)krow[1] * kvr + kvh_off;
+            const uint64_t r2 = (uint64_t)krow[2] * kvr + kvh_off;
+            const uint64_t r3 = (uint64_t)krow[3] * kvr + kvh_off;
+            const half4 k0l = *(device const half4 *)(k_cache + r0 + d0);
+            const half4 k0h = *(device const half4 *)(k_cache + r0 + d0 + 4);
+            const half4 k1l = *(device const half4 *)(k_cache + r1 + d0);
+            const half4 k1h = *(device const half4 *)(k_cache + r1 + d0 + 4);
+            const half4 k2l = *(device const half4 *)(k_cache + r2 + d0);
+            const half4 k2h = *(device const half4 *)(k_cache + r2 + d0 + 4);
+            const half4 k3l = *(device const half4 *)(k_cache + r3 + d0);
+            const half4 k3h = *(device const half4 *)(k_cache + r3 + d0 + 4);
+#pragma unroll
+            for (short j = 0; j < 4; ++j) {
+                qa_ct[j]      = q0l[j];
+                qa_ct[4 + j]  = q1l[j];
+                qa_ct[8 + j]  = q0h[j];
+                qa_ct[12 + j] = q1h[j];
+                kb_ct[j]      = k0l[j];
+                kb_ct[4 + j]  = k1l[j];
+                kb_ct[8 + j]  = k2l[j];
+                kb_ct[12 + j] = k3l[j];
+                kb_ct[16 + j] = k0h[j];
+                kb_ct[20 + j] = k1h[j];
+                kb_ct[24 + j] = k2h[j];
+                kb_ct[28 + j] = k3h[j];
+            }
+            qk_op.run(qa_ct, kb_ct, s_ct);
+        }
+        vec<float, 8> s[2];
+#pragma unroll
+        for (short i = 0; i < 8; ++i) {
+            s[0][i] = s_ct[i];
+            s[1][i] = s_ct[8 + i];
+        }
+
+        /* add the other half's partial scores, one 16-key fragment at a time */
+#pragma unroll
+        for (short f = 0; f < 2; ++f) {
+            threadgroup float *mine = xchg[dh];
+            const threadgroup float *peer = xchg[1 - dh];
+#pragma unroll
+            for (short i = 0; i < 8; ++i) mine[lane * 8 + i] = s[f][i];
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+#pragma unroll
+            for (short i = 0; i < 8; ++i) s[f][i] += peer[lane * 8 + i];
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+
+        /* mask: this lane's columns fn..fn+3 of fragment f are the step's
+         * keys 16 f + fn + j; the query is pre-scaled, so no scale here */
+#pragma unroll
+        for (short f = 0; f < 2; ++f) {
+#pragma unroll
+            for (short j = 0; j < 4; ++j) {
+                s[f][j] = kcol[f][j] ? s[f][j] : -3.0e38f;
+                s[f][4 + j] = kcol[f][j] ? s[f][4 + j] : -3.0e38f;
+            }
+        }
+
+        /* online softmax per row (rows fm and fm + 8); lanes sharing a row
+         * differ in lane bits 0 and 3 (the fn bits) */
+        float factor[2];
+#pragma unroll
+        for (short r = 0; r < 2; ++r) {
+            float m = -3.0e38f;
+#pragma unroll
+            for (short f = 0; f < 2; ++f) {
+#pragma unroll
+                for (short j = 0; j < 4; ++j) m = max(m, s[f][4 * r + j]);
+            }
+            m = max(m, simd_shuffle_xor(m, 1));
+            m = max(m, simd_shuffle_xor(m, 8));
+            const float m_new = max(max_s[r], m);
+            const float corr = exp(max_s[r] - m_new);
+            float rs = 0.0f;
+#pragma unroll
+            for (short f = 0; f < 2; ++f) {
+#pragma unroll
+                for (short j = 0; j < 4; ++j) {
+                    const float pv = kcol[f][j] ? exp(s[f][4 * r + j] - m_new) : 0.0f;
+                    s[f][4 * r + j] = pv;   /* fp32 P; rounded to half for P@V */
+                    rs += pv;
+                }
+            }
+            rs += simd_shuffle_xor(rs, 1);
+            rs += simd_shuffle_xor(rs, 8);
+            sum_s[r] = sum_s[r] * corr + rs;
+            max_s[r] = m_new;
+            factor[r] = corr;
+        }
+
+        /* O *= factor (exact no-op when every factor of the simdgroup is 1) */
+        if (simd_any(factor[0] != 1.0f || factor[1] != 1.0f)) {
+#pragma unroll
+            for (short h = 0; h < 2; ++h) {
+#pragma unroll
+                for (short j = 0; j < 4; ++j) {
+                    o0[8 * h + j] *= factor[0];
+                    o0[8 * h + 4 + j] *= factor[1];
+                    o1[8 * h + j] *= factor[0];
+                    o1[8 * h + 4 + j] *= factor[1];
+                    o2[8 * h + j] *= factor[0];
+                    o2[8 * h + 4 + j] *= factor[1];
+                    o3[8 * h + j] *= factor[0];
+                    o3[8 * h + 4 + j] *= factor[1];
+                }
+            }
+        }
+
+        /* O += P V over this half of D: the step's two 16-key P fragments
+         * packed along K into one 16x32x32 op per 32 output dims */
+#pragma unroll
+        for (short cc = 0; cc < 4; ++cc) {
+            const uint d0 = (uint)dh * 128 + 32 * (uint)cc + (uint)fcol;
+            const uint64_t r0 = (uint64_t)krow[0] * kvr + kvh_off;
+            const uint64_t r1 = (uint64_t)krow[1] * kvr + kvh_off;
+            const uint64_t r2 = (uint64_t)krow[2] * kvr + kvh_off;
+            const uint64_t r3 = (uint64_t)krow[3] * kvr + kvh_off;
+            const half4 v0l = *(device const half4 *)(v_cache + r0 + d0);
+            const half4 v0h = *(device const half4 *)(v_cache + r0 + d0 + 4);
+            const half4 v1l = *(device const half4 *)(v_cache + r1 + d0);
+            const half4 v1h = *(device const half4 *)(v_cache + r1 + d0 + 4);
+            const half4 v2l = *(device const half4 *)(v_cache + r2 + d0);
+            const half4 v2h = *(device const half4 *)(v_cache + r2 + d0 + 4);
+            const half4 v3l = *(device const half4 *)(v_cache + r3 + d0);
+            const half4 v3h = *(device const half4 *)(v_cache + r3 + d0 + 4);
+#pragma unroll
+            for (short i = 0; i < 8; ++i) {
+                pa_ct[i] = (half)s[0][i];
+                pa_ct[8 + i] = (half)s[1][i];
+            }
+#pragma unroll
+            for (short j = 0; j < 4; ++j) {
+                vb_ct[j]      = v0l[j];
+                vb_ct[4 + j]  = v1l[j];
+                vb_ct[8 + j]  = v0h[j];
+                vb_ct[12 + j] = v1h[j];
+                vb_ct[16 + j] = v2l[j];
+                vb_ct[20 + j] = v3l[j];
+                vb_ct[24 + j] = v2h[j];
+                vb_ct[28 + j] = v3h[j];
+            }
+            if (cc == 0) pv_op.run(pa_ct, vb_ct, o0);
+            else if (cc == 1) pv_op.run(pa_ct, vb_ct, o1);
+            else if (cc == 2) pv_op.run(pa_ct, vb_ct, o2);
+            else pv_op.run(pa_ct, vb_ct, o3);
+        }
+
+        if (step + 1 < nsteps) fetch(t0 + SK);
+    }
+
+    /* normalize and apply the sigmoid gate: out = O / l * sigmoid(gate) */
+#pragma unroll
+    for (short r = 0; r < 2; ++r) {
+        if (!row_ok[r]) continue;
+        const float rr = sum_s[r] > 0.0f ? 1.0f / sum_s[r] : 0.0f;
+        const uint64_t ob = (uint64_t)tok * H * D + (uint64_t)head[r] * D;
+#pragma unroll
+        for (short cc = 0; cc < 4; ++cc) {
+            const uint d0 = (uint)dh * 128 + 32 * (uint)cc + (uint)fcol;
+            float4 e0, e1;
+            if (cc == 0) {
+#pragma unroll
+                for (short j = 0; j < 4; ++j) { e0[j] = o0[4 * r + j]; e1[j] = o0[8 + 4 * r + j]; }
+            } else if (cc == 1) {
+#pragma unroll
+                for (short j = 0; j < 4; ++j) { e0[j] = o1[4 * r + j]; e1[j] = o1[8 + 4 * r + j]; }
+            } else if (cc == 2) {
+#pragma unroll
+                for (short j = 0; j < 4; ++j) { e0[j] = o2[4 * r + j]; e1[j] = o2[8 + 4 * r + j]; }
+            } else {
+#pragma unroll
+                for (short j = 0; j < 4; ++j) { e0[j] = o3[4 * r + j]; e1[j] = o3[8 + 4 * r + j]; }
+            }
+            const float4 g0 = *(device const float4 *)(gate + ob + d0);
+            const float4 g1 = *(device const float4 *)(gate + ob + d0 + 4);
+            float4 w0, w1;
+#pragma unroll
+            for (short j = 0; j < 4; ++j) {
+                w0[j] = (e0[j] * rr) * qwen4_sigmoid(g0[j]);
+                w1[j] = (e1[j] * rr) * qwen4_sigmoid(g1[j]);
+            }
+            *(device float4 *)(out + ob + d0) = w0;
+            *(device float4 *)(out + ob + d0 + 4) = w1;
+        }
+    }
+}
+#endif /* DS4_METAL_HAS_TENSOR */
+
 /* --- routed experts ----------------------------------------------------- */
 
 /* Only SSD cache launches bind address tables. The resident specialization
@@ -3044,80 +3378,6 @@ kernel void kernel_qwen4_moe_mid(
         if (tiisg == 0) {
             mid[((uint64_t)tok * n_out + slot) * args.out_rows + r] = qwen4_silu(g) * u;
         }
-    }
-}
-
-/* IQ2_XXS routed gate/up rows: qwen4_row_dot's type-16 lane map and
- * per-lane accumulation order, with the grid and sign tables staged in
- * threadgroup memory; lanes index them divergently, which serializes in the
- * constant address space.  The shared slot keeps the generic row dot. */
-static inline float qwen4_iq2xxs_row_dot_tg(device const char *row, device const float *x, uint in_dim,
-                                            ushort tiisg, threadgroup const uint64_t *sgrid,
-                                            threadgroup const uchar *ssigns) {
-    float acc = 0.0f;
-    const uint nb = in_dim / 256;
-    const uint ib32 = tiisg / 4, j = tiisg % 4;
-    for (uint ib = 0; ib < nb; ib++) {
-        device const uchar *blk = (device const uchar *)(row + (uint64_t)ib * 66);
-        const float d = (float)(*(device const half *)blk);
-        device const ushort *q2 = (device const ushort *)(blk + 2) + 4 * ib32;
-        const uint aux_g = (uint)q2[0] | ((uint)q2[1] << 16);
-        const uint aux_s = (uint)q2[2] | ((uint)q2[3] << 16);
-        const float dl = d * (0.5f + (float)(aux_s >> 28)) * 0.25f;
-        threadgroup const uchar *grid = (threadgroup const uchar *)(sgrid + ((aux_g >> (8 * j)) & 0xFFu));
-        const uint signs = ssigns[(aux_s >> (7 * j)) & 127u];
-        device const float *y = x + ib * 256 + ib32 * 32 + j * 8;
-        float part = 0.0f;
-        for (uint i = 0; i < 8; i++) part += (float)grid[i] * ((signs >> i) & 1u ? -y[i] : y[i]);
-        acc += dl * part;
-    }
-    return simd_sum(acc);
-}
-
-kernel void kernel_qwen4_moe_mid_iq2xxs(
-        constant ds4_metal_args_qwen4_moe & args,
-        device const char    *gate_base,
-        device const char    *up_base,
-        device const int32_t *selected,
-        device const float   *x,
-        device float         *mid,
-        device const char    *sh_gate,
-        device const char    *sh_up,
-        uint3 tgpig [[threadgroup_position_in_grid]],
-        ushort tiisg [[thread_index_in_simdgroup]],
-        ushort sgitg [[simdgroup_index_in_threadgroup]],
-        ushort3 ntg [[threads_per_threadgroup]]) {
-    threadgroup uint64_t sgrid[256];
-    threadgroup uchar ssigns[128];
-    const uint slot = tgpig.y;
-    const uint tok = tgpig.z;
-    const uint n_out = args.n_slots + args.has_shared;
-    if (slot >= n_out || tok >= args.n_tokens) return;
-    const uint nr = is_function_constant_defined(qwen4_mv_rows) ? qwen4_mv_rows : 2u;
-    const uint dim = is_function_constant_defined(qwen4_mv_dim) ? qwen4_mv_dim : args.in_dim;
-    const uint st = is_function_constant_defined(qwen4_mv_shared_type) ? qwen4_mv_shared_type : args.shared_type;
-    const uint row0 = (tgpig.x * (ntg.x / 32u) + (uint)sgitg) * nr;
-    device const float *xt = x + (uint64_t)tok * args.in_dim;
-    if (slot == args.n_slots) {
-        for (uint r = row0; r < row0 + nr && r < args.out_rows; r++) {
-            const uint64_t off = (uint64_t)r * args.shared_row_bytes;
-            const float g = qwen4_row_dot(sh_gate + off, xt, st, dim, tiisg);
-            const float u = qwen4_row_dot(sh_up + off, xt, st, dim, tiisg);
-            if (tiisg == 0) mid[((uint64_t)tok * n_out + slot) * args.out_rows + r] = qwen4_silu(g) * u;
-        }
-        return;
-    }
-    for (uint i = (uint)sgitg * 32u + tiisg; i < 256u; i += ntg.x) {
-        sgrid[i] = ds4_metal_iq2xxs_grid[i];
-        if (i < 128u) ssigns[i] = ds4_metal_ksigns_iq2xs[i];
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    const uint64_t ebase = (uint64_t)(uint)selected[(uint64_t)tok * args.n_slots + slot] * args.expert_bytes;
-    for (uint r = row0; r < row0 + nr && r < args.out_rows; r++) {
-        const uint64_t off = ebase + (uint64_t)r * args.row_bytes;
-        const float g = qwen4_iq2xxs_row_dot_tg(gate_base + off, xt, dim, tiisg, sgrid, ssigns);
-        const float u = qwen4_iq2xxs_row_dot_tg(up_base + off, xt, dim, tiisg, sgrid, ssigns);
-        if (tiisg == 0) mid[((uint64_t)tok * n_out + slot) * args.out_rows + r] = qwen4_silu(g) * u;
     }
 }
 
@@ -3503,57 +3763,6 @@ kernel void kernel_qwen4_moe_down(
     for (uint r = row0; r < row0 + nr && r < args.out_rows; r++) {
         const float v = qwen4_row_dot(db + (uint64_t)r * row_bytes, m, type, dim, tiisg);
         if (tiisg == 0) part[pair * args.out_rows + r] = v;
-    }
-}
-
-/* Single-token routed down rows with the weighted reduce folded in.  A
- * threadgroup holds one simdgroup per slot (the shared expert last) over the
- * same few output rows; each computes kernel_qwen4_moe_down's row dot, then
- * one thread per row combines the slots exactly as kernel_qwen4_moe_reduce
- * does and applies the hyper-connection update. */
-#define QWEN4_DOWN_REDUCE_ROWS 4
-kernel void kernel_qwen4_moe_down_reduce(
-        constant ds4_metal_args_qwen4_moe & args,
-        device const char    *down_base,
-        device const int32_t *selected,     /* [n_slots] */
-        device const float   *mid,          /* [n_slots+1][in_dim] */
-        device const char    *sh_down,
-        device const float   *weights,      /* [n_slots] */
-        device const float   *shared_gate,  /* [1] raw logit */
-        device float         *out,          /* [out_rows] */
-        device float         *R,            /* [n_hc*out_rows] */
-        device const float   *inj,          /* [n_hc*chunks][n_hc] norm partials */
-        uint3 tgpig [[threadgroup_position_in_grid]],
-        ushort tid [[thread_index_in_threadgroup]],
-        ushort tiisg [[thread_index_in_simdgroup]],
-        ushort sgitg [[simdgroup_index_in_threadgroup]]) {
-    threadgroup float part[17][QWEN4_DOWN_REDUCE_ROWS];
-    threadgroup float wgt[8];
-    const uint n_hc = args.n_hc, ns = args.n_slots, slot = sgitg;
-    if (tid < n_hc) wgt[tid] = qwen4_hc_inject_weight(inj, n_hc, tid);
-    const uint dim = is_function_constant_defined(qwen4_mv_dim) ? qwen4_mv_dim : args.in_dim;
-    const uint wt = is_function_constant_defined(qwen4_mv_type) ? qwen4_mv_type : args.weight_type;
-    const uint st = is_function_constant_defined(qwen4_mv_shared_type) ? qwen4_mv_shared_type : args.shared_type;
-    const uint d0 = tgpig.x * QWEN4_DOWN_REDUCE_ROWS;
-    const bool shared = slot == ns;
-    device const char *db = shared ? sh_down :
-        down_base + (uint64_t)(uint)selected[slot] * args.expert_bytes;
-    const uint row_bytes = shared ? args.shared_row_bytes : args.row_bytes;
-    device const float *m = mid + (uint64_t)slot * args.in_dim;
-    for (uint r = 0; r < QWEN4_DOWN_REDUCE_ROWS; r++) {
-        const uint d = d0 + r;
-        if (d >= args.out_rows) break;
-        const float v = qwen4_row_dot(db + (uint64_t)d * row_bytes, m, shared ? st : wt, dim, tiisg);
-        if (tiisg == 0) part[slot][r] = v;
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (tid < QWEN4_DOWN_REDUCE_ROWS && d0 + tid < args.out_rows) {
-        const uint d = d0 + tid;
-        float o = 0.0f;
-        for (uint s = 0; s < ns; s++) o += weights[s] * part[s][tid];
-        o += qwen4_sigmoid(shared_gate[0]) * part[ns][tid];
-        out[d] = o;
-        for (uint s = 0; s < n_hc; s++) R[s * args.out_rows + d] += wgt[s] * o;
     }
 }
 
@@ -5753,6 +5962,91 @@ template [[host_name("kernel_qwen4_hc_combine_norm_" #SUFFIX)]] \
 kernel void kernel_qwen4_hc_combine_norm<W>(constant ds4_metal_args_qwen4_hc_norm &, device const float *, \
         device const float *, device const char *, device float *, device float *, device float *, device const float *, device const float *, uint3, ushort, ushort3, ushort, ushort);
 QWEN4_HC_COMBINE_NORM_INSTANCE(f16, qwen4_w_f16)
+
+/* kernel_qwen4_hc_norm_reuse with the pending HC residual write applied in
+ * place: the combined stream `R + 2*sigmoid(old_inj/hc) * blk` is
+ * materialized into R exactly as kernel_qwen4_hc_combine rounds it, and the
+ * same pass norms it and takes the inject partial dots.  One threadgroup
+ * per (stream, token) owns its R slice, so the read-modify-write is
+ * race-free; old_inj and inj_part must be different buffers (the caller
+ * swaps them as the single-token kernel does).  Bit-identical to the eager
+ * kernel_qwen4_hc_combine followed by kernel_qwen4_hc_norm_reuse. */
+template <typename W>
+kernel void kernel_qwen4_hc_combine_norm_rows(
+        constant ds4_metal_args_qwen4_hc_norm & args,
+        device float       *R,          /* [T][hc*E] read-modify-write */
+        device const float *gamma,      /* [hc*E] */
+        device const char  *w_inject,   /* [n_inject][hc*E] */
+        device float       *xn,         /* [T][hc*E] */
+        device float       *inj_part,   /* [T][hc*chunks][n_inject] */
+        device const float *blk,        /* [T][E] pending branch output */
+        device const float *old_inj,    /* [T][hc*chunks][n_inject] pending partials */
+        uint3 tgpig [[threadgroup_position_in_grid]],
+        ushort tid [[thread_index_in_threadgroup]],
+        ushort3 ntg [[threads_per_threadgroup]],
+        ushort sgitg [[simdgroup_index_in_threadgroup]],
+        ushort tiisg [[thread_index_in_simdgroup]]) {
+    const uint s = tgpig.x;
+    const uint tok = tgpig.y;
+    if (s >= args.n_hc || tok >= args.n_tokens) return;
+    const uint E = args.n_embd, dim = E * args.n_hc;
+    const uint nth = ntg.x, nsg = nth / 32;
+    threadgroup float red[32];
+    /* This kernel uses 128 threads. Keep each chunk's four SIMD partials
+     * separate so its readers need no barrier before the next chunk writes. */
+    threadgroup float inject_red[QWEN4_HC_CHUNKS][4][4];
+    device float *r = R + ((uint64_t)tok * args.n_hc + s) * E;
+    device const float *b = blk + (uint64_t)tok * E;
+    device const float *g = gamma + s * E;
+    device float *o = xn + ((uint64_t)tok * args.n_hc + s) * E;
+    const W w(w_inject);
+    const float weight = qwen4_hc_inject_weight(
+        old_inj + (uint64_t)tok * args.n_hc * QWEN4_HC_CHUNKS * args.n_hc, args.n_hc, s);
+    float ss = 0.0f;
+    for (uint i = tid; i < E; i += nth) {
+        const float v = r[i] + weight * b[i];
+        r[i] = v;
+        ss += v * v;
+    }
+    ss = simd_sum(ss);
+    if (tiisg == 0) red[sgitg] = ss;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float tot = 0.0f;
+    for (uint q = 0; q < nsg; q++) tot += red[q];
+    const float inv = rsqrt(tot / (float)E + args.eps);
+    const uint per = (E + QWEN4_HC_CHUNKS - 1) / QWEN4_HC_CHUNKS;
+    for (uint chunk = 0; chunk < QWEN4_HC_CHUNKS; chunk++) {
+        const uint i0 = chunk * per, i1 = min(E, i0 + per);
+        float acc[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+        for (uint i = i0 + tid; i < i1; i += nth) {
+            const float v = r[i] * inv * g[i];
+            o[i] = v;
+            for (uint j = 0; j < 4; j++) {
+                if (j < args.n_inject) acc[j] += w.at((uint64_t)j * dim + s * E + i) * v;
+            }
+        }
+        for (uint j = 0; j < 4; j++) {
+            if (j >= args.n_inject) break;
+            const float a = simd_sum(acc[j]);
+            if (tiisg == 0) inject_red[chunk][j][sgitg] = a;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (tid < args.n_inject) {
+            float a = 0.0f;
+            for (uint q = 0; q < nsg; q++) a += inject_red[chunk][tid][q];
+            inj_part[((uint64_t)tok * args.n_hc * QWEN4_HC_CHUNKS + s * QWEN4_HC_CHUNKS + chunk) * args.n_inject + tid] = a;
+        }
+    }
+}
+
+#define QWEN4_HC_COMBINE_NORM_ROWS_INSTANCE(SUFFIX, W) \
+template [[host_name("kernel_qwen4_hc_combine_norm_rows_" #SUFFIX)]] \
+kernel void kernel_qwen4_hc_combine_norm_rows<W>(constant ds4_metal_args_qwen4_hc_norm &, device float *, \
+        device const float *, device const char *, device float *, device float *, device const float *, \
+        device const float *, uint3, ushort, ushort3, ushort, ushort);
+QWEN4_HC_COMBINE_NORM_ROWS_INSTANCE(f16, qwen4_w_f16)
+QWEN4_HC_COMBINE_NORM_ROWS_INSTANCE(f32, qwen4_w_f32)
+QWEN4_HC_COMBINE_NORM_ROWS_INSTANCE(q8, qwen4_w_q8)
 
 /* Disjoint output grids retain the standalone Q8 reduction trees. */
 kernel void kernel_qwen4_q8_concat(

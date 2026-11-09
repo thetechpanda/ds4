@@ -349,6 +349,7 @@ void ds4_gpu_set_glm_streaming_prefill_full_layer(bool enabled);
 #ifdef __APPLE__
 int ds4_gpu_device_is_pre_m5_apple_silicon(void);
 /* M6 shares the M5 dispatch defaults and existing M5 rollback switches. */
+int ds4_gpu_device_is_m5_or_m6_apple_silicon(void);
 int ds4_gpu_device_is_m5_apple_silicon(void);
 int ds4_gpu_device_is_m5_or_m6_apple_silicon(void);
 int ds4_gpu_set_decode_pipeline_fast_lookup(int enabled);
@@ -379,6 +380,7 @@ void ds4_gpu_test_set_v41_off(uint32_t off);
 void ds4_gpu_release_zero_prefix_prefill_mask_cache(void);
 #else
 static inline int ds4_gpu_device_is_pre_m5_apple_silicon(void) { return 0; }
+static inline int ds4_gpu_device_is_m5_or_m6_apple_silicon(void) { return 0; }
 static inline int ds4_gpu_device_is_m5_apple_silicon(void) { return 0; }
 static inline int ds4_gpu_device_is_m5_or_m6_apple_silicon(void) { return 0; }
 #endif
@@ -3420,6 +3422,26 @@ int ds4_gpu_glm53_matmul_bf16(
         const ds4_gpu_tensor *x,
         uint32_t              n_rows);
 
+/* GLM-5.3-Flash prefill router on the tuned BF16 tensor-unit matmul.
+ * prepare() converts one layer's F32 router matrix into a resident BF16 slab
+ * (idempotent per slot); the matmul only runs once the slot is prepared.
+ * Both return 0 when DS4_METAL_DISABLE_GLM53_PREFILL_ROUTER_TENSOR is set,
+ * letting callers fall back to the generic F32 matmul. */
+int ds4_gpu_glm53_router_weights_bf16_prepare(
+        uint32_t        slot,
+        const void     *model_map,
+        uint64_t        model_size,
+        uint64_t        weight_offset,
+        uint64_t        elems);
+
+int ds4_gpu_glm53_router_matmul_bf16_prepared(
+        ds4_gpu_tensor       *out,
+        uint32_t              slot,
+        uint32_t              in_dim,
+        uint32_t              out_dim,
+        const ds4_gpu_tensor *x,
+        uint32_t              n_rows);
+
 int ds4_gpu_glm53_matmul_bf16_qkv(
         ds4_gpu_tensor       *out_q,
         ds4_gpu_tensor       *out_k,
@@ -3642,6 +3664,14 @@ int ds4_gpu_qwen4_hc_combine_norm_tensor(
         ds4_gpu_tensor *xn, ds4_gpu_tensor *inj_part, const ds4_gpu_tensor *R,
         const void *model_map, uint64_t model_size, uint64_t gamma_offset, uint64_t inject_offset,
         uint32_t weight_type, uint32_t n_tokens, uint32_t n_embd, uint32_t n_hc, uint32_t n_inject, float eps);
+/* Deferred HC write fused into the stream norm: applies the pending
+ * R += 2*sigmoid(inj/hc) * blk in place and norms the combined stream in one
+ * pass.  old_inj and inj_part must be distinct. */
+int ds4_gpu_qwen4_hc_combine_norm_rows_tensor(
+        ds4_gpu_tensor *R, ds4_gpu_tensor *xn, ds4_gpu_tensor *inj_part,
+        const ds4_gpu_tensor *blk, const ds4_gpu_tensor *old_inj,
+        const void *model_map, uint64_t model_size, uint64_t gamma_offset, uint64_t inject_offset,
+        uint32_t weight_type, uint32_t n_tokens, uint32_t n_embd, uint32_t n_hc, uint32_t n_inject, float eps);
 int ds4_gpu_qwen4_q8_pair_tensor(
         ds4_gpu_tensor       *out0,
         ds4_gpu_tensor       *out1,
@@ -3857,6 +3887,13 @@ int ds4_gpu_qwen4_vision_encode(float *out, const float *patches, const float *p
                                 const ds4_qwen4_vision_weights *w);
 /* Dense GEMM (f32/f16/q8_0 rows, 32x32 tiles) and the batched hc mix pieces. */
 int ds4_gpu_qwen4_dense_mm_tensor(
+        ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
+        const void *model_map, uint64_t model_size, uint64_t weight_offset, uint32_t weight_type,
+        uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows);
+/* Contiguous prefill uses the same dense kernel without Metal split-K so
+ * short chunks retain the prefill reduction order. CUDA keeps its existing
+ * dense dispatch. Decode batches and vision use the entry point above. */
+int ds4_gpu_qwen4_dense_mm_prefill_tensor(
         ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
         const void *model_map, uint64_t model_size, uint64_t weight_offset, uint32_t weight_type,
         uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows);

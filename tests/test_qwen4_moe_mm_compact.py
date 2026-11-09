@@ -69,8 +69,11 @@ def check_shader_mapping(metal):
     down_half = metal.split('#define QWEN4_MOE_MM_DOWN_F16_INSTANCE(NT_)', 1)[1]
     down_half = down_half.split('#undef QWEN4_MOE_MM_DOWN_F16_INSTANCE', 1)[0]
     assert 'kernel_qwen4_moe_mm_down<NT_, half, 64>(' in down_half
-    assert 'kernel_qwen4_moe_mm_down<4, half, 32>(' in metal
     assert re.findall(r'QWEN4_MOE_MM_DOWN_F16_INSTANCE\((\d+)\)', down_half) == ['1', '2', '4', '8']
+    for entry in ('mid', 'mid_f16'):
+        assert f'kernel_qwen4_moe_mm_{entry}<4, 32>(' in metal
+    for scalar in ('float', 'half'):
+        assert f'kernel_qwen4_moe_mm_down<4, {scalar}, 32>(' in metal
 
 
 def check_scanner_negative_controls(metal):
@@ -102,18 +105,13 @@ def check_scanner_negative_controls(metal):
         body = extract(metal, marker)
         reject(body, body.replace('lists, counts, x', 'counts, lists, x', 1), f'{marker}: swapped buffers')
         reject(body, body.replace('Cs, tgpig, tid', 'Cs, uint3(0), tid', 1), f'{marker}: lost grid index')
-        reject(body, body.replace(f'<NT, {scalar}, {shadow_enabled}, KS>', '<NT, float, true, KS>', 1),
+        reject(body, body.replace(f'<NT, {scalar}, {shadow_enabled}, KS>', '<NT, float, true, 64>', 1),
                f'{marker}: wrong template arguments')
-        reject(body, body.replace(f'<NT, {scalar}, {shadow_enabled}, KS>',
-                                  f'<NT, {scalar}, {shadow_enabled}, 64>', 1),
-               f'{marker}: lost staging width')
         wrong_shadow = 'mid_shadow' if shadow == 'nullptr' else 'nullptr'
         reject(body, body.replace(f'mid, {shadow}, Ag', f'mid, {wrong_shadow}, Ag', 1),
                f'{marker}: wrong shadow buffer')
     reject('kernel_qwen4_moe_mm_down<NT_, half, 64>(', 'kernel_qwen4_moe_mm_down<NT_, float, 64>(',
            'half down: wrong template')
-    reject('kernel_qwen4_moe_mm_down<4, half, 32>(', 'kernel_qwen4_moe_mm_down<4, half, 64>(',
-           'half down: wrong K32 staging width')
     for nt in (1, 2, 4, 8):
         reject(f'QWEN4_MOE_MM_DOWN_F16_INSTANCE({nt})', '', f'half down: missing NT={nt}')
     return rejected

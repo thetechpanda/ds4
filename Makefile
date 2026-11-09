@@ -25,7 +25,8 @@ DS4_DSPARK_MODEL ?= $(DS4_TEST_MODEL)
 DS4_DSPARK_SUPPORT ?= gguf/DeepSeek-V4-Flash-DSpark-support-0731.gguf
 
 ifeq ($(UNAME_S),Darwin)
-METAL_LDLIBS := $(LDLIBS) -framework Foundation -framework Metal
+LDLIBS += -framework Foundation -framework ImageIO -framework CoreGraphics -framework CoreFoundation
+METAL_LDLIBS := $(LDLIBS) -framework Metal
 CORE_OBJS = ds4.o ds4_image.o ds4_distributed.o ds4_tp.o ds4_ssd.o ds4_metal.o ds4_layer_pack.o ds4_engram.o
 CPU_CORE_OBJS = ds4_cpu.o ds4_image.o ds4_distributed.o ds4_tp.o ds4_ssd.o ds4_layer_pack.o
 else
@@ -69,7 +70,7 @@ DS4_LINK_LIBS ?= $(CUDA_LDLIBS)
 METAL_LDLIBS := $(LDLIBS)
 endif
 
-.PHONY: all help clean test test-rocm test-glm53-kda-rocm test-metal-session-batch test-mxfp4-cuda test-mxfp4-rocm test-cuda-session-batch test-cuda-mixed-batch dspark-acceptance dspark-verify-depth mtp-verify-depth cpu cuda cuda-spark cuda-generic cuda-regression strix-halo rocm
+.PHONY: all help clean test test-kv-restart-restore test-rocm test-glm53-kda-rocm test-metal-session-batch test-mxfp4-cuda test-mxfp4-rocm test-cuda-session-batch test-cuda-mixed-batch dspark-acceptance dspark-verify-depth mtp-verify-depth cpu cuda cuda-spark cuda-generic cuda-regression strix-halo rocm
 
 ifeq ($(UNAME_S),Darwin)
 .PHONY: metal-decode-schedule-bench metal-prefill-variant-bench session-concurrency-bench check-mxfp4-half-lut
@@ -82,6 +83,7 @@ help:
 	@echo "  make              Build Metal ./ds4, ./ds4-server, ./ds4-bench, ./ds4-eval, and ./ds4-agent"
 	@echo "  make cpu          Build CPU-only ./ds4, ./ds4-server, ./ds4-bench, ./ds4-eval, and ./ds4-agent"
 	@echo "  make test         Build and run tests"
+	@echo "  make test-kv-restart-restore  Restart/restore KV disk checkpoint smoke (needs DS4_TEST_MODEL)"
 	@echo "  make metal-decode-schedule-bench  Build the balanced Metal decode schedule benchmark"
 	@echo "  make session-concurrency-bench    Build the concurrency x context serving benchmark"
 	@echo "  make metal-prefill-variant-bench  Build the balanced Metal prefill variant benchmark"
@@ -157,6 +159,15 @@ tests/test_metal_tp_cancel: tests/test_metal_tp_cancel.c ds4.h ds4_tp.h $(CORE_O
 test-metal-session-batch: tests/test_metal_session_batch
 	DS4_TEST_MODEL="$(DS4_TEST_MODEL)" ./tests/test_metal_session_batch
 
+tests/test_metal_topk_select: tests/test_metal_topk_select.m ds4_metal.o ds4_image.o
+	$(CC) $(CFLAGS) -I. -o $@ tests/test_metal_topk_select.m ds4_metal.o ds4_image.o $(METAL_LDLIBS)
+
+test-metal-topk-select: tests/test_metal_topk_select
+	./tests/test_metal_topk_select
+
+tests/tok_roundtrip: tests/tok_roundtrip.c $(CORE_OBJS)
+	$(CC) $(CFLAGS) -I. -o $@ tests/tok_roundtrip.c $(CORE_OBJS) $(METAL_LDLIBS)
+
 speed-bench/metal_decode_schedule_bench.o: speed-bench/metal_decode_schedule_bench.c ds4.h
 	$(CC) $(CFLAGS) -I. -c -o $@ $<
 
@@ -201,6 +212,20 @@ tests/test_metal_moe_prefill: tests/test_metal_moe_prefill.o $(CORE_OBJS)
 
 test-metal-moe-prefill: tests/test_metal_moe_prefill
 	./tests/test_metal_moe_prefill
+
+tests/test_metal_q2_decode_exact: tests/test_metal_q2_decode_exact.c ds4_gpu.h $(CORE_OBJS)
+	$(CC) $(CFLAGS) -fno-fast-math -I. -o $@ $< $(CORE_OBJS) $(METAL_LDLIBS)
+
+.PHONY: test-metal-q2-decode
+test-metal-q2-decode: tests/test_metal_q2_decode_exact
+	MTL_DEBUG_LAYER=1 ./tests/test_metal_q2_decode_exact
+
+tests/test_metal_q8_decode_shape: tests/test_metal_q8_decode_shape.c ds4_gpu.h $(CORE_OBJS)
+	$(CC) $(CFLAGS) -fno-fast-math -I. -o $@ $< $(CORE_OBJS) $(METAL_LDLIBS)
+
+.PHONY: test-metal-q8-decode-shape
+test-metal-q8-decode-shape: tests/test_metal_q8_decode_shape
+	MTL_DEBUG_LAYER=1 ./tests/test_metal_q8_decode_shape
 
 tests/test_qwen4_moe_mm_specialize.o: tests/test_qwen4_moe_mm_specialize.c ds4_gpu.h
 	$(CC) $(CFLAGS) -fno-fast-math -I. -c -o $@ $<
@@ -319,6 +344,16 @@ tests/test_q8_prefill_variants: tests/test_q8_prefill_variants.o $(CORE_OBJS)
 test-q8-prefill-variants: tests/test_q8_prefill_variants
 	./tests/test_q8_prefill_variants
 
+tests/test_q8_row_batch.o: tests/test_q8_row_batch.c ds4_gpu.h
+	$(CC) $(CFLAGS) -fno-fast-math -I. -c -o $@ $<
+
+tests/test_q8_row_batch: tests/test_q8_row_batch.o $(CORE_OBJS)
+	$(CC) $(CFLAGS) -o $@ $^ $(METAL_LDLIBS)
+
+.PHONY: test-q8-row-batch
+test-q8-row-batch: tests/test_q8_row_batch
+	./tests/test_q8_row_batch
+
 tests/test_metal_ssd_experts.o: tests/test_metal_ssd_experts.c ds4_gpu.h
 	$(CC) $(CFLAGS) -fno-fast-math -I. -c -o $@ $<
 
@@ -362,6 +397,13 @@ tests/test_deepseek41_metal: tests/test_deepseek41_metal.o $(CORE_OBJS)
 .PHONY: test-deepseek41-metal
 test-deepseek41-metal: tests/test_deepseek41_metal
 	./tests/test_deepseek41_metal
+
+tests/test_fp8_kv_max: tests/test_fp8_kv_max.c ds4_gpu.h $(CORE_OBJS)
+	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -I. -o $@ $< $(CORE_OBJS) $(METAL_LDLIBS)
+
+.PHONY: test-fp8-kv-max
+test-fp8-kv-max: tests/test_fp8_kv_max
+	./tests/test_fp8_kv_max
 
 tests/test_deepseek41_graph.o: tests/test_deepseek41_graph.c ds4.c ds4_gpu.h ds4_engram.h
 	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -Wno-unused-function -I. -c -o $@ $<
@@ -920,10 +962,10 @@ ds4_web.o: ds4_web.c ds4_web.h
 ds4_kvstore.o: ds4_kvstore.c ds4_kvstore.h ds4.h ds4_ssd.h
 	$(CC) $(CFLAGS) -c -o $@ ds4_kvstore.c
 
-ds4_test.o: tests/ds4_test.c ds4_server.c ds4.h ds4_image.h ds4_ssd.h ds4_distributed.h ds4_help.h ds4_kvstore.h rax.h
+ds4_test.o: tests/ds4_test.c tests/vocab_fixture.h ds4_server.c ds4.h ds4_image.h ds4_ssd.h ds4_distributed.h ds4_help.h ds4_kvstore.h rax.h
 	$(CC) $(CFLAGS) -Wno-unused-function -c -o $@ tests/ds4_test.c
 
-ds4_agent_test.o: tests/ds4_agent_test.c ds4_agent.c ds4.h ds4_ssd.h ds4_distributed.h ds4_tp.h ds4_help.h ds4_prompt_prefix.h ds4_kvstore.h ds4_web.h linenoise.h
+ds4_agent_test.o: tests/ds4_agent_test.c tests/vocab_fixture.h ds4_agent.c ds4.h ds4_ssd.h ds4_distributed.h ds4_tp.h ds4_help.h ds4_prompt_prefix.h ds4_kvstore.h ds4_web.h linenoise.h
 	$(CC) $(CFLAGS) -Wno-unused-function -c -o $@ tests/ds4_agent_test.c
 
 tests/cuda_long_context_smoke.o: tests/cuda_long_context_smoke.c ds4_gpu.h
@@ -1145,6 +1187,16 @@ tests/test_qwen4_ngrams.o: tests/test_qwen4_ngrams.c ds4.c ds4.h
 tests/test_qwen4_ngrams: tests/test_qwen4_ngrams.o $(filter-out ds4_cpu.o,$(CPU_CORE_OBJS))
 	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -o $@ $^ $(LDLIBS)
 
+tests/test_chat_markers.o: tests/test_chat_markers.c tests/vocab_fixture.h ds4.c ds4.h ds4_kvstore.h
+	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -Wno-unused-function -DDS4_NO_GPU -I. -c -o $@ $<
+
+tests/test_chat_markers: tests/test_chat_markers.o ds4_kvstore.o rax.o $(filter-out ds4_cpu.o,$(CPU_CORE_OBJS))
+	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -o $@ $^ $(METAL_LDLIBS)
+
+.PHONY: test-chat-markers
+test-chat-markers: tests/test_chat_markers
+	./tests/test_chat_markers
+
 .PHONY: test-qwen4-ngrams
 test-qwen4-ngrams: tests/test_qwen4_ngrams
 	./tests/test_qwen4_ngrams
@@ -1153,7 +1205,7 @@ tests/test_qwen4_memory.o: tests/test_qwen4_memory.c ds4.c ds4.h
 	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -Wno-unused-function -I. -c -o $@ $<
 
 tests/test_qwen4_memory: tests/test_qwen4_memory.o $(filter-out ds4_cpu.o,$(CPU_CORE_OBJS))
-	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -o $@ $^ $(LDLIBS)
+	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -o $@ $^ $(METAL_LDLIBS)
 
 .PHONY: test-qwen4-memory
 test-qwen4-memory: tests/test_qwen4_memory
@@ -1214,10 +1266,10 @@ tests/test_qwen4_resident_arithmetic: tests/test_qwen4_resident_arithmetic.o $(f
 
 .PHONY: test-qwen4-resident-arithmetic
 test-qwen4-resident-arithmetic: tests/test_qwen4_resident_arithmetic
-	env -u DS4_METAL_UNRETAINED MTL_DEBUG_LAYER=1 DS4_METAL_MATH_SAFE=0 ./tests/test_qwen4_resident_arithmetic
-	env -u DS4_METAL_UNRETAINED MTL_DEBUG_LAYER=1 DS4_METAL_MATH_SAFE=1 ./tests/test_qwen4_resident_arithmetic
-	MTL_DEBUG_LAYER=1 DS4_METAL_UNRETAINED=1 DS4_METAL_MATH_SAFE=0 ./tests/test_qwen4_resident_arithmetic
-	MTL_DEBUG_LAYER=1 DS4_METAL_UNRETAINED=1 DS4_METAL_MATH_SAFE=1 ./tests/test_qwen4_resident_arithmetic
+	env -u DS4_METAL_UNRETAINED_COMMAND_BUFFERS MTL_DEBUG_LAYER=1 DS4_METAL_MATH_SAFE=0 ./tests/test_qwen4_resident_arithmetic
+	env -u DS4_METAL_UNRETAINED_COMMAND_BUFFERS MTL_DEBUG_LAYER=1 DS4_METAL_MATH_SAFE=1 ./tests/test_qwen4_resident_arithmetic
+	MTL_DEBUG_LAYER=1 DS4_METAL_UNRETAINED_COMMAND_BUFFERS=1 DS4_METAL_MATH_SAFE=0 ./tests/test_qwen4_resident_arithmetic
+	MTL_DEBUG_LAYER=1 DS4_METAL_UNRETAINED_COMMAND_BUFFERS=1 DS4_METAL_MATH_SAFE=1 ./tests/test_qwen4_resident_arithmetic
 endif
 
 tests/test_qwen4_prefill.o: tests/test_qwen4_prefill.c ds4.h
@@ -1337,6 +1389,12 @@ tests/test_session_state.o: tests/test_session_state.c ds4.c ds4.h ds4_gpu.h ds4
 tests/test_session_state: tests/test_session_state.o $(filter-out ds4_cpu.o,$(CPU_CORE_OBJS))
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
 
+tests/test_tokenizer.o: tests/test_tokenizer.c ds4.c ds4.h ds4_gpu.h ds4_image.h ds4_tp.h
+	$(CC) $(CFLAGS) -Wno-unused-function -DDS4_NO_GPU -I. -c -o $@ $<
+
+tests/test_tokenizer: tests/test_tokenizer.o $(filter-out ds4_cpu.o,$(CPU_CORE_OBJS))
+	$(CC) $(CFLAGS) -o $@ $^ $(METAL_LDLIBS)
+
 tests/test_session_state_gpu.o: tests/test_session_state.c ds4.c ds4.h ds4_gpu.h ds4_image.h ds4_tp.h
 	$(CC) $(CFLAGS) -Wno-unused-function -I. -c -o $@ $<
 
@@ -1382,8 +1440,9 @@ tests/test_tp_tcp: tests/test_tp_tcp.o $(filter-out ds4_tp.o,$(CPU_CORE_OBJS))
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
 
 .PHONY: test-session-state
-test-session-state: tests/test_session_state tests/test_tp_commands tests/test_tp_rdma tests/test_tp_tcp
+test-session-state: tests/test_session_state tests/test_tokenizer tests/test_tp_commands tests/test_tp_rdma tests/test_tp_tcp
 	./tests/test_session_state
+	./tests/test_tokenizer
 	./tests/test_tp_commands
 	./tests/test_tp_rdma
 	./tests/test_tp_tcp
@@ -1468,9 +1527,35 @@ tests/test_prompt_prefix: tests/test_prompt_prefix.o ds4_prompt_prefix.o
 	$(CC) $(CFLAGS) -o $@ $^
 
 .PHONY: test-frontends
-test-frontends: ds4_test ds4_agent_test test-web-recovery
+test-frontends: ds4_test ds4_agent_test test-web-recovery test-qwen-tool-disk-key
 	./ds4_test --server
 	./ds4_agent_test
+
+# Optional real Qwen Metal state/logit gate; never run by default make test.
+QWEN4_CHECKPOINT_PROMPT ?= tests/long_context_story_prompt.txt
+QWEN4_CHECKPOINT_PREFIX ?= 16384
+QWEN4_CHECKPOINT_APPEND ?= 8
+.PHONY: test-qwen4-prompt-checkpoint
+test-qwen4-prompt-checkpoint: tests/test_qwen4_prompt_checkpoint
+	@test -n "$(QWEN4_CHECKPOINT_OUTPUT)" || { echo "Set QWEN4_CHECKPOINT_OUTPUT to a fresh test directory"; exit 2; }
+	./tests/test_qwen4_prompt_checkpoint "$(DS4_TEST_MODEL)" "$(QWEN4_CHECKPOINT_PROMPT)" "$(QWEN4_CHECKPOINT_PREFIX)" "$(QWEN4_CHECKPOINT_APPEND)" "$(QWEN4_CHECKPOINT_OUTPUT)"
+
+tests/test_qwen4_prompt_checkpoint.o: tests/test_qwen4_prompt_checkpoint.c ds4.h ds4_kvstore.h
+	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -I. -c -o $@ $<
+
+tests/test_qwen4_prompt_checkpoint: tests/test_qwen4_prompt_checkpoint.o ds4_kvstore.o $(CORE_OBJS)
+ifeq ($(UNAME_S),Darwin)
+	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -o $@ $^ $(METAL_LDLIBS)
+else
+	$(DS4_LINK) -o $@ $^ $(DS4_LINK_LIBS)
+endif
+
+.PHONY: test-kvstore-near-tail
+test-kvstore-near-tail: tests/test_kvstore_near_tail
+	./tests/test_kvstore_near_tail
+
+tests/test_kvstore_near_tail: tests/test_kvstore_near_tail.c ds4_kvstore.c ds4_kvstore.h ds4.h
+	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -DDS4_NO_GPU -I. -o $@ $< -lm -pthread
 
 .PHONY: test-web-recovery
 test-web-recovery: tests/test_web_recovery
@@ -1479,9 +1564,18 @@ test-web-recovery: tests/test_web_recovery
 tests/test_web_recovery: tests/test_web_recovery.c ds4_web.c ds4_web.h
 	$(CC) $(CFLAGS) -Wno-unused-function -o $@ tests/test_web_recovery.c
 
-test: ds4_test ds4_agent_test ds4-eval q4k-dot-test mxfp4-dot-test test-session-state test-linux-memory test-engram test-web-recovery \
+.PHONY: test-qwen-tool-disk-key
+test-qwen-tool-disk-key: tests/test_qwen_tool_disk_key
+	./tests/test_qwen_tool_disk_key
+
+# Model-free server/storage regression; unused inference code is discarded.
+tests/test_qwen_tool_disk_key: tests/test_qwen_tool_disk_key.c ds4_server.c ds4.h ds4_tool_text.h ds4_kvstore.c ds4_kvstore.h rax.c rax.h rax_malloc.h \
+	ds4_distributed.h ds4_gpu_args.h ds4_gpu_mgpu.h ds4_help.h ds4_tp.h ds4_ssd.h
+	$(CC) -O2 -Wall -Wextra -Wno-unused-function -std=c99 -D_GNU_SOURCE -DDS4_NO_GPU -ffunction-sections -fdata-sections -o $@ tests/test_qwen_tool_disk_key.c ds4_kvstore.c rax.c -Wl,$(if $(filter Darwin,$(UNAME_S)),-dead_strip,--gc-sections) -lm -pthread
+
+test: ds4_test ds4_agent_test ds4-eval q4k-dot-test mxfp4-dot-test test-session-state test-linux-memory test-engram test-web-recovery test-qwen-tool-disk-key \
 	tests/test_layer_pack tests/test_engine_mgpu_placement tests/test_gpu_args \
-	tests/test_deepseek4_vision_image tests/test_image_decode tests/test_prompt_prefix $(SAMPLING_TEST) ds4 ds4-server ds4-bench ds4-agent
+	tests/test_deepseek4_vision_image tests/test_image_decode tests/test_prompt_prefix tests/test_chat_markers $(SAMPLING_TEST) test-kvstore-near-tail ds4 ds4-server ds4-bench ds4-agent
 	./ds4-eval --validate-cases
 	./ds4-eval --self-test-extractors
 	./ds4_agent_test
@@ -1491,6 +1585,7 @@ test: ds4_test ds4_agent_test ds4-eval q4k-dot-test mxfp4-dot-test test-session-
 	./tests/test_gpu_args
 	./tests/test_gpu_args_cli.sh
 	./tests/test_prompt_prefix
+	./tests/test_chat_markers
 	./tests/test_sampling
 	./tests/test_deepseek4_vision_image
 	./tests/test_image_decode
@@ -1499,6 +1594,12 @@ dspark-acceptance: ds4
 	DS4_DSPARK_MODEL="$(DS4_DSPARK_MODEL)" \
 	DS4_DSPARK_SUPPORT="$(DS4_DSPARK_SUPPORT)" \
 	sh tests/dspark_acceptance_fixture.sh
+
+# Issue #1053: warm-started tool conversation must be restored from the
+# shutdown KV checkpoint after a restart.  Skips when the model is missing.
+test-kv-restart-restore: ds4-server
+	DS4_TEST_MODEL="$(DS4_TEST_MODEL)" DS4_SERVER_BIN=./ds4-server \
+	sh tests/kv_restart_restore_smoke.sh
 
 dspark-verify-depth: ds4_test
 	@if [ ! -f "$(DS4_TEST_MODEL)" ]; then \
@@ -1542,22 +1643,32 @@ test-quality-api: tests/test_quality_api.c gguf-tools/quality-testing/score_offi
 ds4.o ds4_cpu.o ds4_agent.o ds4_agent_cpu.o ds4_server.o ds4_server_cpu.o \
 ds4_test.o ds4_agent_test.o \
 ds4_cpu_test_hooks.o ds4_cuda_test_hooks.o tests/test_session_state.o \
-tests/test_session_state_gpu.o: ds4_tool_text.h
+tests/test_session_state_gpu.o tests/test_tokenizer.o: ds4_tool_text.h
 
 clean:
+	rm -f tests/test_qwen4_prompt_checkpoint tests/test_qwen4_prompt_checkpoint.o
+	rm -f tests/test_kvstore_near_tail
 	rm -f tests/test_mmvq_cuda tests/test_mmvq_rocm
+	rm -f tests/test_metal_q2_decode_exact
+	rm -f tests/test_metal_q8_decode_shape
 	rm -f tests/test_qwen4_ngrams
 	rm -f tests/test_qwen4_memory tests/test_qwen4_mtp_policy tests/test_qwen4_ssd_experts
+	rm -f tests/test_chat_markers
 	rm -f tests/test_qwen4_ngram_state
 	rm -f tests/test_qwen4_mtp_prefill
 	rm -f tests/test_qwen4_generation
 	rm -f tests/test_qwen4_resident_arithmetic
 	rm -f tests/test_qwen4_ple_prefetch
+	rm -f tests/test_qwen4_mtp_prefill
+	rm -f tests/test_qwen4_generation
+	rm -f tests/test_qwen4_resident_arithmetic
 	rm -f tests/test_web_recovery
+	rm -f tests/test_qwen_tool_disk_key
 	rm -f tests/test_metal_ssd_experts
 	rm -f tests/test_metal_ssd_reuse
 	rm -f tests/test_metal_command_memory
 	rm -f tests/test_deepseek41_metal
+	rm -f tests/test_fp8_kv_max
 	rm -f tests/test_deepseek41_cuda
 	rm -f tests/test_cuda_q8_rows
 	rm -f tests/test_cuda_q8_pair
@@ -1603,7 +1714,7 @@ clean:
 	rm -f tests/test_glm_attention tests/test_glm_attention_rocm tests/test_cuda_tokentile
 	rm -f tests/test_ssd_cache tests/test_engram
 	rm -f tests/test_metal_device_policy
-	rm -f tests/test_session_state tests/test_session_state_gpu tests/test_tp_commands
+	rm -f tests/test_session_state tests/test_session_state_gpu tests/test_tokenizer tests/test_tp_commands
 	rm -f tests/test_deepseek_indexer
 	rm -f tests/test_tp_rdma tests/test_tp_link tests/test_tp_tcp tests/test_cuda_tp_link
 	rm -f tests/test_metal_tp_spec
