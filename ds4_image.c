@@ -14,6 +14,7 @@
 #include "third_party/iris/png.h"
 
 #ifdef __APPLE__
+#include <CommonCrypto/CommonDigest.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <ImageIO/ImageIO.h>
@@ -131,6 +132,72 @@ static void ds4_sha256_final(ds4_sha256 *sha, uint8_t out[32]) {
         out[i * 4 + 2] = (uint8_t)(sha->state[i] >> 8);
         out[i * 4 + 3] = (uint8_t)sha->state[i];
     }
+}
+
+int ds4_sha256_file_cancellable(const char *path, uint8_t out[32],
+                                char *error, size_t error_cap,
+                                int (*cancel)(void *), void *cancel_ctx) {
+    if (error && error_cap) error[0] = '\0';
+    if (!path || !out) {
+        if (error && error_cap) snprintf(error, error_cap, "missing hash input");
+        return 0;
+    }
+    FILE *fp = fopen(path, "rb");
+    if (!fp) {
+        if (error && error_cap) snprintf(error, error_cap, "open %s: %s", path, strerror(errno));
+        return 0;
+    }
+    uint8_t *block = malloc(1024u * 1024u);
+    if (!block) {
+        fclose(fp);
+        if (error && error_cap) snprintf(error, error_cap, "hash buffer allocation failed");
+        return 0;
+    }
+#ifdef __APPLE__
+    CC_SHA256_CTX sha;
+    CC_SHA256_Init(&sha);
+#else
+    ds4_sha256 sha;
+    ds4_sha256_init(&sha);
+#endif
+    int ok = 1;
+    for (;;) {
+        if (cancel && cancel(cancel_ctx)) {
+            if (error && error_cap) snprintf(error, error_cap, "model hash cancelled");
+            ok = 0;
+            break;
+        }
+        size_t n = fread(block, 1, 1024u * 1024u, fp);
+        if (n) {
+#ifdef __APPLE__
+            CC_SHA256_Update(&sha, block, (CC_LONG)n);
+#else
+            ds4_sha256_update(&sha, block, n);
+#endif
+        }
+        if (n < 1024u * 1024u) {
+            if (ferror(fp)) ok = 0;
+            break;
+        }
+    }
+    if (fclose(fp) != 0) ok = 0;
+    free(block);
+    if (!ok) {
+        if (error && error_cap && !error[0])
+            snprintf(error, error_cap, "read %s failed", path);
+        return 0;
+    }
+#ifdef __APPLE__
+    CC_SHA256_Final(out, &sha);
+#else
+    ds4_sha256_final(&sha, out);
+#endif
+    return 1;
+}
+
+int ds4_sha256_file(const char *path, uint8_t out[32],
+                    char *error, size_t error_cap) {
+    return ds4_sha256_file_cancellable(path, out, error, error_cap, NULL, NULL);
 }
 
 static void ds4_image_error(char *error, size_t cap, const char *message) {

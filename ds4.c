@@ -9258,6 +9258,16 @@ static void embed_token_q8_0(const ds4_model *m, const ds4_weights *w, int token
     }
 }
 
+static void embed_token_bf16(const ds4_model *m, const ds4_weights *w, int token, float *out) {
+    ds4_tensor *te = w->token_embd;
+    const uint16_t *base = tensor_data(m, te);
+    const uint16_t *row = base + (uint64_t)token * te->dim[0];
+    for (uint64_t i = 0; i < te->dim[0]; i++) {
+        uint32_t bits = (uint32_t)row[i] << 16;
+        memcpy(&out[i], &bits, sizeof(bits));
+    }
+}
+
 static void embed_token_any(const ds4_model *m, const ds4_weights *w, int token, float *out) {
     if (!w->token_embd) ds4_die("token embedding tensor is missing");
     switch (w->token_embd->type) {
@@ -9266,6 +9276,9 @@ static void embed_token_any(const ds4_model *m, const ds4_weights *w, int token,
         break;
     case DS4_TENSOR_Q8_0:
         embed_token_q8_0(m, w, token, out);
+        break;
+    case DS4_TENSOR_BF16:
+        embed_token_bf16(m, w, token, out);
         break;
     default:
         ds4_die("unsupported token embedding tensor type");
@@ -76373,6 +76386,42 @@ void ds4_engine_tp_gate_schedule(ds4_engine *e,
 int ds4_engine_embd_dim(ds4_engine *e) {
     (void)e;
     return (int)DS4_N_EMBD;
+}
+
+int ds4_engine_embed_tokens(ds4_engine *e, const ds4_tokens *tokens,
+                            float *out, int out_cap) {
+    if (!e || !tokens || !tokens->v || tokens->len <= 0 || !out ||
+        out_cap < (int)DS4_N_EMBD || !e->weights.token_embd) return 1;
+    const ds4_tensor *te = e->weights.token_embd;
+    if (te->ndim != 2 || te->dim[0] != DS4_N_EMBD ||
+        (te->type != DS4_TENSOR_F16 && te->type != DS4_TENSOR_Q8_0 &&
+         te->type != DS4_TENSOR_BF16)) return 1;
+    double *sum = calloc(DS4_N_EMBD, sizeof(*sum));
+    float *row = malloc((size_t)DS4_N_EMBD * sizeof(*row));
+    if (!sum || !row) {
+        free(sum);
+        free(row);
+        return 1;
+    }
+    int rc = 1;
+    for (int t = 0; t < tokens->len; t++) {
+        if (tokens->v[t] < 0 || (uint64_t)tokens->v[t] >= te->dim[1]) goto done;
+        embed_token_any(&e->model, &e->weights, tokens->v[t], row);
+        for (uint32_t i = 0; i < DS4_N_EMBD; i++) sum[i] += row[i];
+    }
+    double norm2 = 0.0;
+    for (uint32_t i = 0; i < DS4_N_EMBD; i++) norm2 += sum[i] * sum[i];
+    if (!(norm2 > 0.0) || !isfinite(norm2)) goto done;
+    const double inv_norm = 1.0 / sqrt(norm2);
+    for (uint32_t i = 0; i < DS4_N_EMBD; i++) {
+        out[i] = (float)(sum[i] * inv_norm);
+        if (!isfinite(out[i])) goto done;
+    }
+    rc = 0;
+done:
+    free(sum);
+    free(row);
+    return rc;
 }
 
 uint64_t ds4_engine_model_bytes(ds4_engine *e) {

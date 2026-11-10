@@ -27,12 +27,45 @@ relative runtime files such as Metal kernels can be found.
 | `POST /v1/chat/completions` | OpenAI-style chat |
 | `POST /v1/responses` | Responses-style requests and continuations |
 | `POST /v1/completions` | Text completions |
+| `POST /v1/embeddings` | Native token-mean vectors for cosine retrieval |
 | `POST /v1/messages` | Anthropic-style messages |
 
 The Flash and PRO names accepted by the model endpoints are compatibility
 aliases, not separate loaded models. The GGUF passed at startup selects the model.
 
-`GET /v1/models` and `GET /v1/models/{id}` include `architecture.input_modalities` and `architecture.output_modalities`. Input modalities are `["text", "image"]` when the loaded engine has vision enabled, otherwise `["text"]`; output modalities are always `["text"]`. Compatibility aliases report the same loaded-engine capabilities.
+### Embeddings
+
+`/v1/embeddings` accepts a nonempty string or an array of up to 64 nonempty
+strings in `input`. It returns float vectors in the OpenAI embedding response
+shape, with an index for each input and prompt-token usage. Use the embedding
+model ID returned by `GET /v1/models` as `model` (or omit `model`); generation
+model aliases are not accepted for this endpoint. `encoding_format` can be
+`float`; `dimensions` cannot be changed. Each input must fit the server context.
+
+The vector is the L2-normalized mean of the model's input token embedding rows.
+Its dimension is `ds4_engine_embd_dim` for the loaded GGUF. It is a deterministic
+lexical retrieval baseline, not a sentence encoder trained to align questions
+and passages. Measure retrieval quality on your corpus before relying on it for
+semantic search. Use cosine similarity and the same embedding model ID when
+indexing documents and embedding queries.
+
+The ID is `ds4-token-mean-v1-<SHA-256 of the complete model GGUF>_<mode>_<vision>`.
+Mode is `base`, `mtp`, or `spark_specN`; vision is `vision` or `novision`.
+The server reads the complete model file in a background thread after it starts
+listening. Chat requests can run while this scan proceeds; the embedding model
+appears in `GET /v1/models` when the hash is ready. Until then,
+`POST /v1/embeddings` returns HTTP 503. The scan uses a 1 MiB buffer, not a
+whole-file memory allocation. Embedding requests use the normal job queue and
+available session workers, including `--batched-session` concurrency. They do
+not modify a slot's KV checkpoint. The server logs embedding throughput once
+per active second: completed requests, vectors, tokens, active jobs, and rates
+per second. It does not log every embedding request separately.
+
+```sh
+curl http://127.0.0.1:8000/v1/embeddings \
+  -H 'Content-Type: application/json' \
+  -d '{"input":["document text","query text"]}'
+```
 
 ```sh
 curl http://127.0.0.1:8000/v1/chat/completions \
