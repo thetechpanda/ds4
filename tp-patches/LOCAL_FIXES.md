@@ -28,5 +28,6 @@ These fixes are part of the experimental code tree even when they are not a clea
 | `8769aab3e770` | Keep MTP boundary before prefetched Qwen input staging | `0001-rebase-on-main.patch` |
 | `669977dd9f05` | Link Qwen memory test with Darwin image frameworks | `0001-rebase-on-main.patch` |
 | `68bf2b2eed34` | kv cache: load the longer of the prompt-text and rendered-token disk hits | `0001-rebase-on-main.patch` |
+| `4f75c543f017` | Restore queued V4.1 decode paths after the main rebase | `0005-restore-v41-decode-paths.patch` |
 
-The active integration patch carries all retained fixes. The previous individual and bundle patches, along with their tree pins, remain in `archive/20261031/` for review. The active tree pin and model-free checks cover the rebased result.
+The active integration patch carries the original 24 retained fixes. The V4.1 restoration is a separate step. Earlier recipes and their tree pins remain in `archive/20261031/` and `archive/20261109/` for review. The active tree pin and model-free checks cover the rebased result.

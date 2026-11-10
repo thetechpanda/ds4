@@ -1,7 +1,7 @@
 {
   "version": 1,
   "base": "b3f50180ec2c7324892be1f50bc83555ccb8d5e7",
-  "target_tree": "2fa0510476c7473b8c5e35692d9519a848e1a94b",
+  "target_tree": "b564b257da0c48d2e9a559faaa6be737ce3450da",
   "steps": [
     {
       "kind": "local",
@@ -12,15 +12,68 @@
       "tree": "6cc1f1d87c2c7ba7527c720caeeaa6fd2a77000d"
     },
     {
+      "kind": "remote",
+      "role": "feature",
+      "reason": "Integrate full five-commit Qwen Metal streaming overlap PR",
+      "pr": 1328,
+      "base": "b3f50180ec2c7324892be1f50bc83555ccb8d5e7",
+      "commit": "fcbd38ff2f10d259ce5bfca462e7326ad9726859",
+      "head_at_audit": "fcbd38ff2f10d259ce5bfca462e7326ad9726859",
+      "tree": "d7e8f1bd4edec1ff467851b130c381c46cda8eca"
+    },
+    {
+      "kind": "local",
+      "role": "integration",
+      "reason": "Adapt image disk KV reuse to retained cache and snapshot behavior",
+      "file": "0003-integrate-pr1322-image-disk-kv.patch",
+      "sha256": "369a6f915a347d332aed5b05ffe0e8b2a7083584f03dd667955fe81d7b0205ed",
+      "tree": "d91188cbd808848ec56b482a4ee59448c257f648",
+      "upstream_pr": 1322,
+      "head_at_audit": "15b721628e9cbe4f061e4bdf0813fd372882d783"
+    },
+    {
+      "kind": "local",
+      "role": "integration",
+      "reason": "Adapt last-user cold KV anchor to retained cache and prompt handling",
+      "file": "0004-integrate-pr1323-cold-anchor.patch",
+      "sha256": "3bf80fb9d199a5159527d48d8ee50d3c908e350cb120348ae6f32f4a258d6e7d",
+      "tree": "4c1613b27a14812cd12daba74b9339dd75130818",
+      "upstream_pr": 1323,
+      "head_at_audit": "78ec082e4b5718bb66691111a2007cdb587a70a7"
+    },
+    {
+      "kind": "local",
+      "role": "bug-fix",
+      "reason": "Restore queued V4.1 decode paths after the main rebase",
+      "file": "0005-restore-v41-decode-paths.patch",
+      "sha256": "a1d5a888d8347c725eb8e90e0e32dbc768f8a697442d11e4b3412b1aa30cc873",
+      "tree": "a590cee83e075cba48bf111628bab9cd915f1cfb"
+    },
+    {
+      "kind": "local",
+      "role": "integration",
+      "reason": "Adapt model-free CI gate to active recipe and generated tests",
+      "file": "0006-integrate-pr1312-ci-gate.patch",
+      "sha256": "729c8cfee5ca5abc01b11df007b0b2182b191199ce8c50a6d7515198405e6c10",
+      "tree": "1cf9a03fd8265e9ad9e733f4d3f92ae7715a00b2",
+      "upstream_pr": 1312,
+      "head_at_audit": "eb2e95548a13be684e03dee3a727d1ccf3672089"
+    },
+    {
       "kind": "local",
       "role": "feature",
-      "reason": "Add native token-mean embeddings and full-GGUF-hash model IDs",
-      "file": "0002-add-native-embeddings.patch",
-      "sha256": "6ae5b9188954736839ea1b87d1c1c54ceeb0e8b1a75f705e8b203225a2b6d0c3",
-      "tree": "2fa0510476c7473b8c5e35692d9519a848e1a94b"
+      "reason": "Add native token-mean embeddings and full-GGUF-hash model IDs as final code step",
+      "file": "0007-add-native-embeddings.patch",
+      "sha256": "b61cf0dcc488a13869962d05e68f52d7a570bf2252d63f393329e540525a9533",
+      "tree": "b564b257da0c48d2e9a559faaa6be737ce3450da"
     }
   ],
-  "tracked_heads": {},
+  "tracked_heads": {
+    "1328": "fcbd38ff2f10d259ce5bfca462e7326ad9726859",
+    "1322": "15b721628e9cbe4f061e4bdf0813fd372882d783",
+    "1323": "78ec082e4b5718bb66691111a2007cdb587a70a7",
+    "1312": "eb2e95548a13be684e03dee3a727d1ccf3672089"
+  },
   "local_fixes": [
     {
       "commit": "4c8757e8a664f8e88016e9b1564681a5d0877b8d",
@@ -141,7 +194,12 @@
       "commit": "68bf2b2eed34780b826b1a33027d6c142ce1758f",
       "subject": "kv cache: load the longer of the prompt-text and rendered-token disk hits",
       "step": "0001-rebase-on-main.patch"
+    },
+    {
+      "commit": "4f75c543f017a6d1882f5390050d504606705e93",
+      "subject": "Restore queued V4.1 decode paths after the main rebase",
+      "step": "0005-restore-v41-decode-paths.patch"
     }
   ],
-  "rebased_from": "archive/20261031/series.json"
+  "rebased_from": "archive/20261109/series.json"
 }

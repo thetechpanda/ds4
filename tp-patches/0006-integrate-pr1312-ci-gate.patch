@@ -1,0 +1,271 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+new file mode 100644
+index 00000000..8f4a7908
+--- /dev/null
++++ b/.github/workflows/ci.yml
+@@ -0,0 +1,58 @@
++name: CI
++
++on:
++  push:
++    branches: [main]
++  pull_request:
++
++permissions:
++  contents: read
++
++concurrency:
++  group: ci-${{ github.ref }}
++  # Every commit on main keeps its own result.
++  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
++
++defaults:
++  run:
++    shell: bash
++
++jobs:
++  whitespace:
++    runs-on: ubuntu-26.04
++    timeout-minutes: 5
++    steps:
++      - name: Checkout
++        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
++        with:
++          fetch-depth: 0
++          persist-credentials: false
++      - name: Check whitespace
++        # Text fixtures and archived patch payloads keep whitespace as data.
++        run: git diff --check "$(git merge-base "origin/${GITHUB_BASE_REF:-main}" HEAD)" HEAD -- ':!*.txt' ':(glob,exclude)tp-patches/**/*.patch'
++
++  gate:
++    strategy:
++      fail-fast: false
++      matrix:
++        # Runner images are pinned: zero warnings means a new compiler can
++        # fail every PR, so image updates are explicit changes here.
++        os: [macos-26, ubuntu-26.04, ubuntu-26.04-arm]
++    runs-on: ${{ matrix.os }}
++    timeout-minutes: 30
++    steps:
++      - name: Checkout
++        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
++        with:
++          persist-credentials: false
++      - name: Build
++        run: tests/ci_gate.sh build
++      - name: Test
++        run: tests/ci_gate.sh test
++      - name: Install uv
++        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
++        with:
++          version: 0.9.27
++          enable-cache: false
++      - name: Compare JPEG decoder with libjpeg
++        run: uv run --no-project --python 3.13 --with numpy==2.5.4 --with pillow==13.0.0 python -m unittest discover -s tests -p test_jpeg_decode.py
+diff --git a/.gitignore b/.gitignore
+index 1ede4683..ce0eb5d7 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -5,8 +5,10 @@
+ /ds4-agent
+ /ds4_native
+ /ds4_agent_test
++/ds4_agent_test_cpu
+ /ds4_server_test
+ /ds4_test
++/ds4_test_cpu
+ /ds4flash.gguf
+ /TODO.md
+ /gguf
+@@ -96,6 +98,7 @@
+ /tests/test_qwen4_vision
+ /tests/test_deepseek4_vision_image
+ /tests/test_image_decode
++/tests/test_prompt_prefix
+ /tests/test_deepseek41_metal
+ /tests/test_fp8_kv_max
+ /tests/test_deepseek41_cuda
+diff --git a/CONTRIBUTING.md b/CONTRIBUTING.md
+index f9bb0716..60ffa385 100644
+--- a/CONTRIBUTING.md
++++ b/CONTRIBUTING.md
+@@ -9,6 +9,21 @@ Do not send PRs affecting one or more inference backends without checking if the
+ resulting code is still correct and fast. The only acceptable regression speed
+ is when an important correctness bug is fixed and it requires some speed penalty.
+ 
++## Pull Request Gate
++
++Every pull request runs `.github/workflows/ci.yml`: warning-free builds and the
++tests that need neither a model nor a GPU backend, on macOS and on Linux x64 and
++arm64. To run the same checks locally from a clean tree:
++
++```sh
++make clean
++tests/ci_gate.sh
++```
++
++The gate does not replace the tests below: it covers no inference, GPU kernels,
++speed, SSD streaming or distributed execution. Runner images and Python test
++dependencies are pinned in the workflow, so updating them is an explicit change.
++
+ ## Correctness Regression Tests
+ 
+ Build the default backend first:
+diff --git a/Makefile b/Makefile
+index aead0c2c..9da122ed 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1506,6 +1506,19 @@ else
+ 	$(DS4_LINK) -o $@ ds4_agent_test.o ds4_help.o ds4_prompt_prefix.o ds4_web.o ds4_kvstore.o linenoise.o $(CORE_OBJS) $(DS4_LINK_LIBS)
+ endif
+ 
++# CPU-linked runners for model-free checks on hosts without a GPU toolchain.
++ds4_test_cpu.o: tests/ds4_test.c ds4_server.c ds4.h ds4_image.h ds4_ssd.h ds4_distributed.h ds4_help.h ds4_kvstore.h rax.h
++	$(CC) $(CFLAGS) -Wno-unused-function -DDS4_NO_GPU -c -o $@ tests/ds4_test.c
++
++ds4_test_cpu: ds4_test_cpu.o ds4_help.o ds4_kvstore.o rax.o $(CPU_CORE_OBJS)
++	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
++
++ds4_agent_test_cpu.o: tests/ds4_agent_test.c ds4_agent.c ds4.h ds4_ssd.h ds4_distributed.h ds4_tp.h ds4_help.h ds4_prompt_prefix.h ds4_kvstore.h ds4_web.h linenoise.h
++	$(CC) $(CFLAGS) -Wno-unused-function -DDS4_NO_GPU -c -o $@ tests/ds4_agent_test.c
++
++ds4_agent_test_cpu: ds4_agent_test_cpu.o ds4_help.o ds4_prompt_prefix.o ds4_web.o ds4_kvstore.o linenoise.o $(CPU_CORE_OBJS)
++	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
++
+ tests/test_prompt_prefix.o: tests/test_prompt_prefix.c ds4_prompt_prefix.h
+ 	$(CC) $(CFLAGS) -I. -c -o $@ $<
+ 
+@@ -1607,12 +1620,16 @@ mtp-verify-depth: ds4_test
+ 		DS4_TEST_MODEL="$(DS4_TEST_MODEL)" DS4_TEST_MTP="$(DS4_TEST_MTP)" ./ds4_test --mtp-verify-depth; \
+ 	fi
+ 
+-q4k-dot-test: tests/test_q4k_dot.c
+-	$(CC) -O2 -Wall -Wextra -std=c99 -o tests/test_q4k_dot tests/test_q4k_dot.c -lm -pthread
++tests/test_q4k_dot: tests/test_q4k_dot.c
++	$(CC) -O2 -Wall -Wextra -std=c99 -o $@ $< -lm -pthread
++
++q4k-dot-test: tests/test_q4k_dot
+ 	./tests/test_q4k_dot
+ 
+-mxfp4-dot-test: tests/test_mxfp4_dot.c
+-	$(CC) -O2 -Wall -Wextra -std=c99 -o tests/test_mxfp4_dot tests/test_mxfp4_dot.c -lm
++tests/test_mxfp4_dot: tests/test_mxfp4_dot.c
++	$(CC) -O2 -Wall -Wextra -std=c99 -o $@ $< -lm
++
++mxfp4-dot-test: tests/test_mxfp4_dot
+ 	./tests/test_mxfp4_dot
+ 
+ .PHONY: test-download-model
+@@ -1627,7 +1644,7 @@ test-quality-api: tests/test_quality_api.c gguf-tools/quality-testing/score_offi
+ 	python3 tests/test_collect_official.py
+ 
+ ds4.o ds4_cpu.o ds4_agent.o ds4_agent_cpu.o ds4_server.o ds4_server_cpu.o \
+-ds4_test.o ds4_agent_test.o \
++ds4_test.o ds4_agent_test.o ds4_test_cpu.o ds4_agent_test_cpu.o \
+ ds4_cpu_test_hooks.o ds4_cuda_test_hooks.o tests/test_session_state.o \
+ tests/test_session_state_gpu.o tests/test_tokenizer.o: ds4_tool_text.h
+ 
+@@ -1705,7 +1722,7 @@ clean:
+ 	rm -f tests/test_tp_rdma tests/test_tp_link tests/test_tp_tcp tests/test_cuda_tp_link
+ 	rm -f tests/test_metal_tp_spec
+ 	rm -f tests/test_metal_tp_cancel
+-	rm -f ds4 ds4-server ds4-bench ds4-eval ds4-agent ds4_cpu ds4_native ds4_server_test ds4_test ds4_agent_test gguf-tools/quality-testing/score_official gguf-tools/quality-testing/score_official.o speed-bench/metal_decode_schedule_bench speed-bench/metal_prefill_variant_bench speed-bench/*.o tests/test_q4k_dot tests/test_mxfp4_dot tests/test_mxfp4_metal tests/test_mxfp4_rocm tests/test_mxfp4_cuda tests/test_metal_session_batch tests/test_metal_moe_prefill tests/test_qwen4_moe_mm_specialize tests/test_qwen4_conv_parallel tests/test_q8_prefill_variants tests/test_metal_dense_mpp tests/test_glm53_kda tests/test_glm53_kda_rocm tests/test_glm53_vision_engine tests/test_glm53_vision_prompt tests/test_deepseek4_vision_image tests/test_prompt_prefix tests/test_gpu_xdev tests/test_gpu_model_cache tests/test_gpu_lookup_cache_strict tests/test_engine_mgpu_refusal tests/test_engine_mgpu_runtime tests/test_engine_correctness tests/test_sampling tests/test_cuda_session_batch tests/test_cuda_mixed_batch tests/*.o *.o tests/cuda_long_context_smoke tests/cuda_long_context_smoke.o
++	rm -f ds4 ds4-server ds4-bench ds4-eval ds4-agent ds4_cpu ds4_native ds4_server_test ds4_test ds4_agent_test ds4_test_cpu ds4_agent_test_cpu gguf-tools/quality-testing/score_official gguf-tools/quality-testing/score_official.o speed-bench/metal_decode_schedule_bench speed-bench/metal_prefill_variant_bench speed-bench/*.o tests/test_q4k_dot tests/test_mxfp4_dot tests/test_mxfp4_metal tests/test_mxfp4_rocm tests/test_mxfp4_cuda tests/test_metal_session_batch tests/test_metal_moe_prefill tests/test_qwen4_moe_mm_specialize tests/test_qwen4_conv_parallel tests/test_q8_prefill_variants tests/test_metal_dense_mpp tests/test_glm53_kda tests/test_glm53_kda_rocm tests/test_glm53_vision_engine tests/test_glm53_vision_prompt tests/test_deepseek4_vision_image tests/test_prompt_prefix tests/test_gpu_xdev tests/test_gpu_model_cache tests/test_gpu_lookup_cache_strict tests/test_engine_mgpu_refusal tests/test_engine_mgpu_runtime tests/test_engine_correctness tests/test_sampling tests/test_cuda_session_batch tests/test_cuda_mixed_batch tests/*.o *.o tests/cuda_long_context_smoke tests/cuda_long_context_smoke.o
+ 	rm -f tests/test_image_decode
+ 	rm -f tests/test_qwen4_kernels tests/test_qwen4_cuda tests/test_qwen4_vision tests/test_qwen4_prefill
+ 	rm -f speed-bench/session_concurrency_bench
+diff --git a/QA_BEFORE_RELEASES.md b/QA_BEFORE_RELEASES.md
+index 1288cfb1..94b79a97 100644
+--- a/QA_BEFORE_RELEASES.md
++++ b/QA_BEFORE_RELEASES.md
+@@ -67,6 +67,8 @@ in this system.
+ 
+ ## 2. Core Regression Tests
+ 
++- The pull request gate (`tests/ci_gate.sh`, run by CI) covers only checks that
++  need no model or GPU backend. It does not replace any step in this file.
+ - Run the default suite:
+   `make test`.
+ - Run `tests/test_gpu_args_cli.sh` explicitly after changing executable option
+diff --git a/tests/ci_gate.sh b/tests/ci_gate.sh
+new file mode 100755
+index 00000000..c1362876
+--- /dev/null
++++ b/tests/ci_gate.sh
+@@ -0,0 +1,76 @@
++#!/usr/bin/env bash
++# Pull request gate: checks that need neither a model nor a GPU backend.
++# Usage: tests/ci_gate.sh [build|test]. With no argument it does both.
++set -euo pipefail
++
++cd "$(dirname "$0")/.."
++
++UNIT_TESTS="tests/test_q4k_dot tests/test_mxfp4_dot tests/test_engram
++    tests/test_session_state tests/test_tp_commands tests/test_tp_rdma
++    tests/test_tp_tcp tests/test_layer_pack tests/test_prompt_prefix
++    tests/test_gpu_args tests/test_image_decode tests/test_engine_mgpu_placement
++    tests/test_deepseek4_vision_image tests/test_sampling"
++
++# Only the build differs: CI hosts have Metal on macOS but no nvcc on Linux,
++# where the runners link the CPU backend. Both run the same tests.
++if [ "$(uname -s)" = Darwin ]; then
++    BINARIES="ds4 ds4-server ds4-bench ds4-agent ds4-eval ds4_test ds4_agent_test"
++    SERVER_TEST=./ds4_test
++    AGENT_TEST=./ds4_agent_test
++else
++    # Compile check only: the CPU backend is reference code.
++    BINARIES="cpu ds4_test_cpu ds4_agent_test_cpu"
++    SERVER_TEST=./ds4_test_cpu
++    AGENT_TEST=./ds4_agent_test_cpu
++fi
++
++build_all() {
++    # Objects that are already built emit no warnings and would pass unchecked.
++    if compgen -G '*.o' >/dev/null || compgen -G 'tests/*.o' >/dev/null; then
++        echo "ci_gate: run make clean first" >&2
++        exit 2
++    fi
++
++    local log jobs
++    log=$(mktemp)
++    jobs=$(getconf _NPROCESSORS_ONLN)
++    make -j"$jobs" $BINARIES 2>&1 | tee -a "$log"
++    make -j"$jobs" tests/test_web_recovery $UNIT_TESTS 2>&1 | tee -a "$log"
++
++    # Only build output counts: some tests print runtime warnings on purpose.
++    if grep -E 'warning( #[0-9]+)?:' "$log"; then
++        echo "ci_gate: compiler warnings are build failures" >&2
++        exit 1
++    fi
++}
++
++run() {
++    echo "--- $*"
++    "$@"
++}
++
++# Tests run one at a time, so timing-sensitive ones do not compete for CPU.
++run_tests() {
++    run ./ds4-eval --validate-cases
++    run ./ds4-eval --self-test-extractors
++    run "$SERVER_TEST" --server
++    run "$AGENT_TEST"
++
++    for bin in $UNIT_TESTS; do
++        run "./$bin"
++    done
++
++    run python3 tests/test_web_recovery.py ./tests/test_web_recovery
++    run ./tests/test_gpu_args_cli.sh
++
++    for bin in ds4 ds4-server ds4-agent; do
++        run "./$bin" --help >/dev/null
++    done
++}
++
++case "${1:-all}" in
++    build) build_all ;;
++    test) run_tests ;;
++    all) build_all; run_tests ;;
++    *) echo "usage: tests/ci_gate.sh [build|test]" >&2; exit 2 ;;
++esac

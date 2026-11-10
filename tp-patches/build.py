@@ -41,6 +41,12 @@ def main():
     for step in recipe["steps"]:
         if step["kind"] == "remote":
             git("cat-file", "-e", f"{step['commit']}^{{commit}}")
+            if step.get("base"):
+                git("cat-file", "-e", f"{step['base']}^{{commit}}")
+                subprocess.run(
+                    ["git", "merge-base", "--is-ancestor", step["base"], step["commit"]],
+                    cwd=SOURCE, check=True,
+                )
 
     base = git("rev-parse", args.base).decode().strip()
     pinned_base = base == recipe["base"]
@@ -68,10 +74,13 @@ def main():
                     raise RuntimeError(f"local patch checksum changed: {step['file']}")
                 label = step["file"]
             else:
-                show_args = ["show", "--format=", "--binary", "--full-index", step["commit"]]
+                if step.get("base"):
+                    diff_args = ["diff", "--binary", "--full-index", step["base"], step["commit"]]
+                else:
+                    diff_args = ["show", "--format=", "--binary", "--full-index", step["commit"]]
                 if step.get("paths"):
-                    show_args.extend(["--", *step["paths"]])
-                patch = git(*show_args)
+                    diff_args.extend(["--", *step["paths"]])
+                patch = git(*diff_args)
                 label = f"PR #{step['pr']} {step['commit'][:12]}"
                 if step.get("paths"):
                     label += f" ({', '.join(step['paths'])})"
