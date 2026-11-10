@@ -43723,6 +43723,18 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model 
     const bool queue_layers = !g->imatrix &&
         !getenv(g->tp_world == 2 ? "DS4_METAL_DISABLE_V41_TP_DECODE_QUEUE"
                                  : "DS4_METAL_DISABLE_V41_DECODE_QUEUE");
+    const bool queued_head = !whole_token && !layer_resident && queue_layers &&
+        logits && g->tp_world == 1 && !ds41_queued_head_off();
+    g->scalar_decode = true;
+    g->rope_tab_pos = 0;
+#ifdef __APPLE__
+    if (logits && g->rope_tab && g->tp_world == 1 && !g->streaming && !g->quality &&
+        !(ds4_gpu_v41_off() & DS4_GPU_V41_ROPE_TABLE) && ds4_gpu_commands_active() &&
+        ds4_gpu_dsv41_rope_coeff_table(g->rope_tab, g->pos))
+        g->rope_tab_pos = g->pos + 1u;
+#endif
+    g->tp_gate_fused = g->tp_world == 2 && !ds41_tp_gate_expand_off() &&
+        !getenv("DS4_METAL_DISABLE_V41_TP_SHARED_OWNER");
     for (uint32_t il = 0; ok && il < DS4_N_LAYER; il++) {
         const ds4_layer_weights *l = &w->layer[il];
         if (layer_resident)
@@ -43747,6 +43759,8 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model 
         g->engram_rows = engram_input;
         const bool drain = !queue_layers ||
             (!whole_token && (il == 13 || il + 1u == DS4_N_LAYER));
+        if (ok && queued_head && il + 1u == DS4_N_LAYER)
+            ok = ds41_graph_encode_logits(g, m, w);
         if (drain && !ds4_gpu_end_commands()) ok = false;
         /* Commit the queued layer without waiting so the GPU starts it while
          * the CPU encodes the next one: 21.6 -> 23.1 t/s on top of the queue
@@ -43777,10 +43791,15 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model 
         ok = ds41_graph_logits(g, m, w, logits);
         logits = NULL;
     }
+    g->scalar_decode = false;
+    g->rope_tab_pos = 0;
+    g->tp_gate_fused = false;
     if (ds4_gpu_commands_active() && !ds4_gpu_end_commands()) ok = false;
     if (layer_resident && !metal_graph_stream_map_decode_static_all(m, w)) ok = false;
     if (g->tp_world == 2 && ds4_gpu_tp_failed()) ok = false;
-    if (ok && logits) ok = ds41_graph_logits(g, m, w, logits);
+    if (ok && logits) ok = queued_head ?
+        ds4_gpu_tensor_read(g->logits, 0, logits, (uint64_t)DS4_N_VOCAB * sizeof(float)) != 0 :
+        ds41_graph_logits(g, m, w, logits);
     /* Even a failed GPU layer must finish the reader before this graph (or
      * a borrowed row graph) can leave scope or reuse its host output rows. */
     if (overlap_engram && !ds4_engram_reader_wait(g->engram_reader, 1)) ok = false;
