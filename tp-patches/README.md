@@ -9,7 +9,7 @@ base is `b3f50180ec2c7324892be1f50bc83555ccb8d5e7`, fetched on 9 November
 and fixes, integrates PRs #1328, #1322, #1323 and #1312, restores the queued
 V4.1 decode paths, repairs the Metal shader merge, and applies the native embedding endpoint **last**. The
 embedding step includes token-mean vectors, concurrent embedding jobs, and
-model IDs based on the full GGUF file hash. The 9 November recipe is in
+model IDs based on the full GGUF file hash, computed in the background after the HTTP listener starts, and explicit embedding job logs. The 9 November recipe is in
 `archive/20261109/`; the older eighteen-step recipe is in `archive/20261031/`.
 
 Run the maintenance check from a checkout containing this directory:
