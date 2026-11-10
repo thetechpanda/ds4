@@ -15014,6 +15014,18 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
             cold_store_len = kv_cache_cold_len_before_first_image(
                 cold_store_len, (int)j->req.images[0].token_start);
         }
+    } else if (!multimodal && s->kv.enabled &&
+               s->kv.opt.cold_anchor == DS4_KVSTORE_COLD_ANCHOR_LAST_USER &&
+               s->kv.opt.cold_max_tokens >= s->kv.opt.min_tokens &&
+               prompt_for_sync->len >= s->kv.opt.min_tokens) {
+        const int anchor = kv_cache_chat_anchor_pos(&s->kv, prompt_for_sync,
+                                                    ds4_token_user(s->engine),
+                                                    ds4_token_assistant(s->engine));
+        if (anchor > cached && anchor <= s->kv.opt.cold_max_tokens) {
+            /* A shorter entry served the start of this prompt. Write the
+             * longer last-user cut so the next request can load it directly. */
+            cold_store_len = anchor;
+        }
     }
     int suppressed_continued_last = -1;
     if (cold_store_len >= s->kv.opt.min_tokens) {
@@ -17170,6 +17182,13 @@ static server_config parse_options(int argc, char **argv) {
             c.kv_cache.min_tokens = parse_int_arg(need_arg(&i, argc, argv, arg), arg);
         } else if (!strcmp(arg, "--kv-cache-cold-max-tokens")) {
             c.kv_cache.cold_max_tokens = parse_nonneg_int_arg(need_arg(&i, argc, argv, arg), arg);
+        } else if (!strcmp(arg, "--kv-cache-cold-anchor")) {
+            const char *name = need_arg(&i, argc, argv, arg);
+            if (!ds4_kvstore_parse_cold_anchor(name, &c.kv_cache.cold_anchor)) {
+                server_log(DS4_LOG_DEFAULT,
+                           "ds4-server: --kv-cache-cold-anchor must be first-task or last-user, not '%s'", name);
+                exit(2);
+            }
         } else if (!strcmp(arg, "--kv-cache-continued-interval-tokens")) {
             c.kv_cache.continued_interval_tokens = parse_nonneg_int_arg(need_arg(&i, argc, argv, arg), arg);
         } else if (!strcmp(arg, "--kv-cache-boundary-trim-tokens")) {
@@ -25193,6 +25212,36 @@ static void test_kv_cache_cold_target_preserves_only_bounded_chat_anchor(void) {
     ds4_tokens_free(&prompt);
 }
 
+static void test_kv_cache_chat_anchor_last_user_spans_multiturn_history(void) {
+    const int user = 9001;
+    const int assistant = 9002;
+    kv_disk_cache kc = {0};
+    kc.opt = kv_cache_default_options();
+    kc.opt.min_tokens = 2;
+    kc.opt.cold_anchor = DS4_KVSTORE_COLD_ANCHOR_LAST_USER;
+
+    ds4_tokens prompt = {0};
+    ds4_tokens_push(&prompt, 1);
+    ds4_tokens_push(&prompt, 2);
+    ds4_tokens_push(&prompt, user);      /* fixed history, first turn */
+    ds4_tokens_push(&prompt, 3);
+    ds4_tokens_push(&prompt, assistant);
+    ds4_tokens_push(&prompt, 4);
+    ds4_tokens_push(&prompt, user);      /* the question: cut right before it */
+    ds4_tokens_push(&prompt, 5);
+    ds4_tokens_push(&prompt, assistant);
+    TEST_ASSERT(kv_cache_chat_anchor_pos(&kc, &prompt, user, assistant) == 6);
+
+    kc.opt.cold_anchor = DS4_KVSTORE_COLD_ANCHOR_FIRST_TASK;
+    TEST_ASSERT(kv_cache_chat_anchor_pos(&kc, &prompt, user, assistant) == 2);
+
+    kc.opt.cold_anchor = DS4_KVSTORE_COLD_ANCHOR_LAST_USER;
+    kc.opt.min_tokens = 7;
+    TEST_ASSERT(kv_cache_chat_anchor_pos(&kc, &prompt, user, assistant) == -1);
+
+    ds4_tokens_free(&prompt);
+}
+
 static void test_kv_cache_continued_uses_aligned_frontiers(void) {
     kv_disk_cache kc = {0};
     kc.enabled = true;
@@ -27780,6 +27829,7 @@ static void ds4_server_unit_tests_run(void) {
     test_image_prefix_anchor_without_marker_is_zero();
     test_kv_cache_cold_target_bounds_long_qwen_prompts();
     test_kv_cache_cold_target_preserves_only_bounded_chat_anchor();
+    test_kv_cache_chat_anchor_last_user_spans_multiturn_history();
     test_kv_cache_continued_uses_aligned_frontiers();
     test_kv_cache_cold_store_suppresses_duplicate_continued_boundary();
     test_kv_cache_file_size_must_fit_budget();
