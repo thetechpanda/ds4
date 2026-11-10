@@ -1,7 +1,7 @@
 {
   "version": 1,
   "base": "b3f50180ec2c7324892be1f50bc83555ccb8d5e7",
-  "target_tree": "b564b257da0c48d2e9a559faaa6be737ce3450da",
+  "target_tree": "2e4bc97e7ee3a1b26aef90dd9b2ea0dee340c08d",
   "steps": [
     {
       "kind": "local",
@@ -61,11 +61,19 @@
     },
     {
       "kind": "local",
+      "role": "bug-fix",
+      "reason": "Restore merged Metal Q8 rope/HC helpers and rotated GLM attention variant",
+      "file": "0007-repair-merged-metal-shaders.patch",
+      "sha256": "020ddc2b14bedb4811354ac6b4fc091ed14a22a5e927d6642c7a5468da16e7d4",
+      "tree": "47f06f8ed92ab610db348871a207b71002a290f0"
+    },
+    {
+      "kind": "local",
       "role": "feature",
       "reason": "Add native token-mean embeddings and full-GGUF-hash model IDs as final code step",
-      "file": "0007-add-native-embeddings.patch",
+      "file": "0008-add-native-embeddings.patch",
       "sha256": "b61cf0dcc488a13869962d05e68f52d7a570bf2252d63f393329e540525a9533",
-      "tree": "b564b257da0c48d2e9a559faaa6be737ce3450da"
+      "tree": "2e4bc97e7ee3a1b26aef90dd9b2ea0dee340c08d"
     }
   ],
   "tracked_heads": {
@@ -199,6 +207,11 @@
       "commit": "4f75c543f017a6d1882f5390050d504606705e93",
       "subject": "Restore queued V4.1 decode paths after the main rebase",
       "step": "0005-restore-v41-decode-paths.patch"
+    },
+    {
+      "commit": "3fb1075bac4f8725cd57241245ea3bdbc3f88f63",
+      "subject": "Restore merged Metal shader helpers and rotated attention variant",
+      "step": "0007-repair-merged-metal-shaders.patch"
     }
   ],
   "rebased_from": "archive/20261109/series.json"

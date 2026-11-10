@@ -13,7 +13,8 @@ the 9 November audited base. GitHub state and local integration are distinct.
 | [#1323](https://github.com/antirez/ds4/pull/1323) | open | **merge-local** | `78ec082e4b57` | Adapted last-user cold KV anchor, step 4 |
 | [#1312](https://github.com/antirez/ds4/pull/1312) | open | **merge-local** | `eb2e95548a13` | Adapted model-free CI gate, step 6 |
 
-The native embedding patch is step 7 and therefore remains the final code step.
+The Metal shader merge repair is step 7. The native embedding patch is step 8 and
+therefore remains the final code step.
 Model-free builds and tests passed in the integration checkout; model and hardware
 performance were not measured here. The older snapshot below retains its original
 counts and status date.
