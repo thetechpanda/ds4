@@ -1,5 +1,23 @@
 # PR status inventory
 
+## 10 November 2026 recipe integration update
+
+These four PRs were added to the active recipe after the 31 October inventory below.
+Their source heads were fetched from GitHub, pinned in `series.json`, and applied to
+the 9 November audited base. GitHub state and local integration are distinct.
+
+| PR | GitHub | Local integration | Pinned head | Method |
+| --- | --- | --- | --- | --- |
+| [#1328](https://github.com/antirez/ds4/pull/1328) | open | **merge-local** | `fcbd38ff2f10` | Exact five-commit base-to-head diff, step 2 |
+| [#1322](https://github.com/antirez/ds4/pull/1322) | open | **merge-local** | `15b721628e9c` | Adapted image disk KV reuse, step 3 |
+| [#1323](https://github.com/antirez/ds4/pull/1323) | open | **merge-local** | `78ec082e4b57` | Adapted last-user cold KV anchor, step 4 |
+| [#1312](https://github.com/antirez/ds4/pull/1312) | open | **merge-local** | `eb2e95548a13` | Adapted model-free CI gate, step 6 |
+
+The native embedding patch is step 7 and therefore remains the final code step.
+Model-free builds and tests passed in the integration checkout; model and hardware
+performance were not measured here. The older snapshot below retains its original
+counts and status date.
+
 GitHub PR listing fetched 31 October 2026. Window: updated since 24 October 2026 00:00 UTC. GitHub state and local integration status are separate: an open PR may already have its code in `main`. Older still-open PR statuses are tracked in a separate addendum; performance results are grouped by model after the status inventory.
 
 - `upstream`: latest PR code is in the audited `main` tree.
