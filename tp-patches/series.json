@@ -1,7 +1,7 @@
 {
   "version": 1,
   "base": "b3f50180ec2c7324892be1f50bc83555ccb8d5e7",
-  "target_tree": "2e4bc97e7ee3a1b26aef90dd9b2ea0dee340c08d",
+  "target_tree": "440c6a31c4b3b293d6b196a9741c67d8ea5e032c",
   "steps": [
     {
       "kind": "local",
@@ -70,10 +70,10 @@
     {
       "kind": "local",
       "role": "feature",
-      "reason": "Add native token-mean embeddings and full-GGUF-hash model IDs as final code step",
+      "reason": "Add native concurrent embeddings, nonblocking full-GGUF-hash IDs, and embedding job logs",
       "file": "0008-add-native-embeddings.patch",
-      "sha256": "b61cf0dcc488a13869962d05e68f52d7a570bf2252d63f393329e540525a9533",
-      "tree": "2e4bc97e7ee3a1b26aef90dd9b2ea0dee340c08d"
+      "sha256": "309a2874b63e3e3b4fe3551da899421bcb4de124a3b11383ef5fb4e4f6b65d8b",
+      "tree": "440c6a31c4b3b293d6b196a9741c67d8ea5e032c"
     }
   ],
   "tracked_heads": {
