@@ -261,6 +261,11 @@ void ds4_engine_tp_gate_schedule(ds4_engine *e,
 uint32_t ds4_engine_layer_compress_ratio(ds4_engine *e, uint32_t layer);
 uint64_t ds4_engine_hidden_f32_values(ds4_engine *e);
 int ds4_engine_embd_dim(ds4_engine *e);
+/* Mean-pool the loaded model's input token embedding rows and L2-normalize.
+ * This is a deterministic lexical retrieval baseline, not a separately trained
+ * sentence encoder. out must have ds4_engine_embd_dim(e) floats. */
+int ds4_engine_embed_tokens(ds4_engine *e, const ds4_tokens *tokens,
+                            float *out, int out_cap);
 uint64_t ds4_engine_model_bytes(ds4_engine *e);
 bool ds4_engine_has_vision(ds4_engine *e);
 int ds4_engine_vision_encode_file(ds4_engine *e,

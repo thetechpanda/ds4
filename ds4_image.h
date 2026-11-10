@@ -59,6 +59,13 @@ typedef struct {
     uint32_t *perm;
 } ds4_deepseek4_image_layout;
 
+/* SHA-256 of all file bytes. Returns 1 on success. */
+int ds4_sha256_file(const char *path, uint8_t out[32],
+                    char *error, size_t error_cap);
+int ds4_sha256_file_cancellable(const char *path, uint8_t out[32],
+                                char *error, size_t error_cap,
+                                int (*cancel)(void *), void *cancel_ctx);
+
 int ds4_image_decode_memory(
         ds4_image     *out,
         const uint8_t *encoded,
