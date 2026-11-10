@@ -5,9 +5,9 @@ rules.
 
 This directory rebuilds the experimental code tree from `main`. The audited
 base is `b3f50180ec2c7324892be1f50bc83555ccb8d5e7`, fetched on 9 November
-2026. `series.json` has seven ordered steps. It retains the experimental changes
+2026. `series.json` has eight ordered steps. It retains the experimental changes
 and fixes, integrates PRs #1328, #1322, #1323 and #1312, restores the queued
-V4.1 decode paths, and applies the native embedding endpoint **last**. The
+V4.1 decode paths, repairs the Metal shader merge, and applies the native embedding endpoint **last**. The
 embedding step includes token-mean vectors, concurrent embedding jobs, and
 model IDs based on the full GGUF file hash. The 9 November recipe is in
 `archive/20261109/`; the older eighteen-step recipe is in `archive/20261031/`.
