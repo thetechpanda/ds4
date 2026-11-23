@@ -40,14 +40,28 @@ strings in `input`. It returns float vectors in the OpenAI embedding response
 shape, with an index for each input and prompt-token usage. Use the embedding
 model ID returned by `GET /v1/models` as `model` (or omit `model`); generation
 model aliases are not accepted for this endpoint. `encoding_format` can be
-`float`; `dimensions` cannot be changed. Each input must fit the server context.
+`float` (the default; `data[i].embedding` is a JSON array of numbers) or
+`base64` (`data[i].embedding` is the vector as base64-encoded little-endian
+float32 bytes, the form the official OpenAI SDK requests by default);
+`dimensions` cannot be changed. Each input is limited to **8192 tokens** by
+default and must also fit the server context. Set `DS4_EMBEDDING_INPUT_CAP`
+before starting the server to override the per-input cap (positive integer;
+invalid values fail startup). The effective limit is the smaller of this cap
+and the server context. Oversized inputs return HTTP 400 without truncation;
+the cap applies separately to each input in a batch.
 
 The vector is the L2-normalized mean of the model's input token embedding rows.
 Its dimension is `ds4_engine_embd_dim` for the loaded GGUF. It is a deterministic
 lexical retrieval baseline, not a sentence encoder trained to align questions
 and passages. Measure retrieval quality on your corpus before relying on it for
 semantic search. Use cosine similarity and the same embedding model ID when
-indexing documents and embedding queries.
+indexing documents and embedding queries. All input tokens contribute to the
+mean; vector width is not an input-token cutoff. Longer inputs can dilute a
+short passage's contribution, so the token cap does not guarantee retrieval
+quality. At 2560 dimensions, each vector uses 10,240 bytes as float32 or 13,656
+bytes as base64, excluding JSON overhead, regardless of input length.
+See [the embedding evaluation protocol](EMBEDDING_EVALUATION.md) for cap-boundary,
+tail-contribution and retrieval-quality tests before selecting a chunk size.
 
 The ID is `ds4-token-mean-v1-<SHA-256 of the complete model GGUF>_<mode>_<vision>`.
 Mode is `base`, `mtp`, or `spark_specN`; vision is `vision` or `novision`.

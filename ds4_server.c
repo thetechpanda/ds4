@@ -848,6 +848,9 @@ typedef struct {
     bool model_from_request;
     char **embedding_inputs;
     int embedding_input_count;
+    /* True when the client asked for OpenAI's base64 encoding form; false
+     * for the default float-array form. */
+    bool embedding_base64;
     stop_list stops;
     char *raw_body;
     char *prompt_text;
@@ -1098,6 +1101,25 @@ static void request_free(request *r) {
 }
 
 #define DS4_EMBEDDING_MAX_BATCH 64
+#define DS4_EMBEDDING_DEFAULT_INPUT_CAP 8192
+
+static bool parse_embedding_input_cap(const char *value, int *cap) {
+    *cap = DS4_EMBEDDING_DEFAULT_INPUT_CAP;
+    if (!value) return true;
+    if (!value[0]) return false;
+    for (const char *p = value; *p; p++)
+        if (*p < '0' || *p > '9') return false;
+    errno = 0;
+    char *end = NULL;
+    long n = strtol(value, &end, 10);
+    if (errno == ERANGE || *end || n < 1 || n > INT_MAX) return false;
+    *cap = (int)n;
+    return true;
+}
+
+static bool embedding_input_fits(int tokens, int cap, int ctx) {
+    return tokens > 0 && tokens <= cap && tokens <= ctx;
+}
 
 static bool parse_embedding_input(const char **p, request *r) {
     json_ws(p);
@@ -1167,7 +1189,8 @@ static bool parse_embedding_request(const char *body, const char *model_id,
         } else if (!strcmp(key, "encoding_format")) {
             char *value = NULL;
             ok = !have_format && json_string(&p, &value) &&
-                 value && !strcmp(value, "float");
+                 value && (!strcmp(value, "float") || !strcmp(value, "base64"));
+            if (ok && value && !strcmp(value, "base64")) r->embedding_base64 = true;
             have_format = true;
             free(value);
             if (!ok) snprintf(err, errlen, "only float encoding_format is supported");
@@ -10771,6 +10794,7 @@ struct server {
     pthread_t embedding_thread;
     bool embedding_thread_started;
     bool embedding_hash_cancel;
+    int embedding_input_cap; /* Per-input token cap, read at startup. */
     int embedding_hash_status; /* 0: pending, 1: ready, -1: failed */
     pthread_mutex_t embedding_metrics_mu;
     pthread_t embedding_metrics_thread;
@@ -16459,6 +16483,51 @@ decode_again:
     ds4_tokens_free(&effective_prompt);
 }
 
+/* Standard-alphabet base64 with '=' padding. The embedding base64 form and
+ * the unit tests are the only users; no other subsystem needs a decoder. */
+static const char base64_alphabet[] =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+static char *base64_encode(const void *data, size_t len) {
+    const uint8_t *in = data;
+    char *out = xmalloc(((len + 2) / 3) * 4 + 1);
+    size_t o = 0, i = 0;
+    for (; i + 3 <= len; i += 3) {
+        uint32_t v = ((uint32_t)in[i] << 16) | ((uint32_t)in[i + 1] << 8) | in[i + 2];
+        out[o++] = base64_alphabet[(v >> 18) & 63];
+        out[o++] = base64_alphabet[(v >> 12) & 63];
+        out[o++] = base64_alphabet[(v >> 6) & 63];
+        out[o++] = base64_alphabet[v & 63];
+    }
+    if (len - i == 1) {
+        /* The lone byte fills the high 8 bits of the 12-bit group. */
+        uint32_t v = (uint32_t)in[i] << 4;
+        out[o++] = base64_alphabet[(v >> 6) & 63];
+        out[o++] = base64_alphabet[v & 63];
+        out[o++] = '=';
+        out[o++] = '=';
+    } else if (len - i == 2) {
+        uint32_t v = ((uint32_t)in[i] << 16) | ((uint32_t)in[i + 1] << 8);
+        out[o++] = base64_alphabet[(v >> 18) & 63];
+        out[o++] = base64_alphabet[(v >> 12) & 63];
+        out[o++] = base64_alphabet[(v >> 6) & 63];
+        out[o++] = '=';
+    }
+    out[o] = '\0';
+    return out;
+}
+
+/* Copy a float32's bits into 4 little-endian bytes, independent of host
+ * byte order (the repo has no byte-order helper, so the order is explicit). */
+static void float32_to_le_bytes(float f, uint8_t out[4]) {
+    uint32_t bits;
+    memcpy(&bits, &f, sizeof(bits));
+    out[0] = (uint8_t)(bits & 0xff);
+    out[1] = (uint8_t)((bits >> 8) & 0xff);
+    out[2] = (uint8_t)((bits >> 16) & 0xff);
+    out[3] = (uint8_t)((bits >> 24) & 0xff);
+}
+
 /* Keep cancellation installed for the entire request, including every early
  * return in the large protocol/generation path. The callback is cleared before
  * the client thread can destroy its stack-owned job. */
@@ -16475,11 +16544,18 @@ static void embedding_job(server *s, job *j) {
         if (job_cancelled(j)) goto done;
         ds4_tokens tokens = {0};
         ds4_tokenize_text(s->engine, j->req.embedding_inputs[item], &tokens);
-        if (tokens.len <= 0 || tokens.len > s->ctx_size ||
+        if (!embedding_input_fits(tokens.len, s->embedding_input_cap, s->ctx_size) ||
             prompt_tokens > INT_MAX - tokens.len) {
+            char error[192];
+            snprintf(error, sizeof(error),
+                     "embedding input[%d] has %d tokens; expected 1..%d "
+                     "(DS4_EMBEDDING_INPUT_CAP=%d, context=%d)",
+                     item, tokens.len,
+                     s->embedding_input_cap < s->ctx_size ?
+                         s->embedding_input_cap : s->ctx_size,
+                     s->embedding_input_cap, s->ctx_size);
             ds4_tokens_free(&tokens);
-            http_error(j->fd, s->enable_cors, 400,
-                       "embedding input is empty or exceeds context length");
+            http_error(j->fd, s->enable_cors, 400, error);
             finish = "invalid-input";
             goto done;
         }
@@ -16493,12 +16569,25 @@ static void embedding_job(server *s, job *j) {
         prompt_tokens += tokens.len;
         ds4_tokens_free(&tokens);
         if (item) buf_putc(&response, ',');
-        buf_printf(&response, "{\"object\":\"embedding\",\"index\":%d,\"embedding\":[", item);
-        for (int i = 0; i < dim; i++) {
-            if (i) buf_putc(&response, ',');
-            buf_printf(&response, "%.9g", vector[i]);
+        buf_printf(&response, "{\"object\":\"embedding\",\"index\":%d,\"embedding\":", item);
+        if (j->req.embedding_base64) {
+            /* OpenAI's base64 form: base64 of the little-endian float32 bytes. */
+            uint8_t *packed = xmalloc((size_t)dim * 4);
+            for (int i = 0; i < dim; i++)
+                float32_to_le_bytes(vector[i], &packed[(size_t)i * 4]);
+            char *enc = base64_encode(packed, (size_t)dim * 4);
+            free(packed);
+            buf_printf(&response, "\"%s\"", enc);
+            free(enc);
+        } else {
+            buf_puts(&response, "[");
+            for (int i = 0; i < dim; i++) {
+                if (i) buf_putc(&response, ',');
+                buf_printf(&response, "%.9g", vector[i]);
+            }
+            buf_puts(&response, "]");
         }
-        buf_puts(&response, "]}");
+        buf_puts(&response, "}");
         vectors_done++;
     }
     if (!job_cancelled(j)) {
@@ -17725,6 +17814,14 @@ int main(int argc, char **argv) {
     sigaction(SIGTERM, &sa, NULL);
 
     server_config cfg = parse_options(argc, argv);
+    int embedding_input_cap;
+    if (!parse_embedding_input_cap(getenv("DS4_EMBEDDING_INPUT_CAP"),
+                                   &embedding_input_cap)) {
+        server_log(DS4_LOG_ERROR,
+                   "ds4-server: DS4_EMBEDDING_INPUT_CAP must be an integer in 1..%d",
+                   INT_MAX);
+        return 2;
+    }
     if (cfg.chdir_path && chdir(cfg.chdir_path) != 0) {
         server_log(DS4_LOG_DEFAULT, "ds4-server: failed to chdir to %s: %s",
                    cfg.chdir_path, strerror(errno));
@@ -17819,6 +17916,7 @@ int main(int argc, char **argv) {
     s.embedding_model_path = xstrdup(cfg.engine.model_path);
     s.tp_leader = tp_leader;
     s.ctx_size = cfg.ctx_size;
+    s.embedding_input_cap = embedding_input_cap;
     s.slot_count = slot_count;
     s.batched_mode = cfg.batched_sessions > 0;
     s.prompt_tail_cache = cfg.engine.backend == DS4_BACKEND_METAL;
@@ -28029,6 +28127,25 @@ static void test_deepseek41_live_result_order(void) {
     pthread_mutex_destroy(&s.tool_mu);
 }
 
+static void test_embedding_input_limit(void) {
+    int cap;
+    TEST_ASSERT(parse_embedding_input_cap(NULL, &cap) && cap == 8192);
+    TEST_ASSERT(embedding_input_fits(8192, cap, 32768));
+    TEST_ASSERT(!embedding_input_fits(8193, cap, 32768));
+    TEST_ASSERT(!embedding_input_fits(0, cap, 32768));
+    TEST_ASSERT(embedding_input_fits(4096, cap, 4096));
+    TEST_ASSERT(!embedding_input_fits(4097, cap, 4096));
+    TEST_ASSERT(parse_embedding_input_cap("16384", &cap) && cap == 16384);
+    TEST_ASSERT(embedding_input_fits(8193, cap, 32768));
+    TEST_ASSERT(parse_embedding_input_cap("1", &cap) && cap == 1);
+    TEST_ASSERT(embedding_input_fits(1, cap, 32768));
+    TEST_ASSERT(!embedding_input_fits(2, cap, 32768));
+    const char *invalid[] = {"", "0", "-1", "8192x", "1.5", " 8192", "+8192",
+                             "2147483648", "999999999999999999999999999"};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
+        TEST_ASSERT(!parse_embedding_input_cap(invalid[i], &cap));
+}
+
 static void test_embedding_request_parse(void) {
     request r;
     char err[160] = "";
@@ -28038,12 +28155,21 @@ static void test_embedding_request_parse(void) {
     TEST_ASSERT(r.kind == REQ_EMBEDDING && r.embedding_input_count == 2);
     TEST_ASSERT(!strcmp(r.embedding_inputs[0], "one") &&
                 !strcmp(r.embedding_inputs[1], "two"));
+    TEST_ASSERT(!r.embedding_base64);
     request_free(&r);
 
     err[0] = 0;
     TEST_ASSERT(parse_embedding_request("{\"input\":\"single\"}",
                                         "embed-id", &r, err, sizeof(err)));
     TEST_ASSERT(r.embedding_input_count == 1 && !strcmp(r.model, "embed-id"));
+    TEST_ASSERT(!r.embedding_base64);
+    request_free(&r);
+
+    err[0] = 0;
+    TEST_ASSERT(parse_embedding_request(
+        "{\"input\":\"one\",\"encoding_format\":\"base64\"}",
+        "embed-id", &r, err, sizeof(err)));
+    TEST_ASSERT(r.embedding_input_count == 1 && r.embedding_base64);
     request_free(&r);
 
     const char *bad[] = {
@@ -28051,7 +28177,12 @@ static void test_embedding_request_parse(void) {
         "{\"input\":\"\"}",
         "{\"input\":[\"one\",null]}",
         "{\"input\":\"one\",\"model\":\"other\"}",
-        "{\"input\":\"one\",\"encoding_format\":\"base64\"}",
+        "{\"input\":\"one\",\"encoding_format\":\"FLOAT\"}",
+        "{\"input\":\"one\",\"encoding_format\":\"base64 \"}",
+        "{\"input\":\"one\",\"encoding_format\":\"base64;v2\"}",
+        "{\"input\":\"one\",\"encoding_format\":42}",
+        "{\"input\":\"one\",\"encoding_format\":null}",
+        "{\"input\":\"one\",\"encoding_format\":{}}",
         "{\"input\":\"one\",\"dimensions\":16}",
         "{\"input\":\"one\",\"input\":\"two\"}",
         "{\"input\":\"one\",}",
@@ -28061,6 +28192,40 @@ static void test_embedding_request_parse(void) {
         TEST_ASSERT(!parse_embedding_request(bad[i], "embed-id",
                                              &r, err, sizeof(err)));
     }
+    /* Every encoding_format reject keeps the exact 400 message. */
+    err[0] = 0;
+    TEST_ASSERT(!parse_embedding_request(
+        "{\"input\":\"one\",\"encoding_format\":\"base64;v2\"}",
+        "embed-id", &r, err, sizeof(err)));
+    TEST_ASSERT(!strcmp(err, "only float encoding_format is supported"));
+}
+
+static void test_embedding_base64_encode(void) {
+    struct { const char *in; const char *out; } rfcs[] = {
+        {"", ""},
+        {"f", "Zg=="},
+        {"fo", "Zm8="},
+        {"foo", "Zm9v"},
+        {"foob", "Zm9vYg=="},
+    };
+    for (size_t i = 0; i < sizeof(rfcs) / sizeof(rfcs[0]); i++) {
+        char *enc = base64_encode(rfcs[i].in, strlen(rfcs[i].in));
+        TEST_ASSERT(enc && !strcmp(enc, rfcs[i].out));
+        free(enc);
+    }
+    /* The float32 wire order is little-endian, pinned byte-for-byte so a
+     * native-byte memcpy would fail on a big-endian host. */
+    uint8_t le[4];
+    float32_to_le_bytes(1.0f, le);
+    TEST_ASSERT(le[0] == 0x00 && le[1] == 0x00 && le[2] == 0x80 && le[3] == 0x3f);
+    char *enc = base64_encode(le, sizeof(le));
+    TEST_ASSERT(enc && !strcmp(enc, "AACAPw=="));
+    free(enc);
+    float32_to_le_bytes(-2.0f, le);
+    TEST_ASSERT(le[0] == 0x00 && le[1] == 0x00 && le[2] == 0x00 && le[3] == 0xc0);
+    enc = base64_encode(le, sizeof(le));
+    TEST_ASSERT(enc && !strcmp(enc, "AAAAwA=="));
+    free(enc);
 }
 
 static void test_embedding_file_hash(void) {
@@ -28137,7 +28302,9 @@ static void test_embedding_mode_suffix(void) {
 }
 
 static void ds4_server_unit_tests_run(void) {
+    test_embedding_input_limit();
     test_embedding_request_parse();
+    test_embedding_base64_encode();
     test_embedding_file_hash();
     test_embedding_jobs_use_available_slots();
     test_embedding_mode_suffix();

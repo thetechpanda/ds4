@@ -1,5 +1,249 @@
 # PR status inventory
 
+## 23 November 2026 targeted follow-up
+
+Checked current GitHub pages for the highest-value Qwen Metal and vision
+candidates, then rebuilt the active eight-step recipe offline to inspect the
+actual target tree (`797c6029f85b90ce06241571db74082ce92138cd`). This is a
+targeted update to the 19 November inventory, not a refresh of every PR head.
+
+The user's `git fetch -a -p` pruned several `origin/pr/*` topic branches, but
+`origin/main` stayed at `b3f50180ec2c7324892be1f50bc83555ccb8d5e7`. Topic-branch
+deletion is not PR closure: GitHub still lists #1154, #1175, #1278, #1286,
+#1322, #1323 and #1328 as open. #1056 and #1147 are merged. No upstream rebase
+is indicated by this fetch.
+
+| PR / issue | GitHub now | Local state and decision |
+| --- | --- | --- |
+| [#1184](https://github.com/antirez/ds4/pull/1184) | **closed 19 November, withdrawn by author; not merged** | Still a meaningful M4 Metal gap: the active rebuilt tree has no M4 device predicate for the PR's Qwen dispatch gates. The PR reports M4 Max Qwen Q4/Q2 decode +9.9%/+7.3% and prefill +9.1%/+10.8% (2K–64K mean); it also reports V4 Flash decode +2.7%. The author says some pieces were fixed upstream, so do not revive the full three-commit head blindly. Isolate the remaining Qwen gates and validate on M4; M5 independent testing was flat. |
+| [#1343](https://github.com/antirez/ds4/pull/1343) | **open** | Still absent as a full image-identity disk-cache path. The local #1322 adaptation only enables cache use for image requests; it does not persist/reload image-conditioned checkpoints. PR evidence shows thousands of prompt tokens reused after restart, a request-latency opportunity rather than a kernel-throughput result. Reconcile image identity, nonce normalization and local cache safeguards before importing. |
+| [#1344](https://github.com/antirez/ds4/pull/1344) | **open** | Still absent. Addresses Qwen/GLM vision re-encoding after the current small RAM cache evicts conversation images. The PR's very large cache budget is ctx-dependent (576 MiB at default context, 1.6 GiB at 100K in its example); reported latency also changes context between A/B, so size and speed benefit are not isolated. Require same-context A/B plus memory-pressure and multi-session checks. |
+| [#1278](https://github.com/antirez/ds4/pull/1278) | **open; its `origin/pr/1278` branch was pruned** | Missing locally and now the strongest measured ds4-vision workflow lead. Its PR comment reports 1 image/request at about 40 s/image versus 24 images in one request at 2.7 s/image (about 15× better per-image throughput). That result supports the batch client and batching workflow; it does not isolate the separate persistent embedding-cache gain. The PR stacks on #1276/#1277, so reconcile dependencies and local image changes before porting. |
+| [issue #1365](https://github.com/antirez/ds4/issues/1365) | **open issue, not a PR** | New M5 Max Qwen3.8 decode profiling, not an available patch. Its in-situ data puts the measured run at about 70% of best memory bandwidth, with only 1.3–1.4× theoretical headroom; forced MTP depth 3 is −2.5% at temperature 1, while auto is +5% on a small synthetic sample. Concurrent weight prefetch tested negative. Treat n-gram speculation as a +5–10% simulation estimate only; the author has not proposed code. |
+
+No candidate was imported and the recipe pins were not changed. The best next
+performance investigations are a selective #1184 Qwen M4 gate port if M4 is a
+target machine, and #1278's vision batching workflow. Keep the batch-client
+throughput claim separate from the persistent-cache benefit. #1343 is a
+correctness-backed repeated-request/restart latency opportunity; #1344 needs
+controlled memory and same-context timing before adoption. The user's fetch
+confirms the pinned `origin/main`; the recipe itself rebuilt successfully from
+its pinned refs.
+
+## 19 November 2026 live review
+
+Reviewed GitHub metadata, PR bodies, file diffs and available comments on
+19 November 2026 (Australia/Sydney). Upstream `main` remains
+`b3f50180ec2c7324892be1f50bc83555ccb8d5e7`, identical to the active recipe base:
+**no upstream rebase is needed**. This review changes documentation only; no
+candidate was imported, no recipe pin changed and no upstream PR state changed.
+
+Coverage: all 16 distinct PR heads explicitly pinned by the active and
+31 October recipes, plus the three additional locally integrated/partially
+integrated PRs in the status inventory (#1153, #1185, #1284). The 100 most recently
+updated PRs cover the period since the 9 November recipe base audit; relevant
+new correctness and optimization candidates were inspected separately. This is
+not a claim to have reviewed every historical unintegrated PR or every old PR
+comment. Current GitHub state is separate from local code presence. Earlier
+sections below remain dated historical snapshots.
+
+### Previously integrated PR head checks
+
+| PR | GitHub now | Local integration now | Head / assessment |
+| --- | --- | --- | --- |
+| [#1328](https://github.com/antirez/ds4/pull/1328) | open | **partial-local** | Pinned `fcbd38ff2f10`; current `2d48e3b7e165`. One missing commit: return failed-load reservations across ordinary and handshake paths, wait for actual command-buffer completion before retiring in-flight marks, detect lost slots and fall back safely. Recommend updating after resolving the baseline shader-test failure. Performance: ledger below. |
+| [#1312](https://github.com/antirez/ds4/pull/1312) | closed, not merged | **partial-local** | Pinned `eb2e95548a13`; current `c8a953899fea`. Closed voluntarily on 15 November, not rejected on a demonstrated defect. Latest gate adds Linux/Qwen memory and MTP/device-policy tests, eight Metal tests and compact-dispatch scanning. Retain the local gate; adapt useful coverage additions. |
+| [#1212](https://github.com/antirez/ds4/pull/1212) | open | **merge-local** | Old `a05decc495c8`; current `5cc8f274762a`. Rebased onto current main, same functional fix, standalone fixture replaced by in-server tests. Local generalized recorder already sets `token_text_disk_key = qwen_chat_replays_reasoning && !visible_continuation`. No new production fix to import; optional test refresh. |
+| [#1056](https://github.com/antirez/ds4/pull/1056) | merged 3 November | **upstream** | Old tracked `8d543ecc9560`; current `9eb4a12f2534` is an ancestor of current main (GitHub compare: behind 74, ahead 0, no file diff). Do not import its 153-commit old-to-new comparison: that includes upstream history. Local reconciliations remain relevant. Performance: ledger below. |
+| [#1147](https://github.com/antirez/ds4/pull/1147) | merged 3 November | **upstream** | Head unchanged `7172b249a8bb`; no PR-head update. |
+| [#1059](https://github.com/antirez/ds4/pull/1059) | open | **merge-local** | Unchanged `0e4d448b1fd2`. |
+| [#1153](https://github.com/antirez/ds4/pull/1153) | open | **merge-local** | Unchanged `ca9df3af2735`. |
+| [#1154](https://github.com/antirez/ds4/pull/1154) | open | **upstream** | Unchanged `a3f3744c3299`; already present in the audited base. |
+| [#1156](https://github.com/antirez/ds4/pull/1156) | open | **merge-local** | Unchanged `f63ae1d8b691`; carried by archived recipe provenance. |
+| [#1169](https://github.com/antirez/ds4/pull/1169) | open | **merge-local** | Unchanged `83b3e88ab81b`. |
+| [#1175](https://github.com/antirez/ds4/pull/1175) | open | **merge-local** | Unchanged `4e113c7a742b`. |
+| [#1177](https://github.com/antirez/ds4/pull/1177) | open | **merge-local** | Unchanged `71268a1e988b`. |
+| [#1185](https://github.com/antirez/ds4/pull/1185) | open | **partial-local** | Unchanged `777f4e30624e`; prior incomplete integration is not resolved by a new head. |
+| [#1200](https://github.com/antirez/ds4/pull/1200) | open | **merge-local** | Unchanged `06d48c0dcff4`. |
+| [#1206](https://github.com/antirez/ds4/pull/1206) | open | **merge-local** | Unchanged `c7a0d8aac82a`. |
+| [#1284](https://github.com/antirez/ds4/pull/1284) | open | **partial-local** | Unchanged `138cb394cbba`; retain the existing compatibility warning. |
+| [#1286](https://github.com/antirez/ds4/pull/1286) | open | **merge-local** | Unchanged `ecfa7a1e060e`. |
+| [#1322](https://github.com/antirez/ds4/pull/1322) | open | **merge-local** | Unchanged `15b721628e9c`. |
+| [#1323](https://github.com/antirez/ds4/pull/1323) | open | **merge-local** | Unchanged `78ec082e4b57`; related checkpoint fixes below are separate PRs. |
+
+19 PRs: upstream 3, merge-local 12, partial-local 4. Four heads changed;
+only #1328 introduces a clearly missing production follow-up among those four.
+#1312 has useful missing test coverage; #1212 is a functional equivalent;
+#1056 is already upstream.
+
+### Recent candidate validity and need
+
+All PRs in this table are GitHub-open at review time. Integration labels refer
+to the complete candidate, not loosely related code. Performance evidence is
+kept in the model-grouped ledger below.
+
+| PR / current head | Local integration | Verdict and remaining work |
+| --- | --- | --- |
+| [#1357](https://github.com/antirez/ds4/pull/1357) `4c7ff6897a8e` | **not-applied** | **High priority, valid.** Undefined Huffman tables, oversubscribed codes and unchecked bit requests remain in the local decoder; local TP timeout statics and volatile Metal stop flag also match the reported races. Applies cleanly. Independent malformed-JPEG regression fails on the local baseline and passes with the patch. IDCT widening bounds corrupt-input arithmetic. This does not fix the separate luma out-of-bounds issue assigned to #1112. |
+| [#1355](https://github.com/antirez/ds4/pull/1355) `5f38c1d9737a` | **not-applied** | **High priority, valid.** Final parser can identify quoted markers as plain text after live streaming has withheld the tail. Existing local parser-recovery fixes do not close this wire-projection gap. Tests reproduce 81 failures locally; all server tests pass with the candidate. Small context adaptation needed at the test insertion. |
+| [#1358](https://github.com/antirez/ds4/pull/1358) `dcf77c4c934e` | **not-applied** | **Recommended for disk-cache deployments.** Local store does fflush/close/rename without fsync. Pre-rename file barriers and failure cleanup are sound by inspection and apply cleanly. Protects kernel/power-loss durability, not a normal process-crash regression. No payload checksum, directory durability or trailer-update atomicity is added. Measure synchronous store latency; fault-injection and Linux validation remain outstanding. |
+| [#1346](https://github.com/antirez/ds4/pull/1346) `8461f5bdeeaf` | **not-applied** | **Recommended for DeepSeek, with cache migration.** Current splitter treats non-ASCII punctuation as letters and misses staged HF split boundaries. Adapted isolated build passes all 241 supplied vectors. Preserve local length-bounded `bpe_tokenize_span` from the tokenizer work; do not overwrite it with the PR's strlen-only entry point. New Unicode tables can still differ from HF on newer/unassigned codepoints. Validate real-model fixtures and invalidate/rebuild affected old DeepSeek disk checkpoints when deploying. |
+| [#1020](https://github.com/antirez/ds4/pull/1020) `9cbf7e590c31` | **not-applied** | **Useful companion, incomplete migration protection.** Hashes vocab/merges and behavioral probes before accepting stamped checkpoints. Existing unstamped files remain trusted, and finite probes cannot detect every tokenizer change; current probes do not explicitly cover all #1346 seams. Add those probes and an explicit legacy-cache policy before relying on it for tokenizer migration. |
+| [#1125](https://github.com/antirez/ds4/pull/1125) `6c41f9bbf9c9` | **not-applied** | **High-priority cache correctness follow-up.** Local global prune can repeatedly select an in-flight entry that clear_entry refuses to remove; error paths also lose reservations. Addresses more paths than #1328. Reconcile both patches together rather than stacking overlapping cleanup helpers. PR-reported normal-load parity is not fault-injection proof. |
+| [#1345](https://github.com/antirez/ds4/pull/1345) `dce4fb116245` | **not-applied** | **Recommended for V4.1 continued checkpoints.** Current session sync clears checkpoint_valid before chunk callbacks, so intermediate stores cannot stage valid payloads. Computing boundary logits makes nondeferred layer-major chunks saveable. Costs extra output-head evaluations for listeners; benchmark long prefill and store cadence, and check error handling. |
+| [#1342](https://github.com/antirez/ds4/pull/1342) `88ac7a15fd91` | **partial-local** | **Do not import wholesale.** Local `ds4_kvstore_continued_store_target` already uses the same step-bucket comparison. Review the separate disk-hit frontier seeding and add targeted coverage if missing. It does not replace #1345. |
+| [#1340](https://github.com/antirez/ds4/pull/1340) `702d273fdba8` | **not-applied** | **Low need here.** Its fixed default-interval alignment addresses the modulo predicate already replaced locally by bucket crossing. Prefer the general rule over changing a default merely to fit today's chunk sizes. |
+| [#1347](https://github.com/antirez/ds4/pull/1347) `2f0a0aaed55d` | **not-applied** | **Optional measured tuning.** Changes keepalive default from 1000 to 250 ms; same effect is already available through DS4_METAL_QUEUE_KEEPALIVE_MS. Pair with #1357's atomic stop fix; measure idle latency/power on the deployment machine. |
+| [#1343](https://github.com/antirez/ds4/pull/1343) `fffc283ef093` | **not-applied** | **Useful if vision sessions must survive restart/eviction.** Current tree only persists text before the first image (#1322), not full image KV identities. Candidate extends format and keying; carefully reconcile local visible keys, nonce normalization and multimodal safeguards. Needs real-model restart/changed-image tests. |
+| [#1344](https://github.com/antirez/ds4/pull/1344) `481e07c4c7e2` | **not-applied** | **Useful for image-heavy sessions.** Local cache remains 32 entries/128 MiB. Context/session-sized budget prevents repeated re-encoding but may grow to GiB; validate admission memory and multiple sessions. The reported A/B changes ctx and includes #1343, so it is not an isolated benchmark. |
+
+### Performance ledger additions and reassessment
+
+All speed numbers below are **PR-reported, not independently reproduced here**.
+Independent correctness checks are recorded separately afterward. Gains against
+different bases, models and hardware must not be added together.
+
+#### DeepSeek / V4
+
+- [#1261](https://github.com/antirez/ds4/pull/1261), open / **partial-local**:
+  M5 Ultra 256 GiB, V4.1 1017 IQ2_XXS-Q2_K, resident Metal: reported
+  27.4 -> 38.0 t/s at 4K, versus per-layer drains; later Engram refinements
+  add roughly 1-2% in specific workloads. **The large headline is not a new
+  available gain for this tree**: queued decode and per-layer flush already
+  exist locally, including a second Engram buffer for whole-token scheduling
+  and batched row buffers. The generic scalar path still drains at layer 13.
+  Assess only the missing Engram scheduling delta with local A/B and parity.
+- [#1262](https://github.com/antirez/ds4/pull/1262), open / **partial-local**:
+  M5 Ultra 256 GiB, V4.1 1017 IQ2, resident Metal: 1M-context decode
+  19.09 -> 27.14 t/s on a #1261 baseline; 4K unchanged. Local top-512 prefix
+  merging already exists, as do other candidate-scoring optimizations, but
+  the PR's compact candidate-row list is absent. Candidate for long-context
+  work; establish the missing delta and test ties, restored sessions,
+  copied-row paths and SSD/TP exclusions. No claim of the full reported gain.
+- [#1345](https://github.com/antirez/ds4/pull/1345) and
+  [#1342](https://github.com/antirez/ds4/pull/1342): checkpoint reuse can avoid
+  repeated prefill; this is request-latency improvement, not faster kernels.
+  #1342 reports a V4 Flash stateless 32.9K history reducing the repeated suffix
+  from 12.4K tokens to 135 tokens / 0.6 s; hardware/quantization are unspecified
+  in that PR body. The bucket predicate already exists here; saveable V4.1
+  boundaries still need #1345 and local measurement.
+- [#1339](https://github.com/antirez/ds4/pull/1339), open / **not-applied**:
+  Strix Halo gfx1151 128 GB, ROCm 7.14, V4 Flash 0731 mixed Q2/IQ2:
+  reported +58-73% prefill at 2K-16K, decode unchanged, against main plus
+  a required ROCm build fix. Relevant only for that backend; parity/quality
+  evidence is PR-reported. Local ROCm compilation and hardware tests pending.
+
+#### Qwen
+
+- [#1328](https://github.com/antirez/ds4/pull/1328), open / **partial-local**:
+  M4 Pro 48 GB, Qwen3.8 Q2 SSD, main `b3f5018` baseline: 4K decode
+  17.4-18.2 -> 19.5-19.7 t/s, steady 18.7-19.5 -> 20.6-20.9;
+  2K-16K sweep mean 15.8 -> 16.0, MTP roughly neutral. These describe the
+  overall PR already mostly integrated here, **not an incremental speed
+  claim for the missing cleanup/completion commit**. Need local updated
+  synthetic parity, failure recovery and model/hardware timings.
+- [#1056](https://github.com/antirez/ds4/pull/1056), merged / **upstream**:
+  comments report M4 Max 64 GB, Qwen Q2 resident, `8d543ec` versus old main
+  `fc80bd6`: median +8.1% generation / +1.4% prefill. Already part of the
+  upstream/local lineage, not a new gain. `DS4_QWEN4_MTP_PREFILL=auto`
+  improved combined wall time 4.7% versus `on` across three requests on that
+  machine, but one high-acceptance request was 2.4% slower. Current upstream
+  already includes later MTP work; remeasure rather than importing old tuning.
+- [#1238](https://github.com/antirez/ds4/pull/1238), open / **not-applied**
+  (no complete integration claimed): M5 Max, Qwen Q2 Metal, reported
+  decode 48 -> 54-56 t/s versus that PR's main baseline; prefill regresses
+  4-7% above about 14K. Some local prefetch/tuning overlaps exist. Hold a
+  wholesale import; isolate missing kernels and evaluate long-prompt cost.
+- [#1184](https://github.com/antirez/ds4/pull/1184), open / **not-applied**:
+  M4 Max, Qwen Q4/Q2, reported prefill +9.1/+10.8%, decode +9.9/+7.3%
+  over main; V4 Flash 0731 decode +2.7%. Hardware-specific gate tuning,
+  not demonstrated on this M5 Max. No urgent M5 import; test on M4 if targeted.
+
+#### GLM and other families
+
+- [#1343](https://github.com/antirez/ds4/pull/1343), open / **not-applied**:
+  M5 Max 128 GiB, GLM 5.3 Flash IQ2 variant + vision: after restart,
+  2540/3605 and 3625/3639 prompt tokens reused versus zero on main in the
+  first failing step. Correctness/reuse evidence, not a kernel speed claim.
+- [#1344](https://github.com/antirez/ds4/pull/1344), open / **not-applied**:
+  same model family/hardware, fork with #1343: image follow-up 123.3 -> 0.4 s,
+  but ctx changed 32768 -> 393216, so causal contribution is not isolated.
+  Need same-context A/B, memory-pressure and multi-session tests.
+- [#1337](https://github.com/antirez/ds4/pull/1337), open / **not-applied**:
+  CUDA GLM staged decode fails above 12,032 selected rows; global score scratch
+  fixes that limit. PR reports A40/H100/H200 kernel and model validation.
+  Relevant correctness fix for long CUDA GLM MTP; no Metal benefit established.
+- [#1338](https://github.com/antirez/ds4/pull/1338), open / **not-applied**:
+  H200, GLM 5.3 Flash Q2, main baseline 3.2 -> 36 t/s by copying fitting
+  weights into discrete VRAM instead of PCIe mapped reads. Integrated GPUs
+  keep their path. Strong platform-specific candidate; CUDA validation pending.
+- [#1353](https://github.com/antirez/ds4/pull/1353), open / **not-applied**:
+  M1 Max 32 GiB, Kimi K3 Q2 SSD, 44-token prompt: prefill 180.819 -> 102.796 s
+  against `bb4ae3e9`, decode 41.488 -> 28.379 s/step against `8ba3fac3`.
+  Different incremental bases, two prefill runs/one decode pair, optional
+  ~59 GiB sidecar. Useful Kimi work; long-context/sustained checks missing.
+- [#1360](https://github.com/antirez/ds4/pull/1360), open / **not-applied**:
+  distributed Kimi K3.1, M3 Ultra + M5 Ultra 512 GB each, reported prefill
+  3.88 -> 69.93 t/s and decode 0.09 -> 5 by queue warming. Short-context
+  idle-stall fix, not a general DeepSeek/Qwen gain; quantization is indicated
+  only by the linked IQ2_XXS-Q2_K model. Two-node validation pending.
+- [#1349](https://github.com/antirez/ds4/pull/1349), open / **not-applied**:
+  Recursive Flint new-family support, M4 Pro 48 GB, 22.6 GB INT4 checkpoint;
+  reported decode near rec and faster prefill. Real 16-32 GB streaming field
+  measurements are explicitly sought. Treat as a separate feature project.
+
+#### Engine-wide
+
+- [#1347](https://github.com/antirez/ds4/pull/1347), open / **not-applied**:
+  M5 Ultra 256 GB, V4.1 mixed Q4/IQ2/Q2, ctx196608: 1 s keepalive sometimes
+  yields 3-11 s latency spikes; 250/500 ms did not in short idle trials.
+  Decode 56.8 versus 56.6 t/s, effectively unchanged. Idle power unmeasured.
+- [#1358](https://github.com/antirez/ds4/pull/1358), open / **not-applied**:
+  M5 Max 128 GiB, macOS, Qwen3.8 SSD: internal-NVMe 167-218 MiB checkpoint
+  barriers reportedly add 16.7-51.6 ms; external-APFS fork stores about 4 ms.
+  Inference-only benchmark changes are noise and do not exercise the store.
+  This is a durability/latency tradeoff, not a throughput optimization.
+- [#711](https://github.com/antirez/ds4/pull/711), open / **not-applied**:
+  removes shared fixed SWA payload cost from eviction-density scoring.
+  Plausible under disk-budget pressure; no reproducible end-to-end speed
+  figure or full hardware/quantization details supplied in the current body.
+  Needs workload replay and checks against local prefix-protection behavior.
+- [#752](https://github.com/antirez/ds4/pull/752), open / **not-applied**:
+  response-ID continuation reports host-ingress median about 4.86 -> 0.50 ms
+  using a V4 tokenizer/token-only engine stand-in; hardware unspecified in
+  the body. Text-only, bounded state, no model-backed end-to-end timing.
+  Separate API feature project, not required to refresh the existing recipe.
+
+### Independent review checks
+
+Temporary copies under `/tmp/ds4-review-20261119` used committed HEAD code plus
+this workspace's current `ds4_server.c`; user edits were not overwritten.
+
+- #1357: patch applies cleanly; `make tests/test_image_decode` and the test pass.
+  Same new tests against the old decoder fail: oversubscribed Huffman accepted.
+  PR's full corpus, sanitizer and race claims were not rerun.
+- #1355: context-adjusted patch builds; `./ds4_test --server` passes. The same
+  added tests without the implementation changes yield exactly 81 failures.
+  Tests cover all three streaming protocols, quoted markers, reasoning, real
+  tool calls and error finishes; live-model behavior was not rerun.
+- #1346: temporary adaptation keeps the local span tokenizer and dispatches
+  JoyAI pieces through its length-bounded interface; 241/241 supplied vectors
+  pass. Official vectors were not regenerated; model logprob fixtures pending.
+- #1328: clean patch application and SSD regression binary build pass.
+  Runtime on Apple M5 Max 128 GiB reaches a missing shader function
+  `kernel_qwen4_moe_mid_iq2xxs`; the unpatched baseline fails with the same missing function. This is a
+  pre-existing shader integration defect, not introduced by the follow-up. No fresh parity/performance claim is made.
+- #1358: clean application and store/control-flow inspection only; no power-loss
+  fault injection. PR metadata/diffs and old/current head comparisons are
+  saved in that temporary review directory for this session.
+
+Recommended order: resolve baseline Qwen shader coverage; reconcile #1328 and
+#1125 cache fixes; integrate #1357 and #1355; decide #1358's store-latency policy;
+then DeepSeek tokenizer/cache migration (#1346/#1020), V4.1 checkpoint boundary
+support (#1345), and selective #1312 test coverage. Vision, long-context kernels
+and backend-specific optimizations should each have separate model validation.
+
+
 ## 10 November 2026 recipe integration update
 
 These four PRs were added to the active recipe after the 31 October inventory below.
