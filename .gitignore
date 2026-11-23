@@ -147,3 +147,10 @@ __pycache__/
 /tests/test_kvstore_near_tail
 /tests/test_qwen4_prompt_checkpoint
 /tests/test_q8_row_batch
+
+# disable commit internal tools
+minispec/
+openspec/
+.opencode
+.codex
+docs/DS4_Qwen3_Metal_Plan.md
