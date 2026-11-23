@@ -1,7 +1,7 @@
 {
   "version": 1,
   "base": "b3f50180ec2c7324892be1f50bc83555ccb8d5e7",
-  "target_tree": "c8129315ec39b5376efcd9b828ee3c5cd1bebae6",
+  "target_tree": "797c6029f85b90ce06241571db74082ce92138cd",
   "steps": [
     {
       "kind": "local",
@@ -72,8 +72,8 @@
       "role": "feature",
       "reason": "Add native concurrent embeddings, nonblocking full-GGUF-hash IDs, and per-second aggregate metrics",
       "file": "0008-add-native-embeddings.patch",
-      "sha256": "f733917fbfd98a38dc8cf742385bc83c9c7ebb22d1457d2c45f9a2075b4483d6",
-      "tree": "c8129315ec39b5376efcd9b828ee3c5cd1bebae6"
+      "sha256": "0e82d5909b21b4d34a3d4471f74575319dc4fa996f65a4386d63e472a3fbf754",
+      "tree": "797c6029f85b90ce06241571db74082ce92138cd"
     }
   ],
   "tracked_heads": {

@@ -1,8 +1,312 @@
+diff --git a/docs/EMBEDDING_EVALUATION.md b/docs/EMBEDDING_EVALUATION.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..b641fd1c1eeb384a5a1b423ea45a704389439bc6
+--- /dev/null
++++ b/docs/EMBEDDING_EVALUATION.md
+@@ -0,0 +1,298 @@
++# Embedding dilution and input-cap evaluation
++
++Status: evaluation protocol with a Python runner for cap checks, controlled
++synthetic sweeps and document-level labelled-corpus retrieval. The runner does
++not implement answer-span metrics or automatic cap selection. The default cap of 8192 is an operational ceiling, not an
++established optimal chunk size.
++
++## Questions and evidence
++
++Test these claims separately:
++
++1. All accepted input tokens contribute, including tokens after position 2560.
++2. The configured per-input limit is enforced without silent truncation.
++3. Adding irrelevant content can reduce retrieval quality for a relevant passage.
++4. A particular chunk size offers a useful quality/storage tradeoff on our corpus.
++
++A synthetic experiment can establish the first two and illustrate the third.
++Only a representative, labelled retrieval evaluation can support the fourth.
++Do not require every query's cosine score to decrease monotonically with length.
++
++## Fixed setup
++
++- Record the server revision, recipe target tree, full embedding model ID,
++  GGUF filename/quantization, dimensions, context and
++  `DS4_EMBEDDING_INPUT_CAP`. Do not compare scores across model IDs.
++- Reuse one running model server. Do not load another full model alongside it.
++  Restart sequentially if a different context or cap is needed.
++- Use `encoding_format: "base64"`, decode little-endian float32, and verify
++  dimension, finite values and L2 norm within 1e-5 of one.
++- Use fixed corpus snapshots and seed 42 for sampling. Store generated inputs,
++  token IDs/counts, labels, queries, scores, ranks and response status as artifacts.
++- The Python runner gets counts from the loaded server's successful
++  `usage.prompt_tokens` or explicit overflow error. It never opens a GGUF or
++  launches another executable. This avoids a concurrent model mapping, but is
++  not an independent tokenizer-parity test. Position fixtures use repeated
++  space-prefixed words; HTTP does not expose IDs, so multiset equality remains
++  a recorded fixture assumption rather than an independently verified fact.
++
++
++## A. Correctness and cap checks
++
++Run against a rebuilt server with context at least 8193 and cap 8192. Construct
++ordinary text fixtures with exactly the counts below, verified by tokenization.
++Adjust text until the count matches; never infer counts from repetition alone.
++
++| Input | Expected result |
++| --- | --- |
++| 8191 tokens | HTTP 200; usage 8191 |
++| 8192 tokens | HTTP 200; usage 8192 |
++| 8193 tokens | HTTP 400; no embedding vector |
++| Batch of two 5000-token inputs | HTTP 200; two vectors; total usage 10000 |
++| Batch containing 8192 and 8193 tokens | HTTP 400; no partial success response |
++
++After sequential restarts, repeat with cap 2048/context 8192 and cap 8192/context
++4096: the effective limits must be 2048 and 4096 respectively. Check their exact
++limit and limit+1. Verify unset cap defaults to 8192 and invalid values (`0`,
++`-1`, `abc`, integer overflow) fail startup before loading the inference engine.
++Existing model-free `test_embedding_input_limit` covers the parser and bounds;
++these HTTP cases cover configuration wiring, tokenization and request handling.
++
++For tail contribution, create a shared prefix exceeding 2560 tokens and two
++same-length, clearly different suffixes (for example cooking versus networking).
++Keep total counts at or below 8192. Assert the token IDs before the suffix are
++identical and the suffix token IDs differ. Compare the full vectors and compare
++query scores against each suffix alone. The full vectors must differ in float32
++bytes; record L2 distance and query-score changes. This rejects prefix-only
++truncation for these fixtures, without asserting which query must rank higher.
++
++Also generate two different permutations of exactly the same token multiset,
++with the distinctive topic first versus after token 2560. Verify token multiset
++equality after tokenizing the complete texts; otherwise repair the fixtures.
++Their vectors must agree within L2 distance 1e-5. Raw token-mean pooling has no
++position dependence; a material difference indicates a correctness problem.
++Use several distinct prefix/suffix pairs so a single degenerate fixture cannot
++be mistaken for broad evidence.
++
++## B. Controlled dilution experiment
++
++Select at least 30 passages spanning different topics, each approximately 128
++or 256 tokens, and write two queries per passage: one with lexical overlap and
++one paraphrase without copying a distinctive phrase. Include hard negatives
++sharing query terms but lacking the answer. Have labels reviewed before scoring.
++
++For each passage, create total lengths 256, 512, 1024, 2048, 4096 and 8192 tokens,
++where the passage fits. Fill the remaining space with seeded samples of real
++unrelated paragraphs, using at least five filler draws. Place the passage at the
++start, middle and end. Use identical filler content across positions. Verify
++actual counts and token multisets; record any boundary-induced differences.
++Use repeated filler only as an additional algebra sanity check, never as the
++sole retrieval benchmark.
++
++For every query and length, compare its positive document against the same
++number of negatives, constructed with the same length/position/filler policy.
++Do not vary candidate count with length. Record:
++
++- Positive cosine, hardest-negative cosine and their margin.
++- Positive rank, reciprocal rank, Recall@1 and Recall@5 (or all labelled positives
++  when there is more than one).
++- The positive's similarity to its passage-only vector and filler-only vector.
++- Actual total tokens and relevant-span tokens; raw vector and response sizes.
++
++For a positive document, also embed a paired control replacing the relevant
++passage with unrelated text of matched token length. Report the query-score
++difference between the positive and its paired control. This measures the
++passage's incremental effect rather than conflating it with filler similarity.
++
++Plot the metrics against actual token count, grouped by lexical/paraphrase query
++and target position. Use paired differences across lengths and bootstrap 95%
++confidence intervals by source document (keep its queries, positions and filler
++draws together). A falling relevance margin or Recall@k supports dilution on
++this sample. Stable or improved results are valid findings; do not discard them.
++Position alone should not affect a token-mean vector when token multisets match.
++
++## What the dilution number means
++
++Let R be the sum of relevant token vectors and F the sum of filler token vectors.
++For this implementation, the returned vector is:
++
++    e(document) = (R + F) / ||R + F||
++    cosine(query, document) = q . (R + F) / ||R + F||
++
++Here q is the unit query vector. Dividing the sum by the number of tokens before
++normalizing gives the same result. If the relevant span contains m of N tokens,
++its share of the unnormalized mean's token weights is m/N:
++
++| Total tokens N | 256-token passage share |
++| --- | ---: |
++| 512 | 50% |
++| 1024 | 25% |
++| 2048 | 12.5% |
++| 4096 | 6.25% |
++| 8192 | 3.125% |
++
++This is not a retained-meaning percentage or a predicted cosine drop. Token
++norms, directions, repetition and filler/query similarity determine the actual
++score. The normalized passage-only and filler-only API vectors have lost their
++original sum magnitudes: do not weight and add those unit vectors to claim an
++exact reconstruction of the whole-document vector.
++
++## C. Choose a cap with held-out corpus retrieval
++
++Use at least 200 independently labelled queries over a representative document
++corpus, grouped by source document and topic. Include lexical, paraphrase,
++short-fact and multi-sentence queries, with relevant spans at different document
++positions. Split tuning and held-out evaluation by source document; keep related
++or duplicate documents together. Do not select the cap using held-out results.
++
++On the tuning set, sweep maximum chunk lengths 256, 512, 1024, 2048, 4096 and
++8192 tokens, plus passage-only gold chunks as a diagnostic reference.
++Split at paragraph/sentence boundaries where possible, then verify and enforce
++the true token maximum. Use 12.5% overlap for every size, rounded to whole tokens.
++Preserve document IDs and source spans. Embed each chunk separately, using the
++same unchanged query embeddings for every run. Include an unchunked baseline
++only for documents that fit, reporting any excluded documents explicitly.
++
++Retrieve chunks, deduplicate by parent document for document-level metrics, and
++also report passage hit rate (a retrieved chunk must contain the labelled answer
++span). Evaluate the same source documents at every size. Report Recall@5,
++Recall@10, MRR@10, vector count, total embedded tokens, raw index-vector bytes,
++embedding time and query/search latency. Report per-query-category results so
++high lexical recall cannot hide poor paraphrase retrieval.
++
++Pre-register these selection rules before scoring:
++
++1. Primary metric: document Recall@5. Reject sizes more than two percentage
++   points below the best tuning result (an application tolerance, not a physical
++   constant); require passage Recall@5 to meet the same tolerance and inspect
++   category-specific regressions.
++2. Among remaining sizes, select the one with the smallest measured index bytes
++   that meets the application's explicit latency budget. Break ties with MRR@10.
++3. Validate the single selected size on held-out queries, comparing it with the
++   predeclared 8192 baseline using a paired, document-cluster bootstrap. To claim
++   noninferiority, the lower 95% confidence bound for the Recall@5 difference
++   must exceed -0.02. An inconclusive interval calls for more labelled data, not
++   a claim of equivalence. Report both document and passage outcomes.
++
++A global cap prevents excessive averaging; the chosen retrieval chunk size is
++an indexing policy and may be smaller. Returning HTTP 400 does not perform that
++chunking for the caller. If no size yields acceptable paraphrase retrieval,
++record that the raw token-mean method is inadequate for that use case rather
++than attempting to repair it solely by changing the cap.
++
++## Result artifact and completion criteria
++
++Save `manifest.json` with setup and dataset hashes, `cases.jsonl` with actual
++inputs/token counts and per-case scores/ranks, and `summary.csv` with:
++
++    model_id, split, chunk_max_tokens, actual_tokens_mean, query_category,
++    document_recall_5, passage_recall_5, mrr_10, margin_mean,
++    vector_count, vector_bytes, embedded_tokens, embed_seconds, search_p95_ms
++
++Retain query/document IDs, relevant spans, candidate sets, seeds and tie-breaking
++rules (stable document/chunk ID order) so results can be independently recomputed.
++Keep correctness pass/fail separate from quality measurements. Publish confidence
++intervals and exclusion counts with the summary. Do not claim an ideal cap until
++part C has been run; do not describe this design document as a completed benchmark.
++
++
++## Run the Python evaluation
++
++Use an already running server with this embedding patch. No additional model
++process is started. The full sweep uses five filler draws; start with one:
++
++```sh
++python3 tests/run_embedding_evaluation.py --url http://127.0.0.1:8000 --context 204000 --draws 1 --out /tmp/embedding-evaluation
++```
++
++Use `--independent-filler` for the harder variant: each candidate document gets
++its own seeded background, held fixed across positions and nested across token
++budgets. The default shared-background run isolates signal dilution but makes
++ranking unusually easy. Independent backgrounds add distractor variation; both
++remain synthetic stress tests, not production-quality estimates.
++
++For a server already configured with cap 65536 and context at least 65537:
++
++```sh
++python3 tests/run_embedding_evaluation.py --url http://127.0.0.1:18000 --cap 65536 --context 65537 --sizes 8192,16384,32768,65536 --draws 1 --independent-filler --out /tmp/embedding-evaluation-64k
++```
++
++The larger server cap is an isolated process setting, not a change to the default.
++The script does not start/restart servers or change their environment.
++
++Pass the server's actual `--context` and `--cap` values. For just cap and tail
++checks, add `--skip-synthetic`. Output directories must not already exist.
++The script saves `manifest.json`, `cases.jsonl` (including responses/vectors),
++`metrics.csv` and `summary.json`. Token-count helper requests are not counted
++in the summary's `http_requests` total. Correctness failures exit nonzero;
++quality measurements do not require monotonic degradation. The six synthetic
++topics and controlled filler illustrate behavior; they are not the representative
++labelled corpus described above. Recall@5 is easy with only six synthetic topics;
++inspect Recall@1, MRR, margin and paired-control score as well.
++
++To evaluate a real corpus, use `--skip-synthetic --corpus corpus.json` with:
++
++```json
++{
++  "documents": [
++    {"id": "network", "text": "Routers forward packets between networks."},
++    {"id": "bread", "text": "Yeast produces gas that makes bread rise."}
++  ],
++  "queries": [
++    {"id": "q1", "text": "Why does bread rise?", "relevant": ["bread"], "category": "lexical"},
++    {"id": "q2", "text": "What directs traffic between networks?", "relevant": ["network"], "category": "paraphrase"}
++  ]
++}
++```
++
++Corpus chunking uses whitespace boundaries, verified token upper bounds and
++approximately 12.5% token overlap. It fails clearly if a single word exceeds the
++cap. Retrieval deduplicates chunks by document. Confidence intervals resample
++source-document clusters (queries sharing relevant documents stay together),
++comparing each size with the largest requested size. A single source produces
++no confidence interval. Run tuning and held-out files separately with fixed
++sizes; the script makes no automatic cap recommendation. It does not manage
++server restarts, startup-invalid-setting tests, answer-span recall or latency
++budget selection; those remain the additional protocol steps above.
++
++Model-free runner tests:
++
++```sh
++python3 -m unittest discover -s tests -p test_embedding_evaluation.py
++```
++
++
++## Recorded long-input stress run (11 November 2026)
++
++Model: `Swift-1.5-Qwen3.8-Flash-Next-DS4.gguf`, 2560 dimensions, base/no vision.
++Apple M5 Max, 128 GiB RAM; isolated server context 65537, prefill chunk 512,
++process-local cap 65536. The default 8192 cap was not changed. Model ID:
++
++`ds4-token-mean-v1-e23c6f7d8e45f6c1252fd5a658b7e3ba7daf828eeb06caca830bf981c381fa39_base_novision`
++
++Independent filler, seed 42, one draw, six topics, two queries per topic
++(lexical and paraphrase), three passage positions. Each row contains 36 query/
++position observations; these are repetitions of 12 queries, not 36 independent
++samples. The relevant passage is short (the built-in topic paragraph), not a
++256-token gold chunk. Candidates all have matching length budgets.
++
++| Token budget | Actual tokens | Lexical top-1 | Paraphrase top-1 | Combined top-1 | MRR@10 |
++| --- | --- | ---: | ---: | ---: | ---: |
++| 8192 | 8191–8192 | 33.3% | 0.0% | 16.7% | 0.475 |
++| 16384 | 16383–16384 | 33.3% | 33.3% | 33.3% | 0.522 |
++| 32768 | 32767–32768 | 44.4% | 16.7% | 30.6% | 0.472 |
++| 65536 | 65535–65536 | 16.7% | 0.0% | 8.3% | 0.417 |
++
++The matched-control incremental score approximately halves for each doubling of
++input length. Rank metrics are noisy and do not decline monotonically. The 64k
++run retrieves the correct document first for only 8.3% of these observations;
++uniform random top-1 among six candidates would average 16.7%. This is descriptive,
++not a statistically established below-chance claim. These results demonstrate
++vulnerability to unrelated background variation, not a production quality estimate
++or proof that 16k/32k is optimal. A representative held-out corpus is still needed.
++
++Cap boundary (65536 accepted/65537 rejected), batch cap, tail contribution and
++position smoke checks all passed. Token counts came from server usage/errors;
++no model file was opened by the Python runner. The isolated server was stopped
++after the run. Raw HTTP cases, manifest, CSV and summary were saved under
++`/tmp/ds4-embedding-64k-independent/` on the test machine.
 diff --git a/docs/SERVER.md b/docs/SERVER.md
-index bfe07b86..dd24d0f1 100644
+index bfe07b8612e2a4791a43891ea53049263218ee2e..dbb43ab5f7338bb156477c72b1362159a1439b6b 100644
 --- a/docs/SERVER.md
 +++ b/docs/SERVER.md
-@@ -27,12 +27,45 @@ relative runtime files such as Metal kernels can be found.
+@@ -27,12 +27,59 @@ relative runtime files such as Metal kernels can be found.
  | `POST /v1/chat/completions` | OpenAI-style chat |
  | `POST /v1/responses` | Responses-style requests and continuations |
  | `POST /v1/completions` | Text completions |
@@ -20,14 +324,28 @@ index bfe07b86..dd24d0f1 100644
 +shape, with an index for each input and prompt-token usage. Use the embedding
 +model ID returned by `GET /v1/models` as `model` (or omit `model`); generation
 +model aliases are not accepted for this endpoint. `encoding_format` can be
-+`float`; `dimensions` cannot be changed. Each input must fit the server context.
++`float` (the default; `data[i].embedding` is a JSON array of numbers) or
++`base64` (`data[i].embedding` is the vector as base64-encoded little-endian
++float32 bytes, the form the official OpenAI SDK requests by default);
++`dimensions` cannot be changed. Each input is limited to **8192 tokens** by
++default and must also fit the server context. Set `DS4_EMBEDDING_INPUT_CAP`
++before starting the server to override the per-input cap (positive integer;
++invalid values fail startup). The effective limit is the smaller of this cap
++and the server context. Oversized inputs return HTTP 400 without truncation;
++the cap applies separately to each input in a batch.
 +
 +The vector is the L2-normalized mean of the model's input token embedding rows.
 +Its dimension is `ds4_engine_embd_dim` for the loaded GGUF. It is a deterministic
 +lexical retrieval baseline, not a sentence encoder trained to align questions
 +and passages. Measure retrieval quality on your corpus before relying on it for
 +semantic search. Use cosine similarity and the same embedding model ID when
-+indexing documents and embedding queries.
++indexing documents and embedding queries. All input tokens contribute to the
++mean; vector width is not an input-token cutoff. Longer inputs can dilute a
++short passage's contribution, so the token cap does not guarantee retrieval
++quality. At 2560 dimensions, each vector uses 10,240 bytes as float32 or 13,656
++bytes as base64, excluding JSON overhead, regardless of input length.
++See [the embedding evaluation protocol](EMBEDDING_EVALUATION.md) for cap-boundary,
++tail-contribution and retrieval-quality tests before selecting a chunk size.
 +
 +The ID is `ds4-token-mean-v1-<SHA-256 of the complete model GGUF>_<mode>_<vision>`.
 +Mode is `base`, `mtp`, or `spark_specN`; vision is `vision` or `novision`.
@@ -50,7 +368,7 @@ index bfe07b86..dd24d0f1 100644
  ```sh
  curl http://127.0.0.1:8000/v1/chat/completions \
 diff --git a/ds4.c b/ds4.c
-index ff6f72f6..f6aad1a9 100644
+index ff6f72f600682c1847aa7cb10c44534b43953f3e..f6aad1a924dd8248cdeaa1c445c9a5bbbc7829f3 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -9051,6 +9051,16 @@ static void embed_token_q8_0(const ds4_model *m, const ds4_weights *w, int token
@@ -124,7 +442,7 @@ index ff6f72f6..f6aad1a9 100644
      return e->model.size;
  }
 diff --git a/ds4.h b/ds4.h
-index 4d2aa8ad..a22037f0 100644
+index 4d2aa8adc3753f03051d135698a756fff60045eb..a22037f040eb03ce72c062cce14065dcc87a1221 100644
 --- a/ds4.h
 +++ b/ds4.h
 @@ -261,6 +261,11 @@ void ds4_engine_tp_gate_schedule(ds4_engine *e,
@@ -140,7 +458,7 @@ index 4d2aa8ad..a22037f0 100644
  bool ds4_engine_has_vision(ds4_engine *e);
  int ds4_engine_vision_encode_file(ds4_engine *e,
 diff --git a/ds4_image.c b/ds4_image.c
-index 0ce098f5..6047b210 100644
+index 0ce098f5107517b7b89f7186d7695628bdd9ba99..6047b210f6e0cf35e5935b77a24ace354c3ff6a3 100644
 --- a/ds4_image.c
 +++ b/ds4_image.c
 @@ -14,6 +14,7 @@
@@ -225,7 +543,7 @@ index 0ce098f5..6047b210 100644
      if (!error || cap == 0) return;
      snprintf(error, cap, "%s", message);
 diff --git a/ds4_image.h b/ds4_image.h
-index 02641790..70c2492b 100644
+index 026417903f515d10a5a6bebece5fe3599a9e096c..70c2492be2101d476b02e3f3099e383c4c112561 100644
 --- a/ds4_image.h
 +++ b/ds4_image.h
 @@ -59,6 +59,13 @@ typedef struct {
@@ -243,7 +561,7 @@ index 02641790..70c2492b 100644
          ds4_image     *out,
          const uint8_t *encoded,
 diff --git a/ds4_server.c b/ds4_server.c
-index d10c9f28..7332fd66 100644
+index d10c9f28f76f042fd1cbc7bbcf9d0675f73efdb2..590a19dcb862da834885b65fd0adf3d39107e499 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
 @@ -688,6 +688,7 @@ static bool json_content_replace(const char **p, char **dst) {
@@ -254,16 +572,19 @@ index d10c9f28..7332fd66 100644
  } req_kind;
  
  typedef enum {
-@@ -845,6 +846,8 @@ typedef struct {
+@@ -845,6 +846,11 @@ typedef struct {
      size_t image_count;
      char *model;
      bool model_from_request;
 +    char **embedding_inputs;
 +    int embedding_input_count;
++    /* True when the client asked for OpenAI's base64 encoding form; false
++     * for the default float-array form. */
++    bool embedding_base64;
      stop_list stops;
      char *raw_body;
      char *prompt_text;
-@@ -1071,6 +1074,8 @@ static bool request_validate_ignore_eos(const request *r,
+@@ -1071,6 +1077,8 @@ static bool request_validate_ignore_eos(const request *r,
  
  static void request_free(request *r) {
      ds4_tokens_free(&r->prompt);
@@ -272,11 +593,30 @@ index d10c9f28..7332fd66 100644
      for (size_t i = 0; i < r->image_count; i++)
          ds4_vision_embedding_free(&r->images[i].embedding);
      free(r->images);
-@@ -1092,6 +1097,106 @@ static void request_free(request *r) {
+@@ -1092,6 +1100,126 @@ static void request_free(request *r) {
      memset(r, 0, sizeof(*r));
  }
  
 +#define DS4_EMBEDDING_MAX_BATCH 64
++#define DS4_EMBEDDING_DEFAULT_INPUT_CAP 8192
++
++static bool parse_embedding_input_cap(const char *value, int *cap) {
++    *cap = DS4_EMBEDDING_DEFAULT_INPUT_CAP;
++    if (!value) return true;
++    if (!value[0]) return false;
++    for (const char *p = value; *p; p++)
++        if (*p < '0' || *p > '9') return false;
++    errno = 0;
++    char *end = NULL;
++    long n = strtol(value, &end, 10);
++    if (errno == ERANGE || *end || n < 1 || n > INT_MAX) return false;
++    *cap = (int)n;
++    return true;
++}
++
++static bool embedding_input_fits(int tokens, int cap, int ctx) {
++    return tokens > 0 && tokens <= cap && tokens <= ctx;
++}
 +
 +static bool parse_embedding_input(const char **p, request *r) {
 +    json_ws(p);
@@ -346,7 +686,8 @@ index d10c9f28..7332fd66 100644
 +        } else if (!strcmp(key, "encoding_format")) {
 +            char *value = NULL;
 +            ok = !have_format && json_string(&p, &value) &&
-+                 value && !strcmp(value, "float");
++                 value && (!strcmp(value, "float") || !strcmp(value, "base64"));
++            if (ok && value && !strcmp(value, "base64")) r->embedding_base64 = true;
 +            have_format = true;
 +            free(value);
 +            if (!ok) snprintf(err, errlen, "only float encoding_format is supported");
@@ -379,7 +720,7 @@ index d10c9f28..7332fd66 100644
  static ds4_think_mode think_mode_from_enabled(bool enabled, ds4_think_mode effort) {
      if (!enabled || effort == DS4_THINK_NONE) return DS4_THINK_NONE;
      return effort;
-@@ -7402,6 +7507,7 @@ static bool http_response(int fd, bool enable_cors, int code, const char *type,
+@@ -7402,6 +7530,7 @@ static bool http_response(int fd, bool enable_cors, int code, const char *type,
                           code == 400 ? "Bad Request" :
                           code == 404 ? "Not Found" :
                           code == 409 ? "Conflict" :
@@ -387,7 +728,7 @@ index d10c9f28..7332fd66 100644
                           code == 500 ? "Internal Server Error" : "Error";
      const size_t body_len = body ? strlen(body) : 0;
      buf h = {0};
-@@ -10657,6 +10763,24 @@ static void id_list_push_unique(stop_list *ids, const char *id);
+@@ -10657,6 +10786,25 @@ static void id_list_push_unique(stop_list *ids, const char *id);
  
  struct server {
      ds4_engine *engine;
@@ -399,6 +740,7 @@ index d10c9f28..7332fd66 100644
 +    pthread_t embedding_thread;
 +    bool embedding_thread_started;
 +    bool embedding_hash_cancel;
++    int embedding_input_cap; /* Per-input token cap, read at startup. */
 +    int embedding_hash_status; /* 0: pending, 1: ready, -1: failed */
 +    pthread_mutex_t embedding_metrics_mu;
 +    pthread_t embedding_metrics_thread;
@@ -412,7 +754,7 @@ index d10c9f28..7332fd66 100644
      ds4_tp *tp_leader;
      server_slot *slots;
      int slot_count;
-@@ -10702,6 +10826,108 @@ struct server {
+@@ -10702,6 +10850,108 @@ struct server {
      uint64_t trace_seq;
  };
  
@@ -521,7 +863,55 @@ index d10c9f28..7332fd66 100644
  static void server_inference_lock(server *s) {
      pthread_mutex_lock(&s->inference_mu);
  }
-@@ -16236,14 +16462,78 @@ decode_again:
+@@ -16233,17 +16483,146 @@ decode_again:
+     ds4_tokens_free(&effective_prompt);
+ }
+ 
++/* Standard-alphabet base64 with '=' padding. The embedding base64 form and
++ * the unit tests are the only users; no other subsystem needs a decoder. */
++static const char base64_alphabet[] =
++    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
++
++static char *base64_encode(const void *data, size_t len) {
++    const uint8_t *in = data;
++    char *out = xmalloc(((len + 2) / 3) * 4 + 1);
++    size_t o = 0, i = 0;
++    for (; i + 3 <= len; i += 3) {
++        uint32_t v = ((uint32_t)in[i] << 16) | ((uint32_t)in[i + 1] << 8) | in[i + 2];
++        out[o++] = base64_alphabet[(v >> 18) & 63];
++        out[o++] = base64_alphabet[(v >> 12) & 63];
++        out[o++] = base64_alphabet[(v >> 6) & 63];
++        out[o++] = base64_alphabet[v & 63];
++    }
++    if (len - i == 1) {
++        /* The lone byte fills the high 8 bits of the 12-bit group. */
++        uint32_t v = (uint32_t)in[i] << 4;
++        out[o++] = base64_alphabet[(v >> 6) & 63];
++        out[o++] = base64_alphabet[v & 63];
++        out[o++] = '=';
++        out[o++] = '=';
++    } else if (len - i == 2) {
++        uint32_t v = ((uint32_t)in[i] << 16) | ((uint32_t)in[i + 1] << 8);
++        out[o++] = base64_alphabet[(v >> 18) & 63];
++        out[o++] = base64_alphabet[(v >> 12) & 63];
++        out[o++] = base64_alphabet[(v >> 6) & 63];
++        out[o++] = '=';
++    }
++    out[o] = '\0';
++    return out;
++}
++
++/* Copy a float32's bits into 4 little-endian bytes, independent of host
++ * byte order (the repo has no byte-order helper, so the order is explicit). */
++static void float32_to_le_bytes(float f, uint8_t out[4]) {
++    uint32_t bits;
++    memcpy(&bits, &f, sizeof(bits));
++    out[0] = (uint8_t)(bits & 0xff);
++    out[1] = (uint8_t)((bits >> 8) & 0xff);
++    out[2] = (uint8_t)((bits >> 16) & 0xff);
++    out[3] = (uint8_t)((bits >> 24) & 0xff);
++}
++
  /* Keep cancellation installed for the entire request, including every early
   * return in the large protocol/generation path. The callback is cleared before
   * the client thread can destroy its stack-owned job. */
@@ -538,11 +928,18 @@ index d10c9f28..7332fd66 100644
 +        if (job_cancelled(j)) goto done;
 +        ds4_tokens tokens = {0};
 +        ds4_tokenize_text(s->engine, j->req.embedding_inputs[item], &tokens);
-+        if (tokens.len <= 0 || tokens.len > s->ctx_size ||
++        if (!embedding_input_fits(tokens.len, s->embedding_input_cap, s->ctx_size) ||
 +            prompt_tokens > INT_MAX - tokens.len) {
++            char error[192];
++            snprintf(error, sizeof(error),
++                     "embedding input[%d] has %d tokens; expected 1..%d "
++                     "(DS4_EMBEDDING_INPUT_CAP=%d, context=%d)",
++                     item, tokens.len,
++                     s->embedding_input_cap < s->ctx_size ?
++                         s->embedding_input_cap : s->ctx_size,
++                     s->embedding_input_cap, s->ctx_size);
 +            ds4_tokens_free(&tokens);
-+            http_error(j->fd, s->enable_cors, 400,
-+                       "embedding input is empty or exceeds context length");
++            http_error(j->fd, s->enable_cors, 400, error);
 +            finish = "invalid-input";
 +            goto done;
 +        }
@@ -556,12 +953,25 @@ index d10c9f28..7332fd66 100644
 +        prompt_tokens += tokens.len;
 +        ds4_tokens_free(&tokens);
 +        if (item) buf_putc(&response, ',');
-+        buf_printf(&response, "{\"object\":\"embedding\",\"index\":%d,\"embedding\":[", item);
-+        for (int i = 0; i < dim; i++) {
-+            if (i) buf_putc(&response, ',');
-+            buf_printf(&response, "%.9g", vector[i]);
++        buf_printf(&response, "{\"object\":\"embedding\",\"index\":%d,\"embedding\":", item);
++        if (j->req.embedding_base64) {
++            /* OpenAI's base64 form: base64 of the little-endian float32 bytes. */
++            uint8_t *packed = xmalloc((size_t)dim * 4);
++            for (int i = 0; i < dim; i++)
++                float32_to_le_bytes(vector[i], &packed[(size_t)i * 4]);
++            char *enc = base64_encode(packed, (size_t)dim * 4);
++            free(packed);
++            buf_printf(&response, "\"%s\"", enc);
++            free(enc);
++        } else {
++            buf_puts(&response, "[");
++            for (int i = 0; i < dim; i++) {
++                if (i) buf_putc(&response, ',');
++                buf_printf(&response, "%.9g", vector[i]);
++            }
++            buf_puts(&response, "]");
 +        }
-+        buf_puts(&response, "]}");
++        buf_puts(&response, "}");
 +        vectors_done++;
 +    }
 +    if (!job_cancelled(j)) {
@@ -603,7 +1013,7 @@ index d10c9f28..7332fd66 100644
  
      pthread_mutex_lock(&s->model_mu);
      if (slot->running == j) slot->running = NULL;
-@@ -16306,6 +16596,8 @@ static int job_slot_score(server *s, server_slot *slot, const job *j,
+@@ -16306,6 +16685,8 @@ static int job_slot_score(server *s, server_slot *slot, const job *j,
      if (!s || !slot || !j || slot->busy || slot->assigned) return INT_MIN;
      if (required_slot >= 0 && slot->id != required_slot) return INT_MIN;
      if (required_slot == slot->id) return INT_MAX;
@@ -612,7 +1022,7 @@ index d10c9f28..7332fd66 100644
      /* Reuse-aware routing: a slot is attractive only when this request would
       * actually reuse its live state - the same verdict the execution ladder
       * reaches via slot_probe_reuse_locked() (dispatch holds tool_mu here).
-@@ -16437,13 +16729,16 @@ static void *worker_main(void *arg) {
+@@ -16437,13 +16818,16 @@ static void *worker_main(void *arg) {
      for (;;) {
          job *j = dequeue(s);
          if (!j) break;
@@ -631,7 +1041,7 @@ index d10c9f28..7332fd66 100644
      }
      return NULL;
  }
-@@ -16464,6 +16759,7 @@ static void *slot_worker_main(void *arg) {
+@@ -16464,6 +16848,7 @@ static void *slot_worker_main(void *arg) {
          slot->assigned = NULL;
          pthread_mutex_unlock(&s->mu);
  
@@ -639,7 +1049,7 @@ index d10c9f28..7332fd66 100644
          generate_job(s, slot, j);
          job_complete(j);
          /* The checkpoint may have changed in any way during the job (sync,
-@@ -16471,8 +16767,10 @@ static void *slot_worker_main(void *arg) {
+@@ -16471,8 +16856,10 @@ static void *slot_worker_main(void *arg) {
           * cache the memory-text probe relies on before the slot becomes
           * visible to the router as free again.  Also stamp the activity
           * time the router's staleness tiers rely on. */
@@ -652,7 +1062,7 @@ index d10c9f28..7332fd66 100644
  
          pthread_mutex_lock(&s->mu);
          slot->busy = false;
-@@ -16624,6 +16922,14 @@ static void append_model_json(buf *b, const server *s, const char *id) {
+@@ -16624,6 +17011,14 @@ static void append_model_json(buf *b, const server *s, const char *id) {
                               ds4_engine_has_vision(s->engine));
  }
  
@@ -667,7 +1077,7 @@ index d10c9f28..7332fd66 100644
  static bool send_model(server *s, int fd, const char *id) {
      buf b = {0};
      append_model_json(&b, s, id);
-@@ -16633,6 +16939,15 @@ static bool send_model(server *s, int fd, const char *id) {
+@@ -16633,6 +17028,15 @@ static bool send_model(server *s, int fd, const char *id) {
      return ok;
  }
  
@@ -683,7 +1093,7 @@ index d10c9f28..7332fd66 100644
  static bool send_models(server *s, int fd) {
      buf b = {0};
      buf_puts(&b, "{\"object\":\"list\",\"data\":[");
-@@ -16659,6 +16974,11 @@ static bool send_models(server *s, int fd) {
+@@ -16659,6 +17063,11 @@ static bool send_models(server *s, int fd) {
          buf_putc(&b, ',');
          append_model_json(&b, s, "deepseek-v4-pro");
      }
@@ -695,7 +1105,7 @@ index d10c9f28..7332fd66 100644
      buf_puts(&b, "]}\n");
      bool ok = http_response(fd, s->enable_cors, 200, "application/json", b.ptr);
      buf_free(&b);
-@@ -16793,6 +17113,17 @@ static void *client_main(void *arg) {
+@@ -16793,6 +17202,17 @@ static void *client_main(void *arg) {
      }
      const char *model_path_prefix = "/v1/models/";
      const size_t model_path_prefix_len = strlen(model_path_prefix);
@@ -713,7 +1123,7 @@ index d10c9f28..7332fd66 100644
      if (!strcmp(hr.method, "GET") &&
          !strncmp(hr.path, model_path_prefix, model_path_prefix_len) &&
          server_model_alias_known(hr.path + model_path_prefix_len))
-@@ -16803,7 +17134,7 @@ static void *client_main(void *arg) {
+@@ -16803,7 +17223,7 @@ static void *client_main(void *arg) {
      }
  
      request req;
@@ -722,7 +1132,7 @@ index d10c9f28..7332fd66 100644
      bool ok = false;
      const int ctx_size = s->ctx_size;
      if (!strcmp(hr.method, "POST") && !strcmp(hr.path, "/v1/messages")) {
-@@ -16818,12 +17149,26 @@ static void *client_main(void *arg) {
+@@ -16818,12 +17238,26 @@ static void *client_main(void *arg) {
      } else if (!strcmp(hr.method, "POST") && !strcmp(hr.path, "/v1/completions")) {
          ok = parse_completion_request(s->engine, hr.body, s->default_tokens,
                                        ctx_size, &req, err, sizeof(err));
@@ -750,7 +1160,7 @@ index d10c9f28..7332fd66 100644
      http_request_free(&hr);
      if (!ok) {
          http_error(fd, s->enable_cors, 400, err);
-@@ -16833,7 +17178,7 @@ static void *client_main(void *arg) {
+@@ -16833,7 +17267,7 @@ static void *client_main(void *arg) {
          free(req.model);
          req.model = xstrdup(server_model_id_from_engine(s->engine));
      }
@@ -759,7 +1169,7 @@ index d10c9f28..7332fd66 100644
          http_error_context_length_exceeded(fd, s->enable_cors, &req, req.prompt.len, ctx_size);
          request_free(&req);
          goto done;
-@@ -16930,6 +17275,21 @@ typedef struct {
+@@ -16930,6 +17364,21 @@ typedef struct {
      int mixed_prefill_quantum;
  } server_config;
  
@@ -781,7 +1191,7 @@ index d10c9f28..7332fd66 100644
  static int parse_int_arg(const char *s, const char *opt) {
      char *end = NULL;
      long v = strtol(s, &end, 10);
-@@ -17000,6 +17360,16 @@ static void log_context_memory(ds4_backend backend, int ctx_size,
+@@ -17000,6 +17449,16 @@ static void log_context_memory(ds4_backend backend, int ctx_size,
      }
  }
  static void server_close_resources(server *s) {
@@ -798,7 +1208,22 @@ index d10c9f28..7332fd66 100644
      if (s->trace) {
          fclose(s->trace);
          s->trace = NULL;
-@@ -17443,10 +17813,10 @@ int main(int argc, char **argv) {
+@@ -17355,6 +17814,14 @@ int main(int argc, char **argv) {
+     sigaction(SIGTERM, &sa, NULL);
+ 
+     server_config cfg = parse_options(argc, argv);
++    int embedding_input_cap;
++    if (!parse_embedding_input_cap(getenv("DS4_EMBEDDING_INPUT_CAP"),
++                                   &embedding_input_cap)) {
++        server_log(DS4_LOG_ERROR,
++                   "ds4-server: DS4_EMBEDDING_INPUT_CAP must be an integer in 1..%d",
++                   INT_MAX);
++        return 2;
++    }
+     if (cfg.chdir_path && chdir(cfg.chdir_path) != 0) {
+         server_log(DS4_LOG_DEFAULT, "ds4-server: failed to chdir to %s: %s",
+                    cfg.chdir_path, strerror(errno));
+@@ -17443,12 +17910,13 @@ int main(int argc, char **argv) {
  
      server s = {0};
      s.engine = engine;
@@ -812,8 +1237,11 @@ index d10c9f28..7332fd66 100644
 +    s.embedding_model_path = xstrdup(cfg.engine.model_path);
      s.tp_leader = tp_leader;
      s.ctx_size = cfg.ctx_size;
++    s.embedding_input_cap = embedding_input_cap;
      s.slot_count = slot_count;
-@@ -17472,6 +17842,8 @@ int main(int argc, char **argv) {
+     s.batched_mode = cfg.batched_sessions > 0;
+     s.prompt_tail_cache = cfg.engine.backend == DS4_BACKEND_METAL;
+@@ -17472,6 +17940,8 @@ int main(int argc, char **argv) {
      pthread_cond_init(&s.cv, NULL);
      pthread_cond_init(&s.clients_cv, NULL);
      pthread_mutex_init(&s.tool_mu, NULL);
@@ -822,7 +1250,7 @@ index d10c9f28..7332fd66 100644
      pthread_mutex_init(&s.kv_mu, NULL);
      pthread_mutexattr_t inference_attr;
      pthread_mutexattr_init(&inference_attr);
-@@ -17578,6 +17950,24 @@ int main(int argc, char **argv) {
+@@ -17578,6 +18048,24 @@ int main(int argc, char **argv) {
      }
      g_listen_fd = lfd;
      server_log(DS4_LOG_DEFAULT, "ds4-server: listening on http://%s:%d", cfg.host, cfg.port);
@@ -847,10 +1275,29 @@ index d10c9f28..7332fd66 100644
  
      while (!g_stop_requested) {
          int fd = accept(lfd, NULL, NULL);
-@@ -27639,7 +28029,118 @@ static void test_deepseek41_live_result_order(void) {
+@@ -27639,7 +28127,187 @@ static void test_deepseek41_live_result_order(void) {
      pthread_mutex_destroy(&s.tool_mu);
  }
  
++static void test_embedding_input_limit(void) {
++    int cap;
++    TEST_ASSERT(parse_embedding_input_cap(NULL, &cap) && cap == 8192);
++    TEST_ASSERT(embedding_input_fits(8192, cap, 32768));
++    TEST_ASSERT(!embedding_input_fits(8193, cap, 32768));
++    TEST_ASSERT(!embedding_input_fits(0, cap, 32768));
++    TEST_ASSERT(embedding_input_fits(4096, cap, 4096));
++    TEST_ASSERT(!embedding_input_fits(4097, cap, 4096));
++    TEST_ASSERT(parse_embedding_input_cap("16384", &cap) && cap == 16384);
++    TEST_ASSERT(embedding_input_fits(8193, cap, 32768));
++    TEST_ASSERT(parse_embedding_input_cap("1", &cap) && cap == 1);
++    TEST_ASSERT(embedding_input_fits(1, cap, 32768));
++    TEST_ASSERT(!embedding_input_fits(2, cap, 32768));
++    const char *invalid[] = {"", "0", "-1", "8192x", "1.5", " 8192", "+8192",
++                             "2147483648", "999999999999999999999999999"};
++    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
++        TEST_ASSERT(!parse_embedding_input_cap(invalid[i], &cap));
++}
++
 +static void test_embedding_request_parse(void) {
 +    request r;
 +    char err[160] = "";
@@ -860,12 +1307,21 @@ index d10c9f28..7332fd66 100644
 +    TEST_ASSERT(r.kind == REQ_EMBEDDING && r.embedding_input_count == 2);
 +    TEST_ASSERT(!strcmp(r.embedding_inputs[0], "one") &&
 +                !strcmp(r.embedding_inputs[1], "two"));
++    TEST_ASSERT(!r.embedding_base64);
 +    request_free(&r);
 +
 +    err[0] = 0;
 +    TEST_ASSERT(parse_embedding_request("{\"input\":\"single\"}",
 +                                        "embed-id", &r, err, sizeof(err)));
 +    TEST_ASSERT(r.embedding_input_count == 1 && !strcmp(r.model, "embed-id"));
++    TEST_ASSERT(!r.embedding_base64);
++    request_free(&r);
++
++    err[0] = 0;
++    TEST_ASSERT(parse_embedding_request(
++        "{\"input\":\"one\",\"encoding_format\":\"base64\"}",
++        "embed-id", &r, err, sizeof(err)));
++    TEST_ASSERT(r.embedding_input_count == 1 && r.embedding_base64);
 +    request_free(&r);
 +
 +    const char *bad[] = {
@@ -873,7 +1329,12 @@ index d10c9f28..7332fd66 100644
 +        "{\"input\":\"\"}",
 +        "{\"input\":[\"one\",null]}",
 +        "{\"input\":\"one\",\"model\":\"other\"}",
-+        "{\"input\":\"one\",\"encoding_format\":\"base64\"}",
++        "{\"input\":\"one\",\"encoding_format\":\"FLOAT\"}",
++        "{\"input\":\"one\",\"encoding_format\":\"base64 \"}",
++        "{\"input\":\"one\",\"encoding_format\":\"base64;v2\"}",
++        "{\"input\":\"one\",\"encoding_format\":42}",
++        "{\"input\":\"one\",\"encoding_format\":null}",
++        "{\"input\":\"one\",\"encoding_format\":{}}",
 +        "{\"input\":\"one\",\"dimensions\":16}",
 +        "{\"input\":\"one\",\"input\":\"two\"}",
 +        "{\"input\":\"one\",}",
@@ -883,6 +1344,40 @@ index d10c9f28..7332fd66 100644
 +        TEST_ASSERT(!parse_embedding_request(bad[i], "embed-id",
 +                                             &r, err, sizeof(err)));
 +    }
++    /* Every encoding_format reject keeps the exact 400 message. */
++    err[0] = 0;
++    TEST_ASSERT(!parse_embedding_request(
++        "{\"input\":\"one\",\"encoding_format\":\"base64;v2\"}",
++        "embed-id", &r, err, sizeof(err)));
++    TEST_ASSERT(!strcmp(err, "only float encoding_format is supported"));
++}
++
++static void test_embedding_base64_encode(void) {
++    struct { const char *in; const char *out; } rfcs[] = {
++        {"", ""},
++        {"f", "Zg=="},
++        {"fo", "Zm8="},
++        {"foo", "Zm9v"},
++        {"foob", "Zm9vYg=="},
++    };
++    for (size_t i = 0; i < sizeof(rfcs) / sizeof(rfcs[0]); i++) {
++        char *enc = base64_encode(rfcs[i].in, strlen(rfcs[i].in));
++        TEST_ASSERT(enc && !strcmp(enc, rfcs[i].out));
++        free(enc);
++    }
++    /* The float32 wire order is little-endian, pinned byte-for-byte so a
++     * native-byte memcpy would fail on a big-endian host. */
++    uint8_t le[4];
++    float32_to_le_bytes(1.0f, le);
++    TEST_ASSERT(le[0] == 0x00 && le[1] == 0x00 && le[2] == 0x80 && le[3] == 0x3f);
++    char *enc = base64_encode(le, sizeof(le));
++    TEST_ASSERT(enc && !strcmp(enc, "AACAPw=="));
++    free(enc);
++    float32_to_le_bytes(-2.0f, le);
++    TEST_ASSERT(le[0] == 0x00 && le[1] == 0x00 && le[2] == 0x00 && le[3] == 0xc0);
++    enc = base64_encode(le, sizeof(le));
++    TEST_ASSERT(enc && !strcmp(enc, "AAAAwA=="));
++    free(enc);
 +}
 +
 +static void test_embedding_file_hash(void) {
@@ -959,10 +1454,858 @@ index d10c9f28..7332fd66 100644
 +}
 +
  static void ds4_server_unit_tests_run(void) {
++    test_embedding_input_limit();
 +    test_embedding_request_parse();
++    test_embedding_base64_encode();
 +    test_embedding_file_hash();
 +    test_embedding_jobs_use_available_slots();
 +    test_embedding_mode_suffix();
      test_deepseek41_server_stream();
      test_deepseek41_server_tools();
      test_deepseek41_anthropic_results();
+diff --git a/tests/run_embedding_evaluation.py b/tests/run_embedding_evaluation.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..366b91f14539017e98266c7e317e248cee418c82
+--- /dev/null
++++ b/tests/run_embedding_evaluation.py
+@@ -0,0 +1,439 @@
++#!/usr/bin/env python3
++"""Measure token-mean embedding dilution; stdlib only. See --help and docs.
++
++Synthetic results illustrate behavior, not an optimal production cap. The runner
++never restarts a server or loads a second inference engine. HTTP failures and
++correctness failures exit nonzero; quality scores are observations, not gates.
++"""
++import argparse
++from collections import defaultdict
++import csv
++import hashlib
++import json
++import math
++from pathlib import Path
++import random
++import re
++import statistics
++import sys
++import time
++
++from test_server_embeddings import decode_vector, discover_embedding_model, post_embedding
++
++
++class Tokenizer:
++    """Use the loaded server's token counts; never open a model or run a CLI.
++
++    Counts come from successful usage or the server's explicit overflow error.
++    This tests server behavior, not independent tokenizer implementation parity.
++    """
++    def __init__(self, url, model, timeout):
++        self.url, self.model, self.timeout = url, model, timeout
++        self.cache = {}
++
++    def count(self, text):
++        if not text:
++            return 0
++        if text not in self.cache:
++            status, _, data = post_embedding(self.url,
++                {"model": self.model, "input": text, "encoding_format": "base64"},
++                self.timeout)
++            if status == 200:
++                count = data["usage"]["prompt_tokens"]
++            else:
++                message = (data or {}).get("error", {}).get("message", "")
++                match = re.search(r"embedding input\[0\] has (\d+) tokens;", message)
++                if status != 400 or not match:
++                    raise RuntimeError(f"cannot obtain server token count: {status} {data}")
++                count = int(match.group(1))
++            self.cache[text] = count
++        return self.cache[text]
++
++
++def dot(a, b):
++    if len(a) != len(b):
++        raise ValueError("vector dimensions differ")
++    return math.fsum(x * y for x, y in zip(a, b))
++
++
++def ranking(query, candidates):
++    return sorted(((key, dot(query, vector)) for key, vector in candidates.items()),
++                  key=lambda item: (-item[1], item[0]))
++
++
++def retrieval_metrics(ranked_ids, relevant):
++    relevant = set(relevant)
++    if not relevant:
++        raise ValueError("query requires at least one relevant item")
++    first = next((i for i, key in enumerate(ranked_ids, 1) if key in relevant), None)
++    return {"recall_1": len(set(ranked_ids[:1]) & relevant) / len(relevant),
++            "recall_5": len(set(ranked_ids[:5]) & relevant) / len(relevant),
++            "recall_10": len(set(ranked_ids[:10]) & relevant) / len(relevant),
++            "mrr_10": 1 / first if first and first <= 10 else 0.0,
++            "rank": first}
++
++
++def paired_interval(differences, seed=42, draws=1000):
++    """Cluster bootstrap: resample source groups, retaining all their query rows."""
++    if len(differences) < 2:
++        return None  # One source cannot estimate between-source uncertainty.
++    groups = sorted(differences)
++    rng = random.Random(seed)
++    values = []
++    for _ in range(draws):
++        sampled = [x for key in rng.choices(groups, k=len(groups)) for x in differences[key]]
++        values.append(statistics.mean(sampled))
++    values.sort()
++    return [values[int(0.025 * (draws - 1))], values[int(0.975 * (draws - 1))]]
++
++
++def filler_words(filler, size, seed, draw, source=None):
++    offset = int.from_bytes(hashlib.sha256(source.encode()).digest()[:8], "big") if source else 0
++    rng = random.Random(seed + draw + offset)
++    sentences = " ".join(filler).split(". ")
++    return " ".join(rng.choice(sentences).rstrip(".") + "."
++                    for _ in range(size // 4 + 20)).split()
++
++
++def fit_words(tokenizer, words, budget, build=lambda s: s):
++    """Return a verified fitting prefix; token counts need not equal word counts."""
++    lo, hi = 0, len(words)
++    if tokenizer.count(build("")) > budget:
++        raise ValueError("required passage exceeds requested token budget")
++    while lo < hi:
++        mid = (lo + hi + 1) // 2
++        if tokenizer.count(build(" ".join(words[:mid]))) <= budget:
++            lo = mid
++        else:
++            hi = mid - 1
++    text = build(" ".join(words[:lo]))
++    if tokenizer.count(text) > budget:
++        raise AssertionError("fixture exceeds token budget")
++    return text, lo
++
++
++def chunks(text, cap, tokenizer, overlap=0.125):
++    """Whitespace chunks with approximate token overlap and exact upper bounds."""
++    words = text.split()
++    result, start = [], 0
++    while start < len(words):
++        chunk, used = fit_words(tokenizer, words[start:], cap)
++        if used == 0:
++            raise ValueError("a whitespace-delimited word exceeds chunk cap")
++        result.append(chunk)
++        if start + used == len(words):
++            break
++        target = int(cap * overlap)
++        # Keep a suffix whose *measured* tokens fit the overlap budget.
++        _, keep = fit_words(tokenizer, list(reversed(words[start:start + used])),
++                            target, lambda s: " ".join(reversed(s.split())))
++        start += max(1, used - keep)
++    return result
++
++
++class Runner:
++    def __init__(self, args, tokenizer, model, dims):
++        self.args, self.tokenizer, self.model, self.dims = args, tokenizer, model, dims
++        self.cache = {}
++        self.failures = []
++        self.rows = []
++        self.calls = 0
++        self.out = Path(args.out)
++        self.out.mkdir(parents=True, exist_ok=False)
++        self.cases = (self.out / "cases.jsonl").open("w", encoding="utf-8")
++
++    def record(self, **case):
++        self.cases.write(json.dumps(case, ensure_ascii=False, allow_nan=False) + "\n")
++        self.cases.flush()
++
++    def check(self, name, condition, **detail):
++        self.record(kind="correctness", name=name, passed=bool(condition), **detail)
++        print(("PASS " if condition else "FAIL ") + name, flush=True)
++        if not condition:
++            self.failures.append(name)
++
++    def request(self, texts):
++        status, raw, data = post_embedding(self.args.url,
++            {"model": self.model, "input": texts, "encoding_format": "base64"},
++            self.args.timeout)
++        counts = [self.tokenizer.count(s) for s in (texts if isinstance(texts, list) else [texts])]
++        self.calls += 1
++        self.record(kind="http", inputs=texts, token_counts=counts, status=status,
++                    response=data, response_bytes=len(raw))
++        if status == 200:
++            if data["model"] != self.model or data["usage"]["prompt_tokens"] != sum(counts):
++                raise AssertionError("model/token usage mismatch: use the server's matching GGUF")
++            items = data["data"]
++            if [x["index"] for x in items] != list(range(len(counts))):
++                raise AssertionError("embedding response indices/count differ")
++            for item in items:
++                v = decode_vector(item["embedding"], self.dims)
++                if not all(math.isfinite(x) for x in v) or abs(dot(v, v) - 1) > 2e-5:
++                    raise AssertionError("nonfinite or non-unit embedding")
++        return status, data
++
++    def embed(self, text):
++        if text not in self.cache:
++            started = time.perf_counter()
++            status, data = self.request(text)
++            if status != 200:
++                raise RuntimeError(f"embedding returned {status}: {data}")
++            self.cache[text] = decode_vector(data["data"][0]["embedding"], self.dims)
++            self.record(kind="timing", text_sha256=hashlib.sha256(text.encode()).hexdigest(),
++                        seconds=time.perf_counter() - started)
++        return self.cache[text]
++
++    def exact(self, n):
++        # Validate this fixture rather than assuming how the GGUF tokenizes it.
++        text = " x" * n
++        if self.tokenizer.count(text) != n:
++            raise ValueError("this tokenizer does not map repeated ' x' to one token; "
++                             "use --skip-cap and supply model-specific boundary fixtures")
++        return text
++
++    def correctness(self):
++        limit = min(self.args.cap, self.args.context)
++        for n in sorted({max(1, limit - 1), limit, limit + 1}):
++            status, data = self.request(self.exact(n))
++            self.check(f"boundary-{n}", status == (200 if n <= limit else 400)
++                       and (n <= limit or "data" not in data), status=status)
++        each = limit // 2 + 1
++        if each <= limit:
++            status, data = self.request([self.exact(each)] * 2)
++            self.check("cap-is-per-input", status == 200, status=status)
++        status, data = self.request([self.exact(limit), self.exact(limit + 1)])
++        self.check("mixed-batch-rejected", status == 400 and "data" not in data, status=status)
++
++    def tail(self):
++        if min(self.args.cap, self.args.context) < 2700:
++            self.record(kind="skip", name="tail-after-2560", reason="effective limit below 2700")
++            return
++        prefix = self.exact(2600)
++        a = prefix + " Cooking soup requires onions carrots and simmering broth." * 3
++        b = prefix + " Network routing requires packets switches and firewall configuration." * 3
++        if self.tokenizer.count(prefix) <= 2560:
++            raise AssertionError("tail fixture prefix is too short")
++        va, vb = self.embed(a), self.embed(b)
++        self.check("tail-after-2560-contributes", va != vb,
++                   distance=math.sqrt(math.fsum((x-y)**2 for x, y in zip(va, vb))))
++        # Ordinary repeated space-prefixed words permit a multiset-controlled permutation.
++        first = " kitchen" * 50 + prefix
++        last = prefix + " kitchen" * 50
++        if self.tokenizer.count(first) != self.tokenizer.count(last):
++            raise AssertionError("position fixtures have unequal token counts")
++        self.record(kind="fixture_assumption", name="position-token-multiset",
++                    note="Repeated space-prefixed words; token IDs are not exposed by HTTP.")
++        distance = math.sqrt(math.fsum((x-y)**2 for x, y in zip(self.embed(first), self.embed(last))))
++        self.check("mean-is-position-invariant", distance <= 1e-5, distance=distance)
++
++    def synthetic(self):
++        samples = [
++            ("network", "Network routers forward packets between subnets. A firewall filters incoming connections using security rules.", "How does a router forward network packets?", "What directs traffic between separate computer networks?"),
++            ("bread", "Bread dough rises because yeast ferments sugars and releases carbon dioxide. Kneading develops gluten for structure.", "Why does yeast make bread dough rise?", "What creates gas bubbles in a loaf before baking?"),
++            ("battery", "A lithium battery stores energy through reversible chemical reactions. Excessive heat accelerates degradation and shortens its useful life.", "How does heat affect lithium battery degradation?", "Why does a rechargeable cell wear out faster at high temperature?"),
++            ("garden", "Tomato plants need sunlight and well drained soil. Consistent watering prevents stress while mulch reduces evaporation from the roots.", "Why use mulch when watering tomato plants?", "What keeps moisture around vegetable roots from escaping?"),
++            ("database", "A database index speeds up lookups by storing ordered keys. Additional indexes consume disk space and increase the cost of writes.", "How do database indexes affect writes and lookups?", "What is the storage tradeoff for faster record searches?"),
++            ("telescope", "A telescope collects light using a lens or mirror. A larger aperture gathers more light and improves observation of faint stars.", "How does telescope aperture affect faint stars?", "Why can a wider astronomical instrument reveal dimmer objects?"),
++        ]
++        filler = ("The committee reviewed the annual schedule and arranged another meeting. "
++                  "Visitors followed the marked walkway past the exhibition building. "
++                  "The delivery arrived on Tuesday with boxes and printed forms. "
++                  "A report described seasonal attendance and routine maintenance. ").split()
++        baseline = {key: self.embed(passage) for key, passage, _, _ in samples}
++        queries = [(key, category, self.embed(q)) for key, _, lex, para in samples
++                   for category, q in [("lexical", lex), ("paraphrase", para)]]
++        for size in self.args.sizes:
++            for draw in range(self.args.draws):
++                shared_words = filler_words(filler, size, self.args.seed, draw)
++                for position in ["start", "middle", "end"]:
++                    vectors, controls, texts = {}, {}, {}
++                    for key, passage, _, _ in samples:
++                        words = (filler_words(filler, size, self.args.seed, draw, key)
++                                 if self.args.independent_filler else shared_words)
++                        def build(s, passage=passage):
++                            w = s.split(); mid = len(w)//2
++                            return {"start": passage + " " + s,
++                                    "middle": " ".join(w[:mid]) + " " + passage + " " + " ".join(w[mid:]),
++                                    "end": s + " " + passage}[position]
++                        text, _ = fit_words(self.tokenizer, words, size, build)
++                        texts[key] = text
++                        vectors[key] = self.embed(text)
++                        # Replace it with unrelated prose; enforce equal total token counts.
++                        replacement, _ = fit_words(self.tokenizer, words,
++                                                   self.tokenizer.count(passage))
++                        control = text.replace(passage, replacement, 1)
++                        target = self.tokenizer.count(text)
++                        if self.tokenizer.count(control) > target:
++                            control, _ = fit_words(self.tokenizer, control.split(), target)
++                        for _ in range(16):
++                            delta = target - self.tokenizer.count(control)
++                            if delta == 0:
++                                break
++                            if delta < 0:
++                                raise ValueError("matched control padding overshot token count")
++                            control += " x" * delta
++                        if self.tokenizer.count(control) != target:
++                            raise ValueError("could not construct token-matched paired control")
++                        controls[key] = self.embed(control)
++                    for key, category, query in queries:
++                        ranked = ranking(query, vectors)
++                        metrics = retrieval_metrics([x[0] for x in ranked], [key])
++                        positive = dot(query, vectors[key])
++                        row = dict(suite="synthetic", chunk_max_tokens=size, draw=draw,
++                            position=position, source_id=key, query_category=category,
++                            actual_tokens=self.tokenizer.count(texts[key]),
++                            passage_tokens=self.tokenizer.count(next(s[1] for s in samples if s[0] == key)),
++                            positive_cosine=positive,
++                            margin=positive-max(score for doc, score in ranked if doc != key),
++                            incremental_score=positive-dot(query, controls[key]),
++                            passage_similarity=dot(vectors[key], baseline[key]), **metrics)
++                        self.rows.append(row)
++                        self.record(kind="retrieval", candidates=ranked, **row)
++                    print(f"synthetic size={size} draw={draw} position={position}", flush=True)
++        print("Synthetic filler is deliberately controlled; use --corpus for cap selection.", flush=True)
++
++    def corpus(self, path):
++        data = json.loads(Path(path).read_text())
++        documents = {x["id"]: x["text"] for x in data["documents"]}
++        if len(documents) != len(data["documents"]) or not documents:
++            raise ValueError("document IDs must be unique and nonempty")
++        self.record(kind="corpus", dataset=data)
++        queries = data["queries"]
++        if not queries or len({q["id"] for q in queries}) != len(queries):
++            raise ValueError("queries must be nonempty with unique IDs")
++        for q in queries:
++            if not q["relevant"] or not set(q["relevant"]) <= documents.keys():
++                raise ValueError("query relevance labels must reference existing documents")
++        # Queries sharing a relevant source stay together in the bootstrap.
++        connected = {key: key for key in documents}
++        def root(key):
++            while connected[key] != key:
++                key = connected[key]
++            return key
++        for q in queries:
++            for key in q["relevant"][1:]:
++                connected[root(key)] = root(q["relevant"][0])
++        for size in self.args.sizes:
++            candidates, parents = {}, {}
++            started = time.perf_counter()
++            for doc_id, text in documents.items():
++                for index, chunk in enumerate(chunks(text, size, self.tokenizer)):
++                    key = f"{doc_id}:{index:08d}"
++                    candidates[key] = self.embed(chunk)
++                    parents[key] = doc_id
++                    self.record(kind="chunk", chunk_max_tokens=size, chunk_id=key,
++                                source_id=doc_id, text=chunk, tokens=self.tokenizer.count(chunk))
++            index_seconds = time.perf_counter() - started
++            for q in queries:
++                query = self.embed(q["text"])
++                started = time.perf_counter()
++                ranked = ranking(query, candidates)
++                unique = list(dict.fromkeys(parents[key] for key, _ in ranked))
++                search_seconds = time.perf_counter() - started
++                row = dict(suite="corpus", chunk_max_tokens=size,
++                    query_id=q["id"], source_id=root(q["relevant"][0]),
++                    query_category=q.get("category", "unspecified"),
++                    vector_count=len(candidates), vector_bytes=len(candidates)*self.dims*4,
++                    index_seconds=index_seconds, search_seconds=search_seconds,
++                    **retrieval_metrics(unique, q["relevant"]))
++                self.rows.append(row)
++                self.record(kind="retrieval", candidates=ranked, parents=parents, **row)
++            print(f"corpus size={size} vectors={len(candidates)}", flush=True)
++
++    def finish(self):
++        fields = sorted({k for row in self.rows for k in row})
++        with (self.out / "metrics.csv").open("w", newline="") as out:
++            writer = csv.DictWriter(out, fields)
++            writer.writeheader(); writer.writerows(self.rows)
++        grouped = defaultdict(list)
++        for row in self.rows:
++            grouped[(row["suite"], row["chunk_max_tokens"], row["query_category"])].append(row)
++        summary = []
++        for (suite, size, category), rows in sorted(grouped.items()):
++            record = dict(suite=suite, chunk_max_tokens=size, query_category=category, cases=len(rows))
++            for metric in ["recall_1", "recall_5", "recall_10", "mrr_10", "margin", "incremental_score"]:
++                values = [r[metric] for r in rows if metric in r]
++                if values:
++                    record[metric] = statistics.mean(values)
++            baseline = [r for r in self.rows if r["suite"] == suite
++                        and r["chunk_max_tokens"] == max(self.args.sizes)
++                        and r["query_category"] == category]
++            def identity(row):
++                return (row.get("query_id"), row["source_id"], row.get("draw"), row.get("position"))
++            reference = {identity(r): r for r in baseline}
++            for metric in ["recall_5", "mrr_10"]:
++                differences = defaultdict(list)
++                for row in rows:
++                    base = reference.get(identity(row))
++                    if base is not None:
++                        differences[row["source_id"]].append(row[metric] - base[metric])
++                record[metric + "_difference_ci95_vs_largest"] = paired_interval(
++                    differences, self.args.seed)
++            summary.append(record)
++        with (self.out / "summary.json").open("w") as out:
++            json.dump(dict(correctness_failures=self.failures, http_requests=self.calls,
++                           quality=summary, recommendation=None,
++                           note="No automatic cap recommendation. CIs compare paired source clusters to the largest size; synthetic topics are only a demonstration. Corpus metrics are document-level, not answer-span recall."),
++                      out, indent=2, allow_nan=False)
++        self.cases.close()
++        return 1 if self.failures else 0
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--url", default="http://127.0.0.1:8000")
++    parser.add_argument("--out", required=True, help="new output directory (never overwritten)")
++    parser.add_argument("--sizes", default="256,512,1024,2048,4096,8192")
++    parser.add_argument("--cap", type=int, default=8192, help="server's configured cap")
++    parser.add_argument("--context", type=int, default=32768, help="server's actual context")
++    parser.add_argument("--draws", type=int, default=5)
++    parser.add_argument("--independent-filler", action="store_true",
++                        help="use independent filler per document instead of a shared background")
++    parser.add_argument("--seed", type=int, default=42)
++    parser.add_argument("--timeout", type=float, default=300)
++    parser.add_argument("--skip-cap", action="store_true")
++    parser.add_argument("--skip-synthetic", action="store_true")
++    parser.add_argument("--skip-tail", action="store_true")
++    parser.add_argument("--corpus", help="JSON with documents and labelled queries (see docs)")
++    args = parser.parse_args()
++    try:
++        args.sizes = sorted(set(map(int, args.sizes.split(","))))
++        if not args.sizes or min(args.sizes) < 1 or min(args.cap, args.context, args.draws) < 1:
++            parser.error("sizes, cap, context and draws must be positive")
++        if max(args.sizes) > min(args.cap, args.context):
++            parser.error("sizes must fit both cap and context")
++        model, dims = discover_embedding_model(args.url, args.timeout)
++        tokenizer = Tokenizer(args.url, model, args.timeout)
++        runner = Runner(args, tokenizer, model, dims)
++        manifest = dict(arguments=vars(args), model_id=model, dimensions=dims,
++                        dataset_sha256=(hashlib.sha256(Path(args.corpus).read_bytes()).hexdigest()
++                                        if args.corpus else None),
++                        synthetic_is_demonstration=True,
++                        boundary_configuration_is_user_declared=True,
++                        token_count_source="server usage / explicit overflow errors",
++                        token_ids_independently_verified=False)
++        (runner.out / "manifest.json").write_text(json.dumps(manifest, indent=2))
++        try:
++            if not args.skip_cap:
++                runner.correctness()
++            if not args.skip_tail:
++                runner.tail()
++            if not args.skip_synthetic:
++                runner.synthetic()
++            if args.corpus:
++                runner.corpus(args.corpus)
++        except Exception as exc:
++            runner.failures.append(str(exc))
++            runner.record(kind="error", message=str(exc))
++            raise
++        finally:
++            status = runner.finish()
++        print(f"Saved {runner.out}; correctness failures: {len(runner.failures)}")
++        return status
++    except (ValueError, OSError, RuntimeError, AssertionError) as exc:
++        print(f"evaluation failed: {exc}", file=sys.stderr)
++        return 1
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/tests/test_embedding_evaluation.py b/tests/test_embedding_evaluation.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..76e870a264b78f8e0ec1e116d330a1a40ec76296
+--- /dev/null
++++ b/tests/test_embedding_evaluation.py
+@@ -0,0 +1,145 @@
++#!/usr/bin/env python3
++"""Model-free correctness tests for the live evaluation runner."""
++import base64
++import json
++from pathlib import Path
++import struct
++import tempfile
++from types import SimpleNamespace
++import unittest
++from unittest.mock import patch
++
++import run_embedding_evaluation as evaluation
++
++
++class WordTokenizer:
++    def count(self, text):
++        return len(text.split())
++
++    def ids(self, text):
++        return text.split()
++
++
++class EvaluationTests(unittest.TestCase):
++    def runner(self, directory):
++        args = SimpleNamespace(out=str(Path(directory) / 'results'),
++            url='http://unused', timeout=1, cap=8, context=16, sizes=[2, 4], seed=42)
++        return evaluation.Runner(args, WordTokenizer(), 'model', 2)
++
++    def test_http_token_counts_include_rejected_inputs(self):
++        calls = []
++        def post(url, payload, timeout):
++            calls.append(payload["input"])
++            if payload["input"] == "too long":
++                return 400, b"", {"error": {"message":
++                    "embedding input[0] has 8193 tokens; expected 1..8192"}}
++            return 200, b"", {"usage": {"prompt_tokens": 2}}
++        with patch.object(evaluation, "post_embedding", post):
++            tokenizer = evaluation.Tokenizer("http://unused", "model", 1)
++            self.assertEqual(tokenizer.count("hello world"), 2)
++            self.assertEqual(tokenizer.count("hello world"), 2)
++            self.assertEqual(tokenizer.count("too long"), 8193)
++            self.assertEqual(tokenizer.count(""), 0)
++        self.assertEqual(calls, ["hello world", "too long"])
++
++    def test_independent_filler_is_seeded_and_keeps_length_prefix(self):
++        filler = "First topic has several words. Second subject has different words. Third subject is different again.".split()
++        a = evaluation.filler_words(filler, 256, 42, 0, "a")
++        b = evaluation.filler_words(filler, 256, 42, 0, "b")
++        self.assertNotEqual(a, b)
++        self.assertEqual(a, evaluation.filler_words(filler, 256, 42, 0, "a"))
++        self.assertEqual(a, evaluation.filler_words(filler, 512, 42, 0, "a")[:len(a)])
++
++    def test_ranking_ties_and_multiple_relevant_documents(self):
++        ranked = evaluation.ranking((1, 0), {'z': (1, 0), 'a': (1, 0), 'b': (0, 1)})
++        self.assertEqual([key for key, _ in ranked], ['a', 'z', 'b'])
++        metrics = evaluation.retrieval_metrics(['a', 'z', 'b'], ['z', 'b'])
++        self.assertEqual(metrics['recall_1'], 0)
++        self.assertEqual(metrics['recall_5'], 1)
++        self.assertEqual(metrics['mrr_10'], 0.5)
++
++    def test_chunks_cover_source_and_enforce_limit(self):
++        text = ' '.join('w%d' % i for i in range(17))
++        chunks = evaluation.chunks(text, 4, WordTokenizer(), overlap=0.25)
++        self.assertTrue(all(0 < len(c.split()) <= 4 for c in chunks))
++        recovered = chunks[0].split()
++        for chunk in chunks[1:]:
++            words = chunk.split()
++            self.assertEqual(recovered[-1], words[0])
++            recovered += words[1:]
++        self.assertEqual(recovered, text.split())
++
++    def test_required_passage_cannot_be_silently_truncated(self):
++        with self.assertRaises(ValueError):
++            evaluation.fit_words(WordTokenizer(), ['filler'], 1,
++                                 lambda s: 'required passage ' + s)
++
++    def test_bootstrap_requires_multiple_sources_and_is_repeatable(self):
++        self.assertIsNone(evaluation.paired_interval({'a': [0.1]}))
++        data = {'a': [-0.1, 0], 'b': [0.2], 'c': [0.1, 0.3]}
++        self.assertEqual(evaluation.paired_interval(data), evaluation.paired_interval(data))
++        self.assertEqual(evaluation.paired_interval({'a': [0], 'b': [0]}), [0, 0])
++
++    def fake_http(self, cap, usage_offset=0):
++        def post(url, payload, timeout):
++            inputs = payload['input']
++            if isinstance(inputs, str):
++                inputs = [inputs]
++            counts = [len(s.split()) for s in inputs]
++            if any(n > cap for n in counts):
++                data = {'error': {'message': 'input cap'}}
++                return 400, json.dumps(data).encode(), data
++            vector = base64.b64encode(struct.pack('<2f', 1, 0)).decode()
++            data = {'model': 'model', 'usage': {'prompt_tokens': sum(counts) + usage_offset},
++                    'data': [{'index': i, 'embedding': vector} for i in range(len(inputs))]}
++            return 200, json.dumps(data).encode(), data
++        return post
++
++    def test_boundary_batch_checks_and_artifacts(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            runner = self.runner(tmp)
++            with patch.object(evaluation, 'post_embedding', self.fake_http(8)):
++                runner.correctness()
++            self.assertEqual(runner.finish(), 0)
++            report = json.loads((runner.out / 'summary.json').read_text())
++            self.assertEqual(report['correctness_failures'], [])
++            self.assertEqual(report['http_requests'], 5)
++            self.assertTrue((runner.out / 'cases.jsonl').read_text())
++
++    def test_old_server_that_accepts_over_cap_is_detected(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            runner = self.runner(tmp)
++            with patch.object(evaluation, 'post_embedding', self.fake_http(100)):
++                runner.correctness()
++            self.assertEqual(runner.finish(), 1)
++            self.assertIn('boundary-9', runner.failures)
++            self.assertIn('mixed-batch-rejected', runner.failures)
++
++    def test_wrong_gguf_usage_fails(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            runner = self.runner(tmp)
++            try:
++                with patch.object(evaluation, 'post_embedding', self.fake_http(8, 1)):
++                    with self.assertRaisesRegex(AssertionError, 'usage mismatch'):
++                        runner.embed('some text')
++            finally:
++                runner.finish()
++
++    def test_corpus_ranks_parents_once_and_exports_metrics(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            runner = self.runner(tmp)
++            dataset = {'documents': [{'id': 'a', 'text': 'cat cat cat cat cat'},
++                                     {'id': 'b', 'text': 'dog dog dog dog dog'}],
++                       'queries': [{'id': 'q1', 'text': 'cat', 'relevant': ['a']},
++                                   {'id': 'q2', 'text': 'dog', 'relevant': ['b']}]}
++            path = Path(tmp) / 'corpus.json'
++            path.write_text(json.dumps(dataset))
++            runner.embed = lambda text: (1, 0) if 'cat' in text else (0, 1)
++            runner.corpus(path)
++            self.assertTrue(all(row['recall_1'] == 1 for row in runner.rows))
++            self.assertEqual(runner.finish(), 0)
++            self.assertTrue((runner.out / 'metrics.csv').read_text())
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tests/test_server_embeddings.py b/tests/test_server_embeddings.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..76cc38b8c8db511cd43f0f188359143ffff12f7c
+--- /dev/null
++++ b/tests/test_server_embeddings.py
+@@ -0,0 +1,244 @@
++#!/usr/bin/env python3
++"""Live parity check for ds4-server /v1/embeddings encoding formats.
++
++Runs against a live server (see --url) and proves:
++  * the SDK-default body (encoding_format "base64", which the official
++    OpenAI Python SDK always sends) returns 200,
++  * the base64 payload is little-endian float32 and decodes to exactly
++    the float-mode vector (bit-for-bit),
++  * a 3-item batch keeps indices 0..2 with per-item vectors,
++  * usage is identical in both modes,
++  * "FLOAT" is rejected with 400 and the exact legacy message,
++  * the base64 response body is smaller than the float body.
++
++The embedding model id embeds a GGUF hash plus feature suffixes, so it is
++discovered from GET /v1/models (the entry carrying embedding_dimensions),
++never hardcoded.
++
++Stdlib only (urllib, json, base64, struct); not wired into `make test`.
++"""
++
++import argparse
++import base64
++import json
++import struct
++import sys
++import time
++import urllib.error
++import urllib.request
++
++
++def get_json(url, path, timeout):
++    req = urllib.request.Request(url.rstrip("/") + path)
++    with urllib.request.urlopen(req, timeout=timeout) as response:
++        return json.loads(response.read())
++
++
++def post_embedding(url, payload, timeout):
++    """POST one /v1/embeddings body; return (status, raw_bytes, parsed_json).
++
++    The raw bytes are returned so callers can compare response sizes; the
++    parsed JSON is None when the body is not valid JSON.
++    """
++    body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
++    req = urllib.request.Request(
++        url.rstrip("/") + "/v1/embeddings",
++        data=body,
++        headers={"Content-Type": "application/json"},
++        method="POST",
++    )
++    try:
++        with urllib.request.urlopen(req, timeout=timeout) as response:
++            raw = response.read()
++            return response.status, raw, json.loads(raw)
++    except urllib.error.HTTPError as exc:
++        detail = exc.read()
++        try:
++            parsed = json.loads(detail)
++        except ValueError:
++            parsed = None
++        return exc.code, detail, parsed
++
++
++def discover_embedding_model(url, timeout, attempts=30, interval=5.0):
++    """Return (model_id, dims) from GET /v1/models — never hardcoded.
++
++    The embedding model id contains a background-computed model hash, so the
++    /v1/models entry only appears once that hash finishes (minutes for large
++    ggufs).  Poll for it instead of failing on the first listing.
++    """
++    last = []
++    for _ in range(attempts):
++        models = get_json(url, "/v1/models", timeout)
++        last = models.get("data") or []
++        for entry in last:
++            dims = entry.get("embedding_dimensions")
++            if dims:
++                return entry["id"], int(dims)
++        time.sleep(interval)
++    raise RuntimeError(
++        "no /v1/models entry advertises embedding_dimensions after %d "
++        "attempts; listing: %s" % (attempts, [e.get("id") for e in last])
++    )
++
++
++def decode_vector(b64, dims):
++    """base64 -> little-endian float32 bytes -> python floats."""
++    raw = base64.b64decode(b64, validate=True)
++    if len(raw) != 4 * dims:
++        raise AssertionError(
++            "base64 vector is %d bytes, want %d" % (len(raw), 4 * dims)
++        )
++    return struct.unpack("<%df" % dims, raw)
++
++
++def float_bytes(values):
++    """Pack floats as little-endian float32 for a bit-for-bit comparison."""
++    return struct.pack("<%df" % len(values), *values)
++
++
++def main():
++    parser = argparse.ArgumentParser()
++    parser.add_argument("--url", default="http://127.0.0.1:8000")
++    parser.add_argument("--timeout", type=float, default=300.0)
++    args = parser.parse_args()
++
++    failures = []
++
++    def check(name, ok, detail=""):
++        if not ok:
++            failures.append(name)
++            print("FAIL %s %s" % (name, detail), file=sys.stderr)
++
++    model, dims = discover_embedding_model(args.url, args.timeout)
++
++    # Single input in both modes.
++    status_b64, raw_b64, data_b64 = post_embedding(
++        args.url,
++        {"model": model, "input": "Hello world", "encoding_format": "base64"},
++        args.timeout,
++    )
++    check("base64-status-200", status_b64 == 200, "status=%d" % status_b64)
++    status_f32, raw_f32, data_f32 = post_embedding(
++        args.url,
++        {"model": model, "input": "Hello world", "encoding_format": "float"},
++        args.timeout,
++    )
++    check("float-status-200", status_f32 == 200, "status=%d" % status_f32)
++    if status_b64 != 200 or status_f32 != 200:
++        print(
++            json.dumps(
++                {"status": "FAIL", "failures": failures}, sort_keys=True
++            )
++        )
++        return 1
++
++    item_b64 = data_b64["data"][0]
++    item_f32 = data_f32["data"][0]
++    check("shape-object-list", data_b64.get("object") == "list")
++    check("shape-model", data_b64.get("model") == model
++          and data_f32.get("model") == model)
++    check("index-0", item_b64.get("index") == 0 and item_f32.get("index") == 0)
++    check("b64-embedding-is-str", isinstance(item_b64.get("embedding"), str))
++    check("float-embedding-is-list",
++          isinstance(item_f32.get("embedding"), list))
++
++    # Decoded length must be exactly 4 x embedding_dimensions.
++    raw = base64.b64decode(item_b64["embedding"], validate=True)
++    check("b64-decoded-length", len(raw) == 4 * dims,
++          "len=%d want=%d" % (len(raw), 4 * dims))
++
++    # Bit-for-bit equality with the float-mode vector. %.9g round-trips
++    # float32 exactly, so repacking the parsed doubles as float32 recovers
++    # the original bits.
++    b64_values = decode_vector(item_b64["embedding"], dims)
++    float_values = item_f32["embedding"]
++    check("float-length", len(float_values) == dims,
++          "len=%d" % len(float_values))
++    check("b64-equals-float-bits",
++          float_bytes(b64_values) == float_bytes(float_values))
++
++    # Usage must be identical in both modes.
++    check("usage-identical", data_b64.get("usage") == data_f32.get("usage"),
++          "b64=%s float=%s" % (data_b64.get("usage"), data_f32.get("usage")))
++
++    # The base64 body must be smaller than the float body.
++    check("b64-body-smaller", len(raw_b64) < len(raw_f32),
++          "b64=%d float=%d" % (len(raw_b64), len(raw_f32)))
++
++    # A 3-item batch keeps indices 0..2 with per-item vectors.
++    inputs = ["alpha one", "beta two", "gamma three"]
++    status_b64b, raw_b64b, data_b64b = post_embedding(
++        args.url,
++        {"model": model, "input": inputs, "encoding_format": "base64"},
++        args.timeout,
++    )
++    status_f32b, raw_f32b, data_f32b = post_embedding(
++        args.url,
++        {"model": model, "input": inputs, "encoding_format": "float"},
++        args.timeout,
++    )
++    check("batch-status-200",
++          status_b64b == 200 and status_f32b == 200,
++          "b64=%d float=%d" % (status_b64b, status_f32b))
++    if status_b64b == 200 and status_f32b == 200:
++        check("batch-count",
++              len(data_b64b["data"]) == 3 and len(data_f32b["data"]) == 3)
++        check("batch-indices",
++              [d.get("index") for d in data_b64b["data"]] == [0, 1, 2])
++        per_item_ok = True
++        for i, (b64d, f32d) in enumerate(
++            zip(data_b64b["data"], data_f32b["data"])
++        ):
++            bv = decode_vector(b64d["embedding"], dims)
++            fv = f32d["embedding"]
++            if len(fv) != dims or float_bytes(bv) != float_bytes(fv):
++                per_item_ok = False
++                print("FAIL batch-item-%d vectors differ" % i, file=sys.stderr)
++        check("batch-per-item-vectors", per_item_ok)
++        # Per-item vectors are item-specific, not a shared vector.
++        check("batch-vectors-distinct",
++              len({d["embedding"] for d in data_b64b["data"]}) == 3)
++        check("batch-usage-identical",
++              data_b64b.get("usage") == data_f32b.get("usage"))
++
++    # Omitted encoding_format (raw client) still serves the float array,
++    # byte-compatible with the explicit float mode for the same input.
++    status_omitted, raw_omitted, data_omitted = post_embedding(
++        args.url, {"model": model, "input": "Hello world"}, args.timeout
++    )
++    check("omitted-status-200", status_omitted == 200,
++          "status=%d" % status_omitted)
++    if status_omitted == 200:
++        omitted_values = data_omitted["data"][0]["embedding"]
++        check("omitted-float-array",
++              isinstance(omitted_values, list)
++              and float_bytes(omitted_values) == float_bytes(float_values))
++
++    # Every other encoding_format value keeps the exact legacy 400.
++    status_bad, raw_bad, data_bad = post_embedding(
++        args.url,
++        {"model": model, "input": "Hello world", "encoding_format": "FLOAT"},
++        args.timeout,
++    )
++    check("FLOAT-status-400", status_bad == 400, "status=%d" % status_bad)
++    check("FLOAT-message",
++          isinstance(data_bad, dict)
++          and (data_bad.get("error") or {}).get("message")
++          == "only float encoding_format is supported",
++          "body=%s" % raw_bad[:200])
++
++    summary = {
++        "status": "PASS" if not failures else "FAIL",
++        "model": model,
++        "embedding_dimensions": dims,
++        "base64_body_bytes": len(raw_b64),
++        "float_body_bytes": len(raw_f32),
++        "failures": failures,
++    }
++    print(json.dumps(summary, sort_keys=True))
++    return 0 if not failures else 1
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
