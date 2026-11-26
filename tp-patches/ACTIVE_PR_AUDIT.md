@@ -1,5 +1,40 @@
 # PR status inventory
 
+## 24 November 2026 targeted follow-up
+
+Reviewed the current Qwen/vision leads and the new Qwen decode profiling issue.
+The local checkout remains pinned to `origin/main` at
+`b3f50180ec2c7324892be1f50bc83555ccb8d5e7`; a network `git ls-remote` check
+could not resolve GitHub, so a newer upstream main SHA could not be confirmed.
+The GitHub pages still show #1343, #1344 and #1345 open. No recipe code or pins
+were changed, and no tests or builds were run.
+
+- [#1343](https://github.com/antirez/ds4/pull/1343) is the strongest new
+  ds4-vision candidate. Its M5 Max GLM vision run reports 2,540–3,632 of about
+  3,600 prompt tokens reused after restart, with answers matching the right
+  images. This is a concrete repeated-prefill reduction, but Qwen, DeepSeek
+  vision and TP are explicitly untested. Its image-identity disk format and
+  live-cache changes overlap local #1322/#1323 adaptations and the local
+  multimodal safeguards; adapt and review those interactions before importing.
+- [#1344](https://github.com/antirez/ds4/pull/1344) addresses the Qwen image
+  LRU limit, but its 123.3 s → 0.4 s example changes `--ctx` from 32768 to
+  393216 and was run in a fork containing #1343 too. The cache budget reaches
+  6.2 GiB in that example. That result does not isolate #1344 or justify the
+  memory cost as a default; defer pending same-context measurements and a
+  bounded policy.
+- [Issue #1365](https://github.com/antirez/ds4/issues/1365) adds an M5 Max
+  Qwen3.8 per-kernel decode profile, but no implementation patch. The issue
+  estimates limited bandwidth headroom, finds dense GEMVs near bandwidth
+  saturation, and reports forced MTP depth 3 slower than auto at temperature
+  1. The n-gram proposal remains simulation-only; no new code candidate.
+- [#1345](https://github.com/antirez/ds4/pull/1345) targets V4.1 resumable
+  prefill checkpoints rather than Qwen or vision. Its cache-reuse opportunity
+  is plausible but it is not a kernel-performance result; defer from this
+  focused pass.
+
+Next candidate to revisit: #1343, after reconciling its checkpoint identity
+format with the local image-cache adaptations. #1344 is not ready for import.
+
 ## 23 November 2026 targeted follow-up
 
 Checked current GitHub pages for the highest-value Qwen Metal and vision
@@ -15,20 +50,42 @@ is indicated by this fetch.
 
 | PR / issue | GitHub now | Local state and decision |
 | --- | --- | --- |
-| [#1184](https://github.com/antirez/ds4/pull/1184) | **closed 19 November, withdrawn by author; not merged** | Still a meaningful M4 Metal gap: the active rebuilt tree has no M4 device predicate for the PR's Qwen dispatch gates. The PR reports M4 Max Qwen Q4/Q2 decode +9.9%/+7.3% and prefill +9.1%/+10.8% (2K–64K mean); it also reports V4 Flash decode +2.7%. The author says some pieces were fixed upstream, so do not revive the full three-commit head blindly. Isolate the remaining Qwen gates and validate on M4; M5 independent testing was flat. |
+| [#1184](https://github.com/antirez/ds4/pull/1184) | **closed 19 November, withdrawn by author; not merged** | Selective M4 Qwen gates are already present in the active recipe tree (including MXFP4 specialization, Q4_K decode dispatch, HC reuse and MoE tile policies), but the current tree has since diverged and also includes newer M6/legacy tuning. The remaining PR hunks do not apply cleanly; do not replay the withdrawn three-commit head over them. Keep #1184 as partially represented and revisit the remaining M4 gates with runtime validation on M4. Independent M5 testing was flat. Performance evidence below. |
 | [#1343](https://github.com/antirez/ds4/pull/1343) | **open** | Still absent as a full image-identity disk-cache path. The local #1322 adaptation only enables cache use for image requests; it does not persist/reload image-conditioned checkpoints. PR evidence shows thousands of prompt tokens reused after restart, a request-latency opportunity rather than a kernel-throughput result. Reconcile image identity, nonce normalization and local cache safeguards before importing. |
 | [#1344](https://github.com/antirez/ds4/pull/1344) | **open** | Still absent. Addresses Qwen/GLM vision re-encoding after the current small RAM cache evicts conversation images. The PR's very large cache budget is ctx-dependent (576 MiB at default context, 1.6 GiB at 100K in its example); reported latency also changes context between A/B, so size and speed benefit are not isolated. Require same-context A/B plus memory-pressure and multi-session checks. |
-| [#1278](https://github.com/antirez/ds4/pull/1278) | **open; its `origin/pr/1278` branch was pruned** | Missing locally and now the strongest measured ds4-vision workflow lead. Its PR comment reports 1 image/request at about 40 s/image versus 24 images in one request at 2.7 s/image (about 15× better per-image throughput). That result supports the batch client and batching workflow; it does not isolate the separate persistent embedding-cache gain. The PR stacks on #1276/#1277, so reconcile dependencies and local image changes before porting. |
-| [issue #1365](https://github.com/antirez/ds4/issues/1365) | **open issue, not a PR** | New M5 Max Qwen3.8 decode profiling, not an available patch. Its in-situ data puts the measured run at about 70% of best memory bandwidth, with only 1.3–1.4× theoretical headroom; forced MTP depth 3 is −2.5% at temperature 1, while auto is +5% on a small synthetic sample. Concurrent weight prefetch tested negative. Treat n-gram speculation as a +5–10% simulation estimate only; the author has not proposed code. |
+| [#1278](https://github.com/antirez/ds4/pull/1278) | **open; its `origin/pr/1278` branch was pruned** | **partial-local:** added an image-only batch client as recipe step 9. It omits #1276 per-image budget fields and #1277 video handling to match the current server parser; its 1024-token/image estimate only sizes request packs. The persistent disk cache remains absent. Performance evidence below. |
+| [issue #1365](https://github.com/antirez/ds4/issues/1365) | **open issue, not a PR** | New M5 Max Qwen3.8 decode profiling, not an available patch. Forced MTP depth 3 is −2.5% at temperature 1, while auto is +5% on a small synthetic sample. Concurrent weight prefetch tested negative. Treat n-gram speculation as a +5–10% simulation estimate only; the author has not proposed code. Performance evidence below. |
 
-No candidate was imported and the recipe pins were not changed. The best next
-performance investigations are a selective #1184 Qwen M4 gate port if M4 is a
-target machine, and #1278's vision batching workflow. Keep the batch-client
-throughput claim separate from the persistent-cache benefit. #1343 is a
-correctness-backed repeated-request/restart latency opportunity; #1344 needs
-controlled memory and same-context timing before adoption. The user's fetch
-confirms the pinned `origin/main`; the recipe itself rebuilt successfully from
-its pinned refs.
+### Performance follow-up
+
+- [#1184](https://github.com/antirez/ds4/pull/1184) — **closed / M4-only candidate**;
+  PR-reported M4 Max mean across 2K–64K: Qwen Q4 decode +9.9% and prefill
+  +9.1%; Qwen Q2 decode +7.3% and prefill +10.8%; V4 Flash 0731 decode
+  +2.7%. The withdrawn series is not a clean local import; hardware validation
+  on M4 is still needed. An independent M5 Qwen run measured −0.09%, within
+  noise, so do not generalize the gain beyond M4.
+- [#1278](https://github.com/antirez/ds4/pull/1278) — **open / partial-local**;
+  PR-reported image workflow: about 40 s/image with one image per request
+  versus 2.7 s/image with 24 images per request (about 15× higher per-image
+  throughput). Model, hardware and quantization were not specified in this
+  result. It measures request batching, not the persistent image-cache code;
+  reproduce on the target vision model and compare output quality before
+  treating the rate as expected locally.
+- [issue #1365](https://github.com/antirez/ds4/issues/1365) — **open issue,
+  profiling only**; M5 Max, third-party mixed Q8/Q4 Qwen3.8 quant, 1K context.
+  At temp 1, auto MTP reports +5% and forced depth 3 −2.5% over no MTP from
+  four synthetic prompts (pooled n=14). The proposed n-gram drafter's +5–10%
+  is simulation-only; no patch or real implementation benchmark exists.
+
+The image-only #1278 batch client is now the final recipe step; the disk-cache
+engine changes remain unimported. No engine files were changed. The remaining
+performance candidate is reconciling #1184 Qwen M4 gates that are not yet represented;
+several are already present in the recipe tree, while the remaining hunks conflict
+with newer tuning. Revisit with M4 runtime validation. Keep the #1278 batch-client throughput claim separate from the
+persistent-cache benefit. #1343 is a correctness-backed repeated-request/restart
+latency opportunity; #1344 needs controlled memory and same-context timing
+before adoption. The user's fetch confirms the pinned `origin/main`; no tests
+or builds were run for this import while the engine is running.
 
 ## 19 November 2026 live review
 
@@ -154,7 +211,7 @@ different bases, models and hardware must not be added together.
   decode 48 -> 54-56 t/s versus that PR's main baseline; prefill regresses
   4-7% above about 14K. Some local prefetch/tuning overlaps exist. Hold a
   wholesale import; isolate missing kernels and evaluate long-prompt cost.
-- [#1184](https://github.com/antirez/ds4/pull/1184), open / **not-applied**:
+- [#1184](https://github.com/antirez/ds4/pull/1184), closed / **partial-local**:
   M4 Max, Qwen Q4/Q2, reported prefill +9.1/+10.8%, decode +9.9/+7.3%
   over main; V4 Flash 0731 decode +2.7%. Hardware-specific gate tuning,
   not demonstrated on this M5 Max. No urgent M5 import; test on M4 if targeted.
@@ -292,7 +349,7 @@ GitHub PR listing fetched 31 October 2026. Window: updated since 24 October 2026
 | [#1285](https://github.com/antirez/ds4/pull/1285) | open | **not-applied** | 2026-10-29T16:52 | `ff7f29d99216` | Outside current recipe | metal: bf16 V4.1 index cache with tensor score path |
 | [#1298](https://github.com/antirez/ds4/pull/1298) | open | **not-applied** | 2026-10-29T16:51 | `b097ea846eea` | Outside current recipe | Add opt-in V4.1 decode timing breakdown (DS4_V41_STEP_TIMING, DS4_V41_LAYER_TIMING) |
 | [#1273](https://github.com/antirez/ds4/pull/1273) | open | **not-applied** | 2026-10-29T16:29 | `c46467b689c9` | Outside current recipe | v4.1 vision: require the sidecar to match the language checkpoint's revision |
-| [#1184](https://github.com/antirez/ds4/pull/1184) | open | **not-applied** | 2026-10-29T03:32 | `2c0d1efc96ff` | Outside current recipe; see Qwen performance ledger below. | Enable measured M4 Metal choices: Qwen decode +7% to +10%, prefill +9% to +11%, V4 Flash decode +2.7% |
+| [#1184](https://github.com/antirez/ds4/pull/1184) | closed | **partial-local** | 2026-10-29T03:32 | `2c0d1efc96ff` | Several Qwen M4 gates are present; remaining upstream hunks conflict with newer tuning. | Enable measured M4 Metal choices: Qwen decode +7% to +10%, prefill +9% to +11%, V4 Flash decode +2.7% |
 | [#1300](https://github.com/antirez/ds4/pull/1300) | open | **not-applied** | 2026-10-29T03:15 | `d625411c8398` | Outside current recipe | docs: add Jetson AGX Thor platform guide |
 | [#1275](https://github.com/antirez/ds4/pull/1275) | open | **not-applied** | 2026-10-28T17:25 | `3537409478ff` | Outside current recipe | server: advertise the image modality in /v1/models |
 | [#1278](https://github.com/antirez/ds4/pull/1278) | open | **not-applied** | 2026-10-28T17:25 | `deb67646769e` | Outside current recipe | server: persistent vision embedding cache; tools: batch vision client |
@@ -406,7 +463,7 @@ them together unless the source measured them cumulatively.
 - [#1289](https://github.com/antirez/ds4/pull/1289) — **open / not-applied**;
   DeepSeek V4 CUDA on RTX 3090. The PR reports 1.02→10.35–11.74 TG t/s and
   byte-exact output; its 15-commit bundle needs component-level reproduction.
-- [#1184](https://github.com/antirez/ds4/pull/1184) — **open / not-applied**;
+- [#1184](https://github.com/antirez/ds4/pull/1184) — **closed / partial-local**;
   its separate V4 Flash 0731 Q2 result on one M4 Max is +2.7% TG over the
   2K–64K sweep. This same PR's Qwen results are listed below.
 - [#1279](https://github.com/antirez/ds4/pull/1279) and
@@ -437,7 +494,7 @@ them together unless the source measured them cumulatively.
   within variation; a separate M6 Q2 SSD report gives PP +16–25%, with TG not
   stated. These do not define one expected gain for the locally adapted head;
   local real-model performance comparisons remain pending.
-- [#1184](https://github.com/antirez/ds4/pull/1184) — **open / not-applied**;
+- [#1184](https://github.com/antirez/ds4/pull/1184) — **closed / partial-local**;
   one M4 Max, mean over a 2K–64K context sweep: Q4 PP/TG +9.1%/+9.9% and Q2
   PP/TG +10.8%/+7.3%. With embedded MTP, reported TG gains are Q4 +9.2–9.4%
   and Q2 +4.7–5.0%. These are relative-only, one-host results; absolute t/s
