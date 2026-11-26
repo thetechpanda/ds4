@@ -1,7 +1,7 @@
 {
   "version": 1,
   "base": "b3f50180ec2c7324892be1f50bc83555ccb8d5e7",
-  "target_tree": "797c6029f85b90ce06241571db74082ce92138cd",
+  "target_tree": "ad3256bb6aaadd16277c1eef05eb3df9d85e267a",
   "steps": [
     {
       "kind": "local",
@@ -74,6 +74,14 @@
       "file": "0008-add-native-embeddings.patch",
       "sha256": "0e82d5909b21b4d34a3d4471f74575319dc4fa996f65a4386d63e472a3fbf754",
       "tree": "797c6029f85b90ce06241571db74082ce92138cd"
+    },
+    {
+      "kind": "local",
+      "role": "feature",
+      "reason": "Add an image-only batch client for higher vision request throughput",
+      "file": "0009-add-vision-batch-client.patch",
+      "sha256": "a82b578e2d19c92784f66fc814b65f3cecb029db89d9c3abb2b6ca91866754df",
+      "tree": "ad3256bb6aaadd16277c1eef05eb3df9d85e267a"
     }
   ],
   "tracked_heads": {
