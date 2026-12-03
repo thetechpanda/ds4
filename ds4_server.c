@@ -807,6 +807,7 @@ typedef struct {
     chat_msg *v;
     int len;
     int cap;
+    bool top_level_system;
 } chat_msgs;
 
 /* Normalized image markers retain their positions so literal text cannot
@@ -990,6 +991,16 @@ static void chat_msgs_push(chat_msgs *msgs, chat_msg msg) {
         msgs->v = xrealloc(msgs->v, (size_t)msgs->cap * sizeof(msgs->v[0]));
     }
     msgs->v[msgs->len++] = msg;
+}
+
+/* The Anthropic system field and Responses instructions precede history.
+ * Keep them distinguishable from system messages inside a tool continuation. */
+static void chat_msgs_prepend_system(chat_msgs *msgs, char *content) {
+    chat_msg msg = {.role = xstrdup("system"), .content = content};
+    chat_msgs_push(msgs, msg);
+    memmove(msgs->v + 1, msgs->v, (size_t)(msgs->len - 1) * sizeof(msgs->v[0]));
+    msgs->v[0] = msg;
+    msgs->top_level_system = true;
 }
 
 static void tool_schema_order_free(tool_schema_order *o) {
@@ -1941,17 +1952,16 @@ static bool parse_schema_properties(const char *json, tool_schema_order *order) 
     return *p == '}';
 }
 
-static void tool_schema_orders_add_json_wire(tool_schema_orders *orders,
-                                             const char *json,
-                                             const char *namespace,
-                                             const char *wire_name,
-                                             bool responses_tool_search) {
-    if (!orders || !json) return;
+static tool_schema_order parse_tool_schema_order(const char *json,
+                                                 const char *namespace,
+                                                 const char *wire_name,
+                                                 bool responses_tool_search) {
+    tool_schema_order order = {0};
+    if (!json) return order;
     const char *p = json;
     json_ws(&p);
-    if (*p != '{') return;
+    if (*p != '{') return order;
     p++;
-    tool_schema_order order = {0};
     json_ws(&p);
     while (*p && *p != '}') {
         char *key = NULL;
@@ -1988,19 +1998,73 @@ static void tool_schema_orders_add_json_wire(tool_schema_orders *orders,
         if (namespace && namespace[0]) order.namespace = xstrdup(namespace);
         if (wire_name && wire_name[0]) order.wire_name = xstrdup(wire_name);
         order.responses_tool_search = responses_tool_search;
-        tool_schema_orders_push(orders, order);
-        memset(&order, 0, sizeof(order));
+        return order;
     }
 done:
     tool_schema_order_free(&order);
+    return order;
 }
 
+#ifdef DS4_SERVER_TEST
 static void tool_schema_orders_add_json(tool_schema_orders *orders, const char *json) {
-    tool_schema_orders_add_json_wire(orders, json, NULL, NULL, false);
+    tool_schema_order order = parse_tool_schema_order(json, NULL, NULL, false);
+    if (order.name) tool_schema_orders_push(orders, order);
+}
+#endif
+
+typedef struct {
+    char *json;
+    tool_schema_order order;
+} tool_definition;
+
+typedef struct {
+    tool_definition *v;
+    size_t len;
+    size_t cap;
+} tool_definitions;
+
+static void tool_definitions_push(tool_definitions *defs, char *json,
+                                  const char *namespace, const char *wire_name,
+                                  bool responses_tool_search) {
+    if (defs->len == defs->cap) {
+        defs->cap = defs->cap ? defs->cap * 2 : 8;
+        defs->v = xrealloc(defs->v, defs->cap * sizeof(defs->v[0]));
+    }
+    defs->v[defs->len++] = (tool_definition){
+        .json = json,
+        .order = parse_tool_schema_order(json, namespace, wire_name, responses_tool_search),
+    };
 }
 
-static bool append_responses_namespace_tool_schemas(buf *schemas,
-                                                    tool_schema_orders *orders,
+static void tool_definitions_free(tool_definitions *defs) {
+    for (size_t i = 0; i < defs->len; i++) {
+        free(defs->v[i].json);
+        tool_schema_order_free(&defs->v[i].order);
+    }
+    free(defs->v);
+}
+
+static int compare_optional_tool_names(const char *a, const char *b) {
+    return strcmp(a ? a : "", b ? b : "");
+}
+
+static int compare_tool_definitions(const void *a, const void *b) {
+    const tool_definition *left = a;
+    const tool_definition *right = b;
+    int cmp = compare_optional_tool_names(left->order.name, right->order.name);
+    if (cmp) return cmp;
+    /* Definitions sharing a prompt name must also choose metadata in a fixed
+     * order. Namespaces and hosted tools can share the same schema bytes. */
+    cmp = strcmp(left->json, right->json);
+    if (cmp) return cmp;
+    cmp = compare_optional_tool_names(left->order.namespace, right->order.namespace);
+    if (cmp) return cmp;
+    cmp = compare_optional_tool_names(left->order.wire_name, right->order.wire_name);
+    if (cmp) return cmp;
+    return (int)left->order.responses_tool_search - (int)right->order.responses_tool_search;
+}
+
+static bool append_responses_namespace_tool_schemas(tool_definitions *defs,
                                                     const char *raw) {
     const char *p = raw;
     json_ws(&p);
@@ -2061,11 +2125,9 @@ static bool append_responses_namespace_tool_schemas(buf *schemas,
         char *schema =
             responses_namespace_function_schema_from_tool(tool_raw, name, &wire_name);
         if (schema) {
-            append_raw_json_line(schemas, schema);
-            tool_schema_orders_add_json_wire(orders, schema, name, wire_name, false);
+            tool_definitions_push(defs, schema, name, wire_name, false);
             appended = true;
         }
-        free(schema);
         free(wire_name);
         free(tool_raw);
         json_ws(&tp);
@@ -2085,7 +2147,9 @@ done:
  * prompt wants one raw function schema per line, so unwrap OpenAI tools and keep
  * already-direct schemas unchanged. Responses can additionally group tools in a
  * namespace item; those are flattened for DSML prompt rendering while preserving
- * their client-facing name and namespace for response output. */
+ * their client-facing name and namespace for response output. Sort the flattened
+ * set before emitting schemas so client tool-list permutations reuse the same
+ * KV prefix. Parameter declaration order within each tool remains meaningful. */
 static bool parse_tools_value(const char **p, char **out, tool_schema_orders *orders) {
     json_ws(p);
     if (json_lit(p, "null")) {
@@ -2094,7 +2158,7 @@ static bool parse_tools_value(const char **p, char **out, tool_schema_orders *or
     }
     if (**p != '[') return false;
     (*p)++;
-    buf schemas = {0};
+    tool_definitions defs = {0};
 
     json_ws(p);
     while (**p && **p != ']') {
@@ -2102,21 +2166,16 @@ static bool parse_tools_value(const char **p, char **out, tool_schema_orders *or
         if (!json_raw_value(p, &raw)) goto bad;
         char *function = openai_function_schema_from_tool(raw);
         if (function) {
-            append_raw_json_line(&schemas, function);
-            tool_schema_orders_add_json(orders, function);
-        } else if (!append_responses_namespace_tool_schemas(&schemas, orders, raw)) {
+            tool_definitions_push(&defs, function, NULL, NULL, false);
+        } else if (!append_responses_namespace_tool_schemas(&defs, raw)) {
             char *special = responses_special_schema_from_tool(raw);
             if (special) {
-                append_raw_json_line(&schemas, special);
-                tool_schema_orders_add_json_wire(orders, special,
-                                                 NULL, NULL, true);
+                tool_definitions_push(&defs, special, NULL, NULL, true);
             } else {
-                append_raw_json_line(&schemas, raw);
-                tool_schema_orders_add_json(orders, raw);
+                tool_definitions_push(&defs, raw, NULL, NULL, false);
+                raw = NULL;
             }
-            free(special);
         }
-        free(function);
         free(raw);
         json_ws(p);
         if (**p == ',') (*p)++;
@@ -2124,10 +2183,21 @@ static bool parse_tools_value(const char **p, char **out, tool_schema_orders *or
     }
     if (**p != ']') goto bad;
     (*p)++;
+    if (defs.len > 1) qsort(defs.v, defs.len, sizeof(defs.v[0]), compare_tool_definitions);
+    buf schemas = {0};
+    for (size_t i = 0; i < defs.len; i++) {
+        tool_definition *def = &defs.v[i];
+        append_raw_json_line(&schemas, def->json);
+        if (orders && def->order.name) {
+            tool_schema_orders_push(orders, def->order);
+            def->order = (tool_schema_order){0};
+        }
+    }
+    tool_definitions_free(&defs);
     *out = buf_take(&schemas);
     return true;
 bad:
-    buf_free(&schemas);
+    tool_definitions_free(&defs);
     return false;
 }
 
@@ -3347,6 +3417,14 @@ static bool role_is_user_like(const char *role) {
     return !strcmp(role, "user") || !strcmp(role, "tool") || !strcmp(role, "function");
 }
 
+static int chat_last_input_index(const chat_msgs *msgs) {
+    for (int i = msgs ? msgs->len - 1 : -1; i >= 0; i--) {
+        const char *role = msgs->v[i].role;
+        if (role_is_user_like(role) || (i > 0 && role_is_system(role))) return i;
+    }
+    return -1;
+}
+
 static bool chat_history_uses_tool_context(const chat_msgs *msgs,
                                            const char *tool_schemas) {
     if (tool_schemas && tool_schemas[0]) return true;
@@ -3372,83 +3450,73 @@ static bool chat_last_assistant_replays_reasoning(const chat_msgs *msgs) {
     return false;
 }
 
-static char *render_deepseek_chat_prompt_text(const chat_msgs *msgs, const char *tool_schemas,
-                                              const tool_schema_orders *tool_orders,
-                                              ds4_think_mode think_mode) {
-    (void)tool_orders;
-    const bool think = ds4_think_mode_enabled(think_mode);
-    const bool tool_context = chat_history_uses_tool_context(msgs, tool_schemas);
-    int last_user_idx = -1;
-    buf system = {0};
-    /* Render tool schemas before the client system content so
-     * --kv-cache-boundary-trim-tokens chops a dynamic tail from the client
-     * message instead of the much larger tool-schema region. */
-    if (tool_schemas && tool_schemas[0]) {
-        append_tools_prompt_text(&system, tool_schemas, false);
-    }
-    for (int i = 0; i < msgs->len; i++) {
-        const chat_msg *m = &msgs->v[i];
-        if (!role_is_system(m->role)) continue;
-        if (system.len) buf_puts(&system, "\n\n");
-        buf_put_content(&system, m->content);
-    }
-    for (int i = 0; i < msgs->len; i++) {
-        const chat_msg *m = &msgs->v[i];
-        if (role_is_user_like(m->role)) last_user_idx = i;
-    }
-
-    buf out = {0};
-    buf_puts(&out, "<｜begin▁of▁sentence｜>");
-    if (think_mode == DS4_THINK_MAX) buf_puts(&out, ds4_think_max_prefix());
-    buf_puts(&out, system.ptr ? system.ptr : "");
-
+static void append_deepseek_conversation(buf *out, const chat_msgs *msgs, int start,
+                                          bool think, bool keep_reasoning) {
+    const int last_input = think && !keep_reasoning ? chat_last_input_index(msgs) : -1;
     bool pending_assistant = false;
     bool pending_tool_result = false;
-    for (int i = 0; i < msgs->len; i++) {
+    for (int i = start; msgs && i < msgs->len; i++) {
         const chat_msg *m = &msgs->v[i];
         if (role_is_system(m->role)) {
-            continue;
+            /* V4 has no system role token. Its encoder uses bare system text. */
+            if (pending_assistant) buf_puts(out, "\n\n");
+            buf_put_content(out, m->content);
+            pending_assistant = true;
+            pending_tool_result = false;
         } else if (!strcmp(m->role, "user")) {
-            buf_puts(&out, "<｜User｜>");
-            buf_put_content(&out, m->content);
+            buf_puts(out, "<｜User｜>");
+            buf_put_content(out, m->content);
             pending_assistant = true;
             pending_tool_result = false;
         } else if (!strcmp(m->role, "tool") || !strcmp(m->role, "function")) {
-            if (!pending_tool_result) buf_puts(&out, "<｜User｜>");
-            buf_puts(&out, "<tool_result>");
-            append_tool_result_content(&out, m->content);
-            buf_puts(&out, "</tool_result>");
+            if (!pending_tool_result) buf_puts(out, "<｜User｜>");
+            buf_puts(out, "<tool_result>");
+            append_tool_result_content(out, m->content);
+            buf_puts(out, "</tool_result>");
             pending_assistant = true;
             pending_tool_result = true;
         } else if (!strcmp(m->role, "assistant")) {
             if (pending_assistant) {
-                buf_puts(&out, "<｜Assistant｜>");
-                if (think) {
-                    if (tool_context || i > last_user_idx) {
-                        buf_puts(&out, "<think>");
-                        buf_put_content(&out, m->reasoning);
-                        buf_puts(&out, "</think>");
-                    } else {
-                        buf_puts(&out, "</think>");
-                    }
-                } else {
-                    buf_puts(&out, "</think>");
+                buf_puts(out, "<｜Assistant｜>");
+                if (think && (keep_reasoning || i > last_input)) {
+                    buf_puts(out, "<think>");
+                    buf_put_content(out, m->reasoning);
                 }
+                buf_puts(out, "</think>");
             }
-            buf_put_assistant_content(&out, m->content);
-            append_dsml_tool_calls_text(&out, &m->calls, false);
-            buf_puts(&out, "<｜end▁of▁sentence｜>");
+            buf_put_assistant_content(out, m->content);
+            append_dsml_tool_calls_text(out, &m->calls, false);
+            buf_puts(out, "<｜end▁of▁sentence｜>");
             pending_assistant = false;
             pending_tool_result = false;
         }
     }
-
     if (pending_assistant) {
-        buf_puts(&out, "<｜Assistant｜>");
-        buf_puts(&out, think ? "<think>" : "</think>");
+        buf_puts(out, "<｜Assistant｜>");
+        buf_puts(out, think ? "<think>" : "</think>");
     }
+}
 
-    buf_free(&system);
+static char *render_deepseek_chat_prompt_text(const chat_msgs *msgs, const char *tool_schemas,
+                                              const tool_schema_orders *tool_orders,
+                                              ds4_think_mode think_mode) {
+    (void)tool_orders;
+    buf out = {0};
+    buf_puts(&out, "<｜begin▁of▁sentence｜>");
+    if (think_mode == DS4_THINK_MAX) buf_puts(&out, ds4_think_max_prefix());
+    const size_t system_start = out.len;
+    /* Render tools before client system text so boundary trimming can remove
+     * a dynamic system tail without sacrificing the tool-schema region. */
+    if (tool_schemas && tool_schemas[0]) {
+        append_tools_prompt_text(&out, tool_schemas, false);
+    }
+    int start = 0;
+    while (msgs && start < msgs->len && role_is_system(msgs->v[start].role)) {
+        if (out.len > system_start) buf_puts(&out, "\n\n");
+        buf_put_content(&out, msgs->v[start++].content);
+    }
+    append_deepseek_conversation(&out, msgs, start, ds4_think_mode_enabled(think_mode),
+                                 chat_history_uses_tool_context(msgs, tool_schemas));
     return buf_take(&out);
 }
 
@@ -3490,18 +3558,55 @@ static void append_glm_assistant_message_prefix(buf *out,
     }
 }
 
+static void append_glm_system_message(buf *out, const chat_msg *m) {
+    buf_puts(out, "<|system|>");
+    buf_put_content(out, m->content);
+}
+
+static void append_glm_conversation(buf *out, const chat_msgs *msgs, int start,
+                                     const tool_schema_orders *tool_orders,
+                                     bool think, bool keep_reasoning) {
+    const int last_input = think && !keep_reasoning ? chat_last_input_index(msgs) : -1;
+    bool pending_assistant = false;
+    bool observation_open = false;
+    for (int i = start; msgs && i < msgs->len; i++) {
+        const chat_msg *m = &msgs->v[i];
+        if (role_is_system(m->role)) {
+            append_glm_system_message(out, m);
+            observation_open = false;
+            pending_assistant = true;
+        } else if (chat_msg_is_glm_tool_result(m)) {
+            if (!observation_open) buf_puts(out, "<|observation|>");
+            append_glm_tool_result_message(out, m);
+            observation_open = true;
+            pending_assistant = true;
+        } else if (!strcmp(m->role, "user")) {
+            observation_open = false;
+            buf_puts(out, "<|user|>");
+            buf_put_content(out, m->content);
+            pending_assistant = true;
+        } else if (!strcmp(m->role, "assistant")) {
+            observation_open = false;
+            buf_puts(out, "<|assistant|>");
+            append_glm_assistant_message_prefix(
+                out, m, think && (keep_reasoning || i > last_input));
+            append_trimmed_assistant_text(out, m->content);
+            append_tool_calls_text_for_syntax(out, SERVER_MODEL_SYNTAX_GLM,
+                                              &m->calls, tool_orders);
+            pending_assistant = false;
+        }
+    }
+    if (pending_assistant) {
+        buf_puts(out, "<|assistant|>");
+        buf_puts(out, think ? "<think>" : "<think></think>");
+    }
+}
+
 static char *render_glm_chat_prompt_text(const chat_msgs *msgs,
                                          const char *tool_schemas,
                                          const tool_schema_orders *tool_orders,
                                          ds4_think_mode think_mode) {
     const bool think = ds4_think_mode_enabled(think_mode);
-    const bool tool_context = chat_history_uses_tool_context(msgs, tool_schemas);
-    int last_user_idx = -1;
-    for (int i = 0; msgs && i < msgs->len; i++) {
-        const chat_msg *m = &msgs->v[i];
-        if (role_is_user_like(m->role)) last_user_idx = i;
-    }
-
     buf out = {0};
     buf_puts(&out, "[gMASK]<sop>");
     if (think) {
@@ -3518,48 +3623,12 @@ static char *render_glm_chat_prompt_text(const chat_msgs *msgs,
         }
         buf_free(&tools);
     }
-    for (int i = 0; msgs && i < msgs->len; i++) {
-        const chat_msg *m = &msgs->v[i];
-        if (!role_is_system(m->role)) continue;
-        buf_puts(&out, "<|system|>");
-        buf_put_content(&out, m->content);
+    int start = 0;
+    while (msgs && start < msgs->len && role_is_system(msgs->v[start].role)) {
+        append_glm_system_message(&out, &msgs->v[start++]);
     }
-
-    bool pending_assistant = false;
-    bool observation_open = false;
-    for (int i = 0; msgs && i < msgs->len; i++) {
-        const chat_msg *m = &msgs->v[i];
-        if (role_is_system(m->role)) {
-            observation_open = false;
-            continue;
-        } else if (chat_msg_is_glm_tool_result(m)) {
-            if (!observation_open) buf_puts(&out, "<|observation|>");
-            append_glm_tool_result_message(&out, m);
-            observation_open = true;
-            pending_assistant = true;
-        } else if (!strcmp(m->role, "user")) {
-            observation_open = false;
-            buf_puts(&out, "<|user|>");
-            buf_put_content(&out, m->content);
-            pending_assistant = true;
-        } else if (!strcmp(m->role, "assistant")) {
-            observation_open = false;
-            (void)pending_assistant;
-            buf_puts(&out, "<|assistant|>");
-            append_glm_assistant_message_prefix(
-                &out, m, think && (tool_context || i > last_user_idx));
-            append_trimmed_assistant_text(&out, m->content);
-            append_tool_calls_text_for_syntax(&out, SERVER_MODEL_SYNTAX_GLM,
-                                              &m->calls, tool_orders);
-            pending_assistant = false;
-        }
-    }
-
-    if (pending_assistant) {
-        buf_puts(&out, "<|assistant|>");
-        buf_puts(&out, think ? "<think>" : "<think></think>");
-    }
-
+    append_glm_conversation(&out, msgs, start, tool_orders, think,
+                            chat_history_uses_tool_context(msgs, tool_schemas));
     return buf_take(&out);
 }
 
@@ -3847,13 +3916,18 @@ static void append_qwen_generation_prompt(buf *out, bool think) {
                         : "<|im_start|>assistant\n<think>\n\n</think>\n\n");
 }
 
+static void append_qwen_system_message(buf *out, const chat_msg *m) {
+    buf_puts(out, "<|im_start|>system\n");
+    append_trimmed_text(out, m->content);
+    buf_puts(out, "<|im_end|>\n");
+}
+
 static void append_qwen_conversation(buf *out, const chat_msgs *msgs, int start,
                                      const tool_schema_orders *tool_orders, bool think) {
     bool pending_assistant = false;
     bool tool_open = false;
     for (int i = start; msgs && i < msgs->len; i++) {
         const chat_msg *m = &msgs->v[i];
-        if (role_is_system(m->role)) continue;
         if (chat_msg_is_glm_tool_result(m)) {
             if (!tool_open) buf_puts(out, "<|im_start|>user");
             append_qwen_tool_result_message(out, m);
@@ -3865,7 +3939,10 @@ static void append_qwen_conversation(buf *out, const chat_msgs *msgs, int start,
             buf_puts(out, "<|im_end|>\n");
             tool_open = false;
         }
-        if (!strcmp(m->role, "user")) {
+        if (role_is_system(m->role)) {
+            append_qwen_system_message(out, m);
+            pending_assistant = true;
+        } else if (!strcmp(m->role, "user")) {
             buf_puts(out, "<|im_start|>user\n");
             append_trimmed_text(out, m->content);
             buf_puts(out, "<|im_end|>\n");
@@ -3887,11 +3964,9 @@ static char *render_qwen_chat_prompt_text(const chat_msgs *msgs,
     const char *effort = think ? ds4_qwen4_reasoning_effort_text(think_mode) : NULL;
     const bool have_tools = tool_schemas && tool_schemas[0];
     buf system = {0};
-    for (int i = 0; msgs && i < msgs->len; i++) {
-        const chat_msg *m = &msgs->v[i];
-        if (!role_is_system(m->role)) continue;
-        if (system.len) buf_puts(&system, "\n\n");
-        append_trimmed_text(&system, m->content);
+    int start = 0;
+    if (msgs && msgs->len > 0 && role_is_system(msgs->v[0].role)) {
+        append_trimmed_text(&system, msgs->v[start++].content);
     }
     buf out = {0};
     if (have_tools || system.len || effort) {
@@ -3913,7 +3988,10 @@ static char *render_qwen_chat_prompt_text(const chat_msgs *msgs,
         buf_puts(&out, "<|im_end|>\n");
     }
     buf_free(&system);
-    append_qwen_conversation(&out, msgs, 0, tool_orders, think);
+    while (msgs && start < msgs->len && role_is_system(msgs->v[start].role)) {
+        append_qwen_system_message(&out, &msgs->v[start++]);
+    }
+    append_qwen_conversation(&out, msgs, start, tool_orders, think);
     return buf_take(&out);
 }
 
@@ -4147,90 +4225,17 @@ done:
  * replay/live-KV boundary. */
 static char *render_deepseek_live_tool_tail(const chat_msgs *msgs, int start,
                                             ds4_think_mode think_mode) {
-    const bool think = ds4_think_mode_enabled(think_mode);
     buf out = {0};
-
-    bool pending_assistant = false;
-    bool pending_tool_result = false;
-    for (int i = start; msgs && i < msgs->len; i++) {
-        const chat_msg *m = &msgs->v[i];
-        if (role_is_system(m->role)) {
-            continue;
-        } else if (!strcmp(m->role, "user")) {
-            buf_puts(&out, "<｜User｜>");
-            buf_put_content(&out, m->content);
-            pending_assistant = true;
-            pending_tool_result = false;
-        } else if (!strcmp(m->role, "tool") || !strcmp(m->role, "function")) {
-            if (!pending_tool_result) buf_puts(&out, "<｜User｜>");
-            buf_puts(&out, "<tool_result>");
-            append_tool_result_content(&out, m->content);
-            buf_puts(&out, "</tool_result>");
-            pending_assistant = true;
-            pending_tool_result = true;
-        } else if (!strcmp(m->role, "assistant")) {
-            if (pending_assistant) {
-                buf_puts(&out, "<｜Assistant｜>");
-                if (think) {
-                    buf_puts(&out, "<think>");
-                    buf_put_content(&out, m->reasoning);
-                    buf_puts(&out, "</think>");
-                } else {
-                    buf_puts(&out, "</think>");
-                }
-            }
-            buf_put_assistant_content(&out, m->content);
-            append_dsml_tool_calls_text(&out, &m->calls, false);
-            buf_puts(&out, "<｜end▁of▁sentence｜>");
-            pending_assistant = false;
-            pending_tool_result = false;
-        }
-    }
-
-    if (pending_assistant) {
-        buf_puts(&out, "<｜Assistant｜>");
-        buf_puts(&out, think ? "<think>" : "</think>");
-    }
+    append_deepseek_conversation(&out, msgs, start, ds4_think_mode_enabled(think_mode), true);
     return buf_take(&out);
 }
 
 static char *render_glm_live_tool_tail(const chat_msgs *msgs, int start,
                                        const tool_schema_orders *tool_orders,
                                        ds4_think_mode think_mode) {
-    const bool think = ds4_think_mode_enabled(think_mode);
     buf out = {0};
-    bool pending_assistant = false;
-    bool observation_open = false;
-    for (int i = start; msgs && i < msgs->len; i++) {
-        const chat_msg *m = &msgs->v[i];
-        if (role_is_system(m->role)) {
-            observation_open = false;
-            continue;
-        } else if (chat_msg_is_glm_tool_result(m)) {
-            if (!observation_open) buf_puts(&out, "<|observation|>");
-            append_glm_tool_result_message(&out, m);
-            observation_open = true;
-            pending_assistant = true;
-        } else if (!strcmp(m->role, "user")) {
-            observation_open = false;
-            buf_puts(&out, "<|user|>");
-            buf_put_content(&out, m->content);
-            pending_assistant = true;
-        } else if (!strcmp(m->role, "assistant")) {
-            observation_open = false;
-            buf_puts(&out, "<|assistant|>");
-            append_glm_assistant_message_prefix(&out, m, think);
-            append_trimmed_assistant_text(&out, m->content);
-            append_tool_calls_text_for_syntax(&out, SERVER_MODEL_SYNTAX_GLM,
-                                              &m->calls, tool_orders);
-            pending_assistant = false;
-        }
-    }
-
-    if (pending_assistant) {
-        buf_puts(&out, "<|assistant|>");
-        buf_puts(&out, think ? "<think>" : "<think></think>");
-    }
+    append_glm_conversation(&out, msgs, start, tool_orders,
+                            ds4_think_mode_enabled(think_mode), true);
     return buf_take(&out);
 }
 
@@ -4481,15 +4486,20 @@ static void responses_prepare_live_continuation(server *s, request *r,
                                                 const char *tool_schemas) {
     if (!r || r->api != API_RESPONSES || !msgs || msgs->len == 0) return;
 
-    /* User messages queued after tool results are part of the new suffix.
-     * Keep them in the renderer, outside the remembered parent comparison. */
+    /* Queued user and system messages belong to the new suffix. Only
+     * the top-level instructions stay outside the conversation history. */
+    const int first = msgs->top_level_system ? 1 : 0;
     int tool_end = msgs->len;
-    while (tool_end > 0 && !strcmp(msgs->v[tool_end - 1].role, "user"))
+    while (tool_end > first) {
+        const char *role = msgs->v[tool_end - 1].role;
+        if (strcmp(role, "user") && !role_is_system(role)) break;
         tool_end--;
+    }
     int tail_start = tool_end;
-    while (tail_start > 0) {
-        const chat_msg *m = &msgs->v[tail_start - 1];
-        if (strcmp(m->role, "tool") && strcmp(m->role, "function")) break;
+    while (tail_start > first) {
+        const char *role = msgs->v[tail_start - 1].role;
+        if (strcmp(role, "tool") && strcmp(role, "function") &&
+            !role_is_system(role)) break;
         tail_start--;
     }
     if (tail_start == tool_end) {
@@ -4502,12 +4512,13 @@ static void responses_prepare_live_continuation(server *s, request *r,
     }
 
     int anchor = -1;
-    if (tail_start > 0) {
+    if (tail_start > first) {
         const chat_msg *assistant = &msgs->v[tail_start - 1];
         if (strcmp(assistant->role, "assistant") || assistant->calls.len == 0)
             return;
         anchor = tail_start - 1;
     }
+    if (anchor < 0 && first > 0) return;
     if (anchor >= 0) {
         r->full_input_key = render_tool_flow_key(r->model_syntax, msgs,
                                                  tool_schemas, &r->tool_orders,
@@ -4613,15 +4624,17 @@ static void anthropic_prepare_live_continuation(server *s, request *r,
                                                 const char *tool_schemas) {
     if (!r || r->api != API_ANTHROPIC || !msgs || msgs->len == 0) return;
 
-    int tail_end = msgs->len;
-    while (tail_end > 0 && role_is_system(msgs->v[tail_end - 1].role)) tail_end--;
-    int tail_start = tail_end;
-    while (tail_start > 0 &&
-           anthropic_msg_is_tool_result_tail(&msgs->v[tail_start - 1]))
-    {
+    const int first = msgs->top_level_system ? 1 : 0;
+    int tool_end = msgs->len;
+    while (tool_end > first && role_is_system(msgs->v[tool_end - 1].role))
+        tool_end--;
+    int tail_start = tool_end;
+    while (tail_start > first) {
+        const chat_msg *m = &msgs->v[tail_start - 1];
+        if (!anthropic_msg_is_tool_result_tail(m) && !role_is_system(m->role)) break;
         tail_start--;
     }
-    if (tail_start == tail_end) {
+    if (tail_start == tool_end) {
         /* No tool-result tail: not a continuation, but this request may still
          * generate the next frontier, so remember its canonical full input. */
         r->full_input_key = render_tool_flow_key(r->model_syntax, msgs,
@@ -4630,23 +4643,21 @@ static void anthropic_prepare_live_continuation(server *s, request *r,
         return;
     }
 
-    /* The tool results replay the assistant tool_use turn only when that turn
-     * is still present. Without it, only a tail with no preceding conversation
-     * is results-only. The trailing system message stays part of the parent view because the parser
-     * appends it there, exactly as the frontier request carried it. */
+    /* Without the assistant tool_use turn, only a tail with no preceding
+     * conversation is results-only. Keep the top-level system in full parent keys. */
     int anchor = -1;
-    if (tail_start > 0 && !strcmp(msgs->v[tail_start - 1].role, "assistant") &&
+    if (tail_start > first && !strcmp(msgs->v[tail_start - 1].role, "assistant") &&
         msgs->v[tail_start - 1].calls.len > 0)
     {
         anchor = tail_start - 1;
     }
-    if (anchor < 0 && tail_start > 0) return;
+    if (anchor < 0 && tail_start > first) return;
     if (anchor >= 0) {
         r->full_input_key = render_tool_flow_key(r->model_syntax, msgs,
                                                  tool_schemas, &r->tool_orders,
                                                  r->think_mode, &r->full_input_images);
         r->tool_parent_key = render_tool_parent_key(r->model_syntax, msgs,
-                                                    anchor, tail_start, tail_end,
+                                                    anchor, tail_start, msgs->len,
                                                     tool_schemas, &r->tool_orders,
                                                     r->think_mode, &r->tool_parent_images);
     } else {
@@ -5047,17 +5058,8 @@ static bool parse_anthropic_request(ds4_engine *e, server *s, const char *body, 
         return false;
     }
     if (system && system[0]) {
-        chat_msg msg = {0};
-        msg.role = xstrdup("system");
-        msg.content = system;
+        chat_msgs_prepend_system(&msgs, system);
         system = NULL;
-        chat_msgs_push(&msgs, msg);
-        if (r->model_syntax == SERVER_MODEL_SYNTAX_DEEPSEEK41) {
-            /* This is the API's initial system prompt, not a later system
-             * turn, which V4.1 preserves at its original history position. */
-            memmove(msgs.v + 1, msgs.v, (size_t)(msgs.len - 1) * sizeof(msgs.v[0]));
-            msgs.v[0] = msg;
-        }
     }
     r->has_tools = tool_schemas && tool_schemas[0] && !tool_choice_none;
     if (!got_thinking && model_alias_disables_thinking(r->model)) thinking_enabled = false;
@@ -6064,21 +6066,9 @@ static bool parse_responses_request(ds4_engine *e, server *s, const char *body, 
         request_free(r);
         return false;
     }
-    /* instructions in the Responses API replaces any system message — for Codex
-     * it carries the full agent system prompt. Prepend it so render produces a
-     * standard system+chat layout. */
     if (instructions && instructions[0]) {
-        chat_msg msg = {0};
-        msg.role = xstrdup("system");
-        msg.content = instructions;
+        chat_msgs_prepend_system(&msgs, instructions);
         instructions = NULL;
-        /* Insert at the head so it precedes the conversation. */
-        chat_msgs_push(&msgs, msg);
-        if (msgs.len > 1) {
-            chat_msg tmp = msgs.v[msgs.len - 1];
-            for (int i = msgs.len - 1; i > 0; i--) msgs.v[i] = msgs.v[i - 1];
-            msgs.v[0] = tmp;
-        }
     }
     buf combined_tool_schemas = {0};
     if (tool_schemas && tool_schemas[0]) buf_puts(&combined_tool_schemas, tool_schemas);
@@ -18437,13 +18427,7 @@ static void prepare_qwen_anthropic_turn(request *r, const char *messages_json,
     chat_msgs msgs = {0};
     bool ok = parse_anthropic_messages(&p, &msgs);
     TEST_ASSERT(ok && msgs.len > 0);
-    if (system && system[0]) {
-        /* The parser appends the effective system text after the messages. */
-        chat_msg msg = {0};
-        msg.role = xstrdup("system");
-        msg.content = xstrdup(system);
-        chat_msgs_push(&msgs, msg);
-    }
+    if (system && system[0]) chat_msgs_prepend_system(&msgs, xstrdup(system));
     anthropic_prepare_live_continuation(NULL, r, &msgs, tool_schemas);
     chat_msgs_free(&msgs);
 }
@@ -18641,8 +18625,8 @@ static void test_slot_probe_tool_parent_guard(void) {
             request_free(&replay);
         }
 
-        /* Ordinary user input without a result must not acquire an ID tier.
-         * Nor may a suffix hide a later assistant turn or changed system. */
+        /* Ordinary input and a replayed assistant turn cannot use the ID
+         * tier. A new system turn is valid when it stays in the suffix. */
         buf_printf(&in, "[%s,%s,%s]", sys_pi, user_list, notification);
         prepare_qwen_responses_turn(&replay, in.ptr, tools_a);
         buf_free(&in);
@@ -18656,8 +18640,9 @@ static void test_slot_probe_tool_parent_guard(void) {
                        pending, result, barriers[i], notification);
             prepare_qwen_responses_turn(&replay, in.ptr, tools_a);
             buf_free(&in);
-            TEST_ASSERT(replay.responses_live_call_ids.len == 0);
-            TEST_ASSERT(probe_qwen_tool_replay(&s, &slot, &replay).kind == REUSE_NONE);
+            TEST_ASSERT(replay.responses_live_call_ids.len == (int)i);
+            TEST_ASSERT(probe_qwen_tool_replay(&s, &slot, &replay).kind ==
+                        (i ? REUSE_RESPONSES_TOOL_OUTPUT : REUSE_NONE));
             request_free(&replay);
         }
 
@@ -18827,7 +18812,7 @@ static void test_slot_probe_tool_parent_guard(void) {
         request_free(&frontier);
     }
 
-    /* --- Anthropic: the effective system text trails the tool results. --- */
+    /* Anthropic keeps top-level system text in the parent key. */
     {
         server_slot slot = {0};
         slot.session = ds4_session_new_test_checkpoint(ckpt_tok, 10);
@@ -18855,9 +18840,7 @@ static void test_slot_probe_tool_parent_guard(void) {
         TEST_ASSERT(frontier.full_input_key != NULL);
         publish_qwen_tool_frontier(&s, &slot, &frontier, true, "toolu_live");
 
-        /* Unchanged parent plus the trailing system message: the effective
-         * system text must be part of the parent key, not dropped with the
-         * tool-result tail. */
+        /* An unchanged top-level system prompt reproduces the saved parent. */
         buf_printf(&in, "[%s,%s,%s]", user_list_anthropic,
                    pending_anthropic_reformatted, result_anthropic);
         request replay;
@@ -18871,7 +18854,7 @@ static void test_slot_probe_tool_parent_guard(void) {
                     REUSE_ANTHROPIC_TOOL_OUTPUT);
         request_free(&replay);
 
-        /* System text rewritten: the trailing system still proves a parent. */
+        /* Changing the top-level system prompt changes the parent key. */
         buf_printf(&in, "[%s,%s,%s]", user_list_anthropic,
                    pending_anthropic, result_anthropic);
         prepare_qwen_anthropic_turn(&replay, in.ptr, "You are terse.", tools_a);
@@ -21203,6 +21186,33 @@ static void test_render_chat_prompt_text_renders_tools_before_system(void) {
     chat_msgs_free(&msgs);
 }
 
+static void test_system_turn_order(void) {
+    const server_model_syntax syntaxes[] = {
+        SERVER_MODEL_SYNTAX_DEEPSEEK, SERVER_MODEL_SYNTAX_DEEPSEEK41,
+        SERVER_MODEL_SYNTAX_GLM, SERVER_MODEL_SYNTAX_QWEN,
+    };
+    chat_msg turns[] = {
+        {.role = "system", .content = "Initial instructions"},
+        {.role = "user", .content = "Earlier request"},
+        {.role = "assistant", .content = "Earlier answer"},
+        {.role = "system", .content = "Updated instructions"},
+        {.role = "user", .content = "Later request"},
+    };
+    chat_msgs msgs = {.v = turns, .len = 5};
+    for (size_t i = 0; i < sizeof(syntaxes) / sizeof(syntaxes[0]); i++) {
+        char *full = render_chat_prompt_text_for_syntax(
+            syntaxes[i], &msgs, NULL, NULL, DS4_THINK_NONE);
+        char *tail = render_live_tool_tail_for_syntax(
+            syntaxes[i], &msgs, 3, NULL, DS4_THINK_NONE);
+        const char *earlier = strstr(full, "Earlier answer");
+        const char *update = earlier ? strstr(earlier, "Updated instructions") : NULL;
+        TEST_ASSERT(update && strstr(update, "Later request"));
+        TEST_ASSERT(strstr(tail, "Updated instructions") && strstr(full, tail));
+        free(tail);
+        free(full);
+    }
+}
+
 static void test_render_qwen_chat_prompt_text(void) {
     chat_msgs msgs = {0};
     chat_msg sys = {0};
@@ -23099,20 +23109,13 @@ static void test_anthropic_live_tail_renders_tool_results_only(void) {
     chat_msg_add_tool_call_id(&user, "toolu_live");
     chat_msgs_push(&msgs, user);
 
-    /* Anthropic system text is parsed separately and appended to chat_msgs for
-     * rendering.  The live-tail finder must ignore it when locating the final
-     * tool_result run. */
-    chat_msg system = {0};
-    system.role = xstrdup("system");
-    system.content = xstrdup("You are terse.");
-    chat_msgs_push(&msgs, system);
+    chat_msgs_prepend_system(&msgs, xstrdup("You are terse."));
 
     anthropic_prepare_live_continuation(NULL, &r, &msgs, NULL);
     TEST_ASSERT(r.anthropic_live_call_ids.len == 1);
     TEST_ASSERT(!strcmp(r.anthropic_live_call_ids.v[0], "toolu_live"));
     TEST_ASSERT(!r.tool_delta_only);
-    /* The parent view drops the pending assistant turn and its result but
-     * keeps the effective system message the parser appended after them. */
+    /* The parent view retains the top-level system prompt. */
     TEST_ASSERT(r.tool_parent_key != NULL);
     TEST_ASSERT(strstr(r.tool_parent_key, "You are terse.") != NULL);
     TEST_ASSERT(r.full_input_key != NULL);
@@ -24592,6 +24595,73 @@ static void test_kv_debug_log_filter(void) {
     if (saved) setenv("DS4_SERVER_KV_DEBUG", saved, 1);
     else unsetenv("DS4_SERVER_KV_DEBUG");
     free(saved);
+}
+
+static void test_tool_definition_permutations_keep_cache_input(void) {
+    static const char *families[] = {"deepseek4", "deepseek41", "glm", "qwen4"};
+    static bool (*const parse[])(ds4_engine *, server *, const char *, int, int,
+                                 request *, char *, size_t) = {
+        parse_chat_request, parse_anthropic_request, parse_responses_request,
+    };
+    const char *alpha =
+        "{\"name\":\"alpha\",\"input_schema\":{\"type\":\"object\",\"properties\":{"
+        "\"second\":{\"type\":\"string\"},\"first\":{\"type\":\"integer\"}}}}";
+    const char *zeta = "{\"type\":\"function\",\"function\":{\"name\":\"zeta\"}}";
+    const char *namespaces[] = {
+        "{\"type\":\"namespace\",\"name\":\"ns_\",\"tools\":[{\"name\":\"b\"},{\"name\":\"a\"}]}",
+        "{\"type\":\"namespace\",\"name\":\"ns_\",\"tools\":[{\"name\":\"a\"},{\"name\":\"b\"}]}",
+    };
+    for (size_t family = 0; family < sizeof(families) / sizeof(families[0]); family++) {
+        char *path = vocab_fixture_write(families[family]);
+        TEST_ASSERT(path != NULL);
+        if (!path) continue;
+        ds4_engine *e = NULL;
+        TEST_ASSERT(ds4_engine_open_vocab_only(&e, path, families[family]) == 0);
+        if (e) {
+            for (size_t api = 0; api < sizeof(parse) / sizeof(parse[0]); api++) {
+                request r[2];
+                bool ok[2];
+                for (int perm = 0; perm < 2; perm++) {
+                    buf body = {0};
+                    buf_printf(&body,
+                        "{\"%s\":[{\"role\":\"user\",\"content\":\"Use a tool\"}],"
+                        "\"tools\":[%s,%s,%s]}",
+                        parse[api] == parse_responses_request ? "input" : "messages",
+                        perm ? alpha : zeta, namespaces[perm], perm ? zeta : alpha);
+                    char err[256];
+                    ok[perm] = parse[api](e, NULL, body.ptr, 32, 32768,
+                                          &r[perm], err, sizeof(err));
+                    TEST_ASSERT(ok[perm]);
+                    buf_free(&body);
+                }
+                if (ok[0] && ok[1]) {
+                    TEST_ASSERT(!strcmp(r[0].prompt_text, r[1].prompt_text));
+                    const char *first = strstr(r[0].prompt_text, "\"alpha\"");
+                    const char *last = strstr(r[0].prompt_text, "\"zeta\"");
+                    TEST_ASSERT(first && last && first < last);
+                    TEST_ASSERT(r[0].prompt.len == r[1].prompt.len);
+                    TEST_ASSERT(ds4_tokens_starts_with(&r[0].prompt, &r[1].prompt));
+                    if (parse[api] != parse_chat_request) {
+                        TEST_ASSERT(r[0].full_input_key && r[1].full_input_key &&
+                                    !strcmp(r[0].full_input_key, r[1].full_input_key));
+                    }
+                    const tool_schema_order *order = tool_schema_orders_find(&r[0].tool_orders, "alpha");
+                    TEST_ASSERT(order && order->len == 2 &&
+                                !strcmp(order->prop[0], "second") &&
+                                !strcmp(order->prop[1], "first"));
+                    order = tool_schema_orders_find(&r[0].tool_orders, "ns_a");
+                    TEST_ASSERT(order && order->namespace && order->wire_name &&
+                                !strcmp(order->namespace, "ns_") && !strcmp(order->wire_name, "a"));
+                }
+                for (int perm = 0; perm < 2; perm++) {
+                    if (ok[perm]) request_free(&r[perm]);
+                }
+            }
+            ds4_engine_close_vocab_only(e);
+        }
+        unlink(path);
+        free(path);
+    }
 }
 
 /* Server prompts through a real tokenizer (synthetic vocabularies, every
@@ -28342,6 +28412,7 @@ static void ds4_server_unit_tests_run(void) {
     test_render_chat_prompt_text_renders_tools_before_system();
     test_render_glm_chat_prompt_text();
     test_render_qwen_chat_prompt_text();
+    test_system_turn_order();
     test_render_qwen_tool_round_trip();
     test_qwen_tool_visible_checkpoint_boundary();
     test_multimodal_tool_visible_checkpoint();
@@ -28363,6 +28434,7 @@ static void ds4_server_unit_tests_run(void) {
     test_render_glm_groups_tool_results();
     test_tool_schema_order_from_anthropic_schema();
     test_tool_schema_order_from_openai_tools();
+    test_tool_definition_permutations_keep_cache_input();
     test_tool_schema_order_from_responses_tool_search();
     test_responses_function_named_tool_search_stays_function_call();
     test_responses_namespace_tool_schemas_restore_wire_namespace();

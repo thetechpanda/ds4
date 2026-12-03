@@ -130,6 +130,7 @@ __pycache__/
 /gguf-tools/libds4quants.dylib
 /gguf-tools/libds4quants.so
 /misc/
+/.worktrees/
 .*.swp
 .DS_Store
 

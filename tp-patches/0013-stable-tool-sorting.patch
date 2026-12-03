@@ -1,0 +1,273 @@
+diff --git a/ds4_server.c b/ds4_server.c
+index 553ca3c750ec2789869a61a80e2ce9d5aefcc6cf..a7edfcf918718ee42594dadd0bfdb11ce0b8fc4d 100644
+--- a/ds4_server.c
++++ b/ds4_server.c
+@@ -1976,17 +1976,16 @@ static bool parse_schema_properties(const char *json, tool_schema_order *order)
+     return *p == '}';
+ }
+ 
+-static void tool_schema_orders_add_json_wire(tool_schema_orders *orders,
+-                                             const char *json,
+-                                             const char *namespace,
+-                                             const char *wire_name,
+-                                             bool responses_tool_search) {
+-    if (!orders || !json) return;
++static tool_schema_order parse_tool_schema_order(const char *json,
++                                                 const char *namespace,
++                                                 const char *wire_name,
++                                                 bool responses_tool_search) {
++    tool_schema_order order = {0};
++    if (!json) return order;
+     const char *p = json;
+     json_ws(&p);
+-    if (*p != '{') return;
++    if (*p != '{') return order;
+     p++;
+-    tool_schema_order order = {0};
+     json_ws(&p);
+     while (*p && *p != '}') {
+         char *key = NULL;
+@@ -2023,19 +2022,73 @@ static void tool_schema_orders_add_json_wire(tool_schema_orders *orders,
+         if (namespace && namespace[0]) order.namespace = xstrdup(namespace);
+         if (wire_name && wire_name[0]) order.wire_name = xstrdup(wire_name);
+         order.responses_tool_search = responses_tool_search;
+-        tool_schema_orders_push(orders, order);
+-        memset(&order, 0, sizeof(order));
++        return order;
+     }
+ done:
+     tool_schema_order_free(&order);
++    return order;
+ }
+ 
++#ifdef DS4_SERVER_TEST
+ static void tool_schema_orders_add_json(tool_schema_orders *orders, const char *json) {
+-    tool_schema_orders_add_json_wire(orders, json, NULL, NULL, false);
++    tool_schema_order order = parse_tool_schema_order(json, NULL, NULL, false);
++    if (order.name) tool_schema_orders_push(orders, order);
+ }
++#endif
+ 
+-static bool append_responses_namespace_tool_schemas(buf *schemas,
+-                                                    tool_schema_orders *orders,
++typedef struct {
++    char *json;
++    tool_schema_order order;
++} tool_definition;
++
++typedef struct {
++    tool_definition *v;
++    size_t len;
++    size_t cap;
++} tool_definitions;
++
++static void tool_definitions_push(tool_definitions *defs, char *json,
++                                  const char *namespace, const char *wire_name,
++                                  bool responses_tool_search) {
++    if (defs->len == defs->cap) {
++        defs->cap = defs->cap ? defs->cap * 2 : 8;
++        defs->v = xrealloc(defs->v, defs->cap * sizeof(defs->v[0]));
++    }
++    defs->v[defs->len++] = (tool_definition){
++        .json = json,
++        .order = parse_tool_schema_order(json, namespace, wire_name, responses_tool_search),
++    };
++}
++
++static void tool_definitions_free(tool_definitions *defs) {
++    for (size_t i = 0; i < defs->len; i++) {
++        free(defs->v[i].json);
++        tool_schema_order_free(&defs->v[i].order);
++    }
++    free(defs->v);
++}
++
++static int compare_optional_tool_names(const char *a, const char *b) {
++    return strcmp(a ? a : "", b ? b : "");
++}
++
++static int compare_tool_definitions(const void *a, const void *b) {
++    const tool_definition *left = a;
++    const tool_definition *right = b;
++    int cmp = compare_optional_tool_names(left->order.name, right->order.name);
++    if (cmp) return cmp;
++    /* Definitions sharing a prompt name must also choose metadata in a fixed
++     * order. Namespaces and hosted tools can share the same schema bytes. */
++    cmp = strcmp(left->json, right->json);
++    if (cmp) return cmp;
++    cmp = compare_optional_tool_names(left->order.namespace, right->order.namespace);
++    if (cmp) return cmp;
++    cmp = compare_optional_tool_names(left->order.wire_name, right->order.wire_name);
++    if (cmp) return cmp;
++    return (int)left->order.responses_tool_search - (int)right->order.responses_tool_search;
++}
++
++static bool append_responses_namespace_tool_schemas(tool_definitions *defs,
+                                                     const char *raw) {
+     const char *p = raw;
+     json_ws(&p);
+@@ -2096,11 +2149,9 @@ static bool append_responses_namespace_tool_schemas(buf *schemas,
+         char *schema =
+             responses_namespace_function_schema_from_tool(tool_raw, name, &wire_name);
+         if (schema) {
+-            append_raw_json_line(schemas, schema);
+-            tool_schema_orders_add_json_wire(orders, schema, name, wire_name, false);
++            tool_definitions_push(defs, schema, name, wire_name, false);
+             appended = true;
+         }
+-        free(schema);
+         free(wire_name);
+         free(tool_raw);
+         json_ws(&tp);
+@@ -2120,7 +2171,9 @@ done:
+  * prompt wants one raw function schema per line, so unwrap OpenAI tools and keep
+  * already-direct schemas unchanged. Responses can additionally group tools in a
+  * namespace item; those are flattened for DSML prompt rendering while preserving
+- * their client-facing name and namespace for response output. */
++ * their client-facing name and namespace for response output. Sort the flattened
++ * set before emitting schemas so client tool-list permutations reuse the same
++ * KV prefix. Parameter declaration order within each tool remains meaningful. */
+ static bool parse_tools_value(const char **p, char **out, tool_schema_orders *orders) {
+     json_ws(p);
+     if (json_lit(p, "null")) {
+@@ -2129,7 +2182,7 @@ static bool parse_tools_value(const char **p, char **out, tool_schema_orders *or
+     }
+     if (**p != '[') return false;
+     (*p)++;
+-    buf schemas = {0};
++    tool_definitions defs = {0};
+ 
+     json_ws(p);
+     while (**p && **p != ']') {
+@@ -2137,21 +2190,16 @@ static bool parse_tools_value(const char **p, char **out, tool_schema_orders *or
+         if (!json_raw_value(p, &raw)) goto bad;
+         char *function = openai_function_schema_from_tool(raw);
+         if (function) {
+-            append_raw_json_line(&schemas, function);
+-            tool_schema_orders_add_json(orders, function);
+-        } else if (!append_responses_namespace_tool_schemas(&schemas, orders, raw)) {
++            tool_definitions_push(&defs, function, NULL, NULL, false);
++        } else if (!append_responses_namespace_tool_schemas(&defs, raw)) {
+             char *special = responses_special_schema_from_tool(raw);
+             if (special) {
+-                append_raw_json_line(&schemas, special);
+-                tool_schema_orders_add_json_wire(orders, special,
+-                                                 NULL, NULL, true);
++                tool_definitions_push(&defs, special, NULL, NULL, true);
+             } else {
+-                append_raw_json_line(&schemas, raw);
+-                tool_schema_orders_add_json(orders, raw);
++                tool_definitions_push(&defs, raw, NULL, NULL, false);
++                raw = NULL;
+             }
+-            free(special);
+         }
+-        free(function);
+         free(raw);
+         json_ws(p);
+         if (**p == ',') (*p)++;
+@@ -2159,10 +2207,21 @@ static bool parse_tools_value(const char **p, char **out, tool_schema_orders *or
+     }
+     if (**p != ']') goto bad;
+     (*p)++;
++    if (defs.len > 1) qsort(defs.v, defs.len, sizeof(defs.v[0]), compare_tool_definitions);
++    buf schemas = {0};
++    for (size_t i = 0; i < defs.len; i++) {
++        tool_definition *def = &defs.v[i];
++        append_raw_json_line(&schemas, def->json);
++        if (orders && def->order.name) {
++            tool_schema_orders_push(orders, def->order);
++            def->order = (tool_schema_order){0};
++        }
++    }
++    tool_definitions_free(&defs);
+     *out = buf_take(&schemas);
+     return true;
+ bad:
+-    buf_free(&schemas);
++    tool_definitions_free(&defs);
+     return false;
+ }
+ 
+@@ -25359,6 +25418,73 @@ static void test_kv_debug_log_filter(void) {
+     free(saved);
+ }
+ 
++static void test_tool_definition_permutations_keep_cache_input(void) {
++    static const char *families[] = {"deepseek4", "deepseek41", "glm", "qwen4"};
++    static bool (*const parse[])(ds4_engine *, server *, const char *, int, int,
++                                 request *, char *, size_t) = {
++        parse_chat_request, parse_anthropic_request, parse_responses_request,
++    };
++    const char *alpha =
++        "{\"name\":\"alpha\",\"input_schema\":{\"type\":\"object\",\"properties\":{"
++        "\"second\":{\"type\":\"string\"},\"first\":{\"type\":\"integer\"}}}}";
++    const char *zeta = "{\"type\":\"function\",\"function\":{\"name\":\"zeta\"}}";
++    const char *namespaces[] = {
++        "{\"type\":\"namespace\",\"name\":\"ns_\",\"tools\":[{\"name\":\"b\"},{\"name\":\"a\"}]}",
++        "{\"type\":\"namespace\",\"name\":\"ns_\",\"tools\":[{\"name\":\"a\"},{\"name\":\"b\"}]}",
++    };
++    for (size_t family = 0; family < sizeof(families) / sizeof(families[0]); family++) {
++        char *path = vocab_fixture_write(families[family]);
++        TEST_ASSERT(path != NULL);
++        if (!path) continue;
++        ds4_engine *e = NULL;
++        TEST_ASSERT(ds4_engine_open_vocab_only(&e, path, families[family]) == 0);
++        if (e) {
++            for (size_t api = 0; api < sizeof(parse) / sizeof(parse[0]); api++) {
++                request r[2];
++                bool ok[2];
++                for (int perm = 0; perm < 2; perm++) {
++                    buf body = {0};
++                    buf_printf(&body,
++                        "{\"%s\":[{\"role\":\"user\",\"content\":\"Use a tool\"}],"
++                        "\"tools\":[%s,%s,%s]}",
++                        parse[api] == parse_responses_request ? "input" : "messages",
++                        perm ? alpha : zeta, namespaces[perm], perm ? zeta : alpha);
++                    char err[256];
++                    ok[perm] = parse[api](e, NULL, body.ptr, 32, 32768,
++                                          &r[perm], err, sizeof(err));
++                    TEST_ASSERT(ok[perm]);
++                    buf_free(&body);
++                }
++                if (ok[0] && ok[1]) {
++                    TEST_ASSERT(!strcmp(r[0].prompt_text, r[1].prompt_text));
++                    const char *first = strstr(r[0].prompt_text, "\"alpha\"");
++                    const char *last = strstr(r[0].prompt_text, "\"zeta\"");
++                    TEST_ASSERT(first && last && first < last);
++                    TEST_ASSERT(r[0].prompt.len == r[1].prompt.len);
++                    TEST_ASSERT(ds4_tokens_starts_with(&r[0].prompt, &r[1].prompt));
++                    if (parse[api] != parse_chat_request) {
++                        TEST_ASSERT(r[0].full_input_key && r[1].full_input_key &&
++                                    !strcmp(r[0].full_input_key, r[1].full_input_key));
++                    }
++                    const tool_schema_order *order = tool_schema_orders_find(&r[0].tool_orders, "alpha");
++                    TEST_ASSERT(order && order->len == 2 &&
++                                !strcmp(order->prop[0], "second") &&
++                                !strcmp(order->prop[1], "first"));
++                    order = tool_schema_orders_find(&r[0].tool_orders, "ns_a");
++                    TEST_ASSERT(order && order->namespace && order->wire_name &&
++                                !strcmp(order->namespace, "ns_") && !strcmp(order->wire_name, "a"));
++                }
++                for (int perm = 0; perm < 2; perm++) {
++                    if (ok[perm]) request_free(&r[perm]);
++                }
++            }
++            ds4_engine_close_vocab_only(e);
++        }
++        unlink(path);
++        free(path);
++    }
++}
++
+ /* Server prompts through a real tokenizer (synthetic vocabularies, every
+  * family): content markers never become special tokens, the token-derived text
+  * is the prompt itself, and a cold-snapshot key built from tokens is found by
+@@ -29181,6 +29307,7 @@ static void ds4_server_unit_tests_run(void) {
+     test_render_glm_groups_tool_results();
+     test_tool_schema_order_from_anthropic_schema();
+     test_tool_schema_order_from_openai_tools();
++    test_tool_definition_permutations_keep_cache_input();
+     test_tool_schema_order_from_responses_tool_search();
+     test_responses_function_named_tool_search_stays_function_call();
+     test_responses_namespace_tool_schemas_restore_wire_namespace();

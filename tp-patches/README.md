@@ -5,10 +5,11 @@ rules.
 
 This directory rebuilds the experimental code tree from `main`. The audited
 base is `b3f50180ec2c7324892be1f50bc83555ccb8d5e7`, fetched on 9 November
-2026. `series.json` has nine ordered steps. It retains the experimental changes
+2026. `series.json` has fourteen ordered steps. It retains the experimental changes
 and fixes, integrates PRs #1328, #1322, #1323 and #1312, restores the queued
 V4.1 decode paths, repairs the Metal shader merge, adds the native embedding
-endpoint, and finishes with the image-only vision batch client. The embedding
+endpoint and the image-only vision batch client, and adds the opt-in exclusive
+and polite server schedulers and image KV checkpoints from PR #1343. The embedding
 step includes token-mean vectors (served as a JSON array of floats by
 default, or as base64-encoded little-endian float32 bytes for
 `encoding_format: "base64"`, the form the official OpenAI SDK requests),
@@ -17,7 +18,7 @@ concurrent embedding jobs, a default 8192-token per-input cap configurable with
 model IDs based on the full GGUF file hash, computed in the background after the HTTP listener starts, and per-second aggregate embedding throughput logs. The 9 November recipe is in
 `archive/20261109/`; the older eighteen-step recipe is in `archive/20261031/`.
 
-The final recipe step adds an image-only batching helper. For example:
+The image-only batching helper can be used like this:
 
 ```sh
 python3 tools/ds4-vision-batch.py -p "Transcribe visible text." images/ -o results.jsonl
@@ -28,6 +29,28 @@ image at a time, and resumes completed items from the JSONL output. Pack sizing
 uses an estimate; the server's configured image budget controls actual
 encoding. Video, per-image budget overrides, and persistent image caching are
 not included in this local adaptation.
+
+Patch 0010 adds `DS4_SCHEDULER=exclusive` and `DS4_SCHEDULER=polite`
+for batched serving and divides prefill turns among waiting requests.
+Exclusive gives decode a 3000 ms grace period by default, configurable with
+`DS4_SCHDULER_EXCLUSIVE_MS`. Polite gives prefill priority immediately.
+Both let prefill take over at a safe decode boundary.
+The patch also adds `DS4_CONCURRENT_TG` and `DS4_CONCURRENT_PP` to limit
+decode turns and prompt admission independently. Capped decode rotates in
+chunks sized by `DS4_TG_CHUNK_STEPS`.
+See [server scheduling](../docs/SERVER.md#multiple-sessions).
+
+Patch 0011 saves image-conditioned KV and checks it before the text snapshot
+fallback when a conversation returns. See [disk KV cache](../docs/SERVER.md#disk-kv-cache).
+
+Patch 0012 also prefers a compatible deeper text disk checkpoint over the
+in-memory prefix snapshot. See [prefix recovery](../docs/PREFIX-RECOVERY.md).
+
+Patch 0013 gives tool definitions a canonical order so a client can reorder
+its tool list and reuse the cached prompt prefix.
+
+Patch 0014 renders system and developer messages in conversation order,
+including when they arrive alongside tool results in a live continuation.
 
 Run the maintenance check from a checkout containing this directory:
 

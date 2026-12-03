@@ -1,7 +1,7 @@
 {
   "version": 1,
   "base": "b3f50180ec2c7324892be1f50bc83555ccb8d5e7",
-  "target_tree": "ad3256bb6aaadd16277c1eef05eb3df9d85e267a",
+  "target_tree": "dbd17dde64cfb201b0a9f2cc16fe2b3e18a2890a",
   "steps": [
     {
       "kind": "local",
@@ -82,6 +82,48 @@
       "file": "0009-add-vision-batch-client.patch",
       "sha256": "a82b578e2d19c92784f66fc814b65f3cecb029db89d9c3abb2b6ca91866754df",
       "tree": "ad3256bb6aaadd16277c1eef05eb3df9d85e267a"
+    },
+    {
+      "kind": "local",
+      "role": "feature",
+      "reason": "Add experimental server scheduling, fair shared turns, configurable waits and session limits",
+      "file": "0010-add-server-scheduler.patch",
+      "sha256": "ff51ab839c2f5714a54938c1c68e2f4dd50b6c0853281a75532ac86d24ccab2d",
+      "tree": "6cde2f9cc69a2dac92356243e6cca7caa647854a"
+    },
+    {
+      "kind": "local",
+      "role": "integration",
+      "reason": "Adapt PR #1343 to persist and restore image-conditioned KV before the shallow text fallback",
+      "file": "0011-integrate-pr1343-image-disk-kv.patch",
+      "sha256": "275b1a42805027fa330f7efd1534a5ece39e616211bf130b4b442c883cef1681",
+      "tree": "be51fedaf2759aae9690bd1b05ac6843b79a829b",
+      "upstream_pr": 1343,
+      "head_at_audit": "fffc283ef0931743c2b35b0bd268f10a869c2ecb"
+    },
+    {
+      "kind": "local",
+      "role": "bug-fix",
+      "reason": "Prefer compatible deeper text disk checkpoints before the slot prefix snapshot",
+      "file": "0012-prefer-deeper-text-disk-checkpoints.patch",
+      "sha256": "139ec14a22693ca9a3b06e30eea60d02ee7bdc60b3588d1ab8d6231f86f9d209",
+      "tree": "ccc9f30a1c433d269e69499e47e854b22d4a8320"
+    },
+    {
+      "kind": "local",
+      "role": "bug-fix",
+      "reason": "Canonicalize tool definition order so tool-list permutations preserve the cached prompt prefix",
+      "file": "0013-stable-tool-sorting.patch",
+      "sha256": "b8e758961f80e6c8afc9d00505ac86fb753cb9771864b8d9b5e53a90841eafea",
+      "tree": "e2f4ad2422997b91dff3cc7eb560190d6ab20989"
+    },
+    {
+      "kind": "local",
+      "role": "bug-fix",
+      "reason": "Preserve system turns in conversation order during full rendering and live continuation",
+      "file": "0014-preserve-system-turn-order.patch",
+      "sha256": "2f99e798634d6c1108c34658fdbb131be871a651a2b14f652d455a415c25be63",
+      "tree": "dbd17dde64cfb201b0a9f2cc16fe2b3e18a2890a"
     }
   ],
   "tracked_heads": {
