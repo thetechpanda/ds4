@@ -65944,6 +65944,13 @@ void ds4_session_payload_file_free(ds4_session_payload_file *payload) {
     memset(payload, 0, sizeof(*payload));
 }
 
+/* Tensor-parallel loads rebuild both ranks by replaying the saved tokens as
+ * text, and distributed workers take no image rows at all: for these sessions
+ * a payload cannot bring image-conditioned state back. */
+static bool ds4_session_payload_loses_vision(const ds4_session *s) {
+    return s->distributed || (s->engine && s->engine->tp.active);
+}
+
 int ds4_session_stage_payload(ds4_session *s, ds4_session_payload_file *out,
                               char *err, size_t errlen) {
     if (!out) {
@@ -65953,6 +65960,16 @@ int ds4_session_stage_payload(ds4_session *s, ds4_session_payload_file *out,
     memset(out, 0, sizeof(*out));
     if (!s || !s->checkpoint_valid) {
         payload_set_err(err, errlen, "session has no valid checkpoint to stage");
+        return 1;
+    }
+
+    const int images = ds4_session_vision_identities(s, NULL, 0);
+    if (images < 0) {
+        payload_set_err(err, errlen, "checkpoint ends inside an image");
+        return 1;
+    }
+    if (images > 0 && ds4_session_payload_loses_vision(s)) {
+        payload_set_err(err, errlen, "this session cannot restore image checkpoints");
         return 1;
     }
 
@@ -67235,6 +67252,56 @@ int ds4_session_load_payload(ds4_session *s, FILE *fp, uint64_t payload_bytes, c
     metal_graph_dspark_cache_reset(g);
     return 0;
 #endif
+}
+
+int ds4_session_load_payload_multimodal(
+        ds4_session           *s,
+        FILE                  *fp,
+        uint64_t               payload_bytes,
+        const ds4_vision_span *images,
+        size_t                 image_count,
+        char                  *err,
+        size_t                 errlen) {
+    if (image_count != 0 &&
+        (!s || !images || ds4_session_payload_loses_vision(s))) {
+        payload_set_err(err, errlen,
+                        "this session cannot restore image checkpoints");
+        return 1;
+    }
+    const int rc = ds4_session_load_payload(s, fp, payload_bytes, err, errlen);
+    if (rc != 0) return rc;
+
+    /* The identities are trusted to describe the payload, but not to be well
+     * formed: every later image check indexes the checkpoint through them. */
+    ds4_vision_identity *held = image_count ?
+        calloc(image_count, sizeof(held[0])) : NULL;
+    const uint32_t wrapper = ds4_engine_vision_wrapper_tokens(s->engine);
+    uint64_t previous_end = 0;
+    bool ok = !image_count || held;
+    for (size_t i = 0; ok && i < image_count; i++) {
+        const uint64_t end = (uint64_t)images[i].token_start +
+                             images[i].embedding.token_count + wrapper;
+        ok = images[i].embedding.token_count != 0 &&
+             images[i].token_start >= wrapper &&
+             images[i].token_start - wrapper >= previous_end &&
+             end <= (uint64_t)s->checkpoint.len;
+        held[i].token_start = images[i].token_start;
+        held[i].token_count = images[i].embedding.token_count;
+        memcpy(held[i].fingerprint, images[i].embedding.fingerprint,
+               sizeof(held[i].fingerprint));
+        previous_end = end;
+    }
+    if (!ok) {
+        free(held);
+        ds4_session_invalidate(s);
+        payload_set_err(err, errlen,
+                        "image identities do not fit the restored checkpoint");
+        return 1;
+    }
+    free(s->checkpoint_images);
+    s->checkpoint_images = held;
+    s->checkpoint_image_count = image_count;
+    return 0;
 }
 
 int ds4_session_save_snapshot(ds4_session *s, ds4_session_snapshot *snap, char *err, size_t errlen) {
@@ -76045,6 +76112,11 @@ static int ds4_prompt_append_deepseek4_vision(
 }
 #endif
 
+int ds4_engine_vision_wrapper_tokens(ds4_engine *e) {
+    return e && (e->vision_kind == DS4_VISION_GLM53 ||
+                 e->vision_kind == DS4_VISION_QWEN4);
+}
+
 int ds4_prompt_append_vision(
         ds4_engine *e,
         ds4_tokens *tokens,
@@ -79077,6 +79149,45 @@ bool ds4_session_has_vision_state(const ds4_session *s) {
     return s && (s->checkpoint_image_count != 0 || s->sync_image_count != 0);
 }
 
+int ds4_session_vision_identities(const ds4_session *s,
+                                  ds4_vision_span *out, size_t cap) {
+    if (!s || !s->checkpoint_valid) return -1;
+    /* checkpoint_images describes the last completed sync. While a multimodal
+     * sync runs, the frontier advances through the images of its own prompt,
+     * whose historical part was already verified against the checkpoint. */
+    const bool syncing = s->sync_image_count != 0;
+    const size_t count = syncing ? s->sync_image_count :
+                                   s->checkpoint_image_count;
+    const uint64_t frontier = (uint64_t)s->checkpoint.len;
+    const int wrapper = ds4_engine_vision_wrapper_tokens(s->engine);
+    size_t n = 0;
+    for (size_t i = 0; i < count; i++) {
+        uint32_t start, rows;
+        const uint8_t *fingerprint;
+        if (syncing) {
+            start = s->sync_images[i].token_start;
+            rows = s->sync_images[i].embedding.token_count;
+            fingerprint = s->sync_images[i].embedding.fingerprint;
+        } else {
+            start = s->checkpoint_images[i].token_start;
+            rows = s->checkpoint_images[i].token_count;
+            fingerprint = s->checkpoint_images[i].fingerprint;
+        }
+        if (start < (uint32_t)wrapper || rows == 0) return -1;
+        if (start - (uint32_t)wrapper >= frontier) break;
+        if ((uint64_t)start + rows + wrapper > frontier) return -1;
+        if (n < cap) {
+            memset(&out[n], 0, sizeof(out[n]));
+            out[n].token_start = start;
+            out[n].embedding.token_count = rows;
+            memcpy(out[n].embedding.fingerprint, fingerprint,
+                   sizeof(out[n].embedding.fingerprint));
+        }
+        n++;
+    }
+    return (int)n;
+}
+
 size_t ds4_session_checkpoint_image_count(const ds4_session *s) {
     return (s && s->checkpoint_valid) ? s->checkpoint_image_count : 0;
 }
@@ -79362,6 +79473,9 @@ int ds4_session_sync_multimodal(
     s->graph.prefill_vision_spans = NULL;
     s->graph.prefill_vision_span_count = 0;
 #endif
+    /* A failed sync can leave a newer frontier with the old identities. */
+    if (rc != 0 && image_count != 0 && s->checkpoint_valid)
+        ds4_session_invalidate(s);
     s->sync_images = NULL;
     s->sync_image_count = 0;
     return rc;

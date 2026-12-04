@@ -13,13 +13,17 @@ chat-anchor snapshot behavior.
 
 Both slot routing and execution recognize this snapshot when its token prefix
 matches the incoming prompt and no incoming image starts inside that prefix.
+For text requests, execution first checks for a compatible disk checkpoint
+that covers more tokens than the in-memory snapshot.
+For image requests with disk caching enabled, execution first looks for a
+compatible image-conditioned disk checkpoint. That path reports
+`cache_source: disk-vision` and can reuse the history through earlier images.
 Restoration validates the loaded frontier and confirms it contains no vision
 state. A restore failure invalidates the session and falls back to normal
 prefill. Successful recovery reports `cache_source: prefix-snapshot` in traces
 and includes the restored tokens in cache-read usage.
 
-This avoids rebuilding the saved text prefix; changed history and the suffix
-still require prefill. It does not preserve the entire common prefix through
-earlier images. Snapshot storage consumes additional memory per slot and is
-unsupported for distributed sessions by the current snapshot API. A running
-server must be restarted with the rebuilt executable to use this behavior.
+The in-memory snapshot avoids rebuilding the saved text prefix. The suffix
+after the selected checkpoint still requires prefill. In-memory snapshot
+storage consumes additional memory per slot and is unsupported for
+distributed sessions.

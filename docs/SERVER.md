@@ -136,6 +136,57 @@ use the ordered fallback.
 Long prefills yield to active decoders in bounded intervals, normally 128
 tokens. `--mixed-prefill-quantum N` changes that interval for testing. While
 nothing is decoding, a V4.1 slot prefills in the engine's own chunk.
+
+Set `DS4_SCHEDULER=exclusive` with `--batched-session` to experiment with
+separate decode and prefill phases. Requests in the active phase share model
+turns, and prefills use the idle prefill quantum. Set
+`DS4_SCHDULER_EXCLUSIVE_MS` to configure how long prefill can wait behind
+decode. The default is 1500 milliseconds. A value of 0 gives prefill priority
+immediately. When the wait expires, the scheduler finishes the current decode
+batch and lets prefill take over. Exclusive lets decode run during gaps
+when no prefill is ready, and the next ready slice keeps its priority.
+Set `DS4_SCHEDULER=polite` to give a waiting
+prefill priority as soon as the current decode batch finishes. Decode
+resumes once the prefill group drains. Long prefills can create gaps in
+a token stream. Decode progress logs exclude these pauses from their
+tokens-per-second figures and elapsed decode time.
+
+With `--batched-session`, `DS4_CONCURRENT_TG` defaults to four sessions
+per decode batch. When the cap is below the resident slot count,
+the scheduler keeps the selected group for up to four decode steps and then
+rotates to the next ready slots. Set `DS4_TG_CHUNK_STEPS` to a positive number
+to change the chunk size. A value of `1` rotates after every batch. A group
+yields early if all its sessions are unready after the decode coalescing wait.
+An MTP step can accept more than one token. The scheduler still checks for
+prefill at every batch boundary.
+
+`DS4_CONCURRENT_PP` defaults to four prompts per group. The server runs one
+prompt slice per GPU turn and rotates through the group. With
+`DS4_PP_CHUNK_STEPS=4` (the default), each prompt gets up to four slices
+before the scheduler picks the next group. Set it to `1` to rotate after
+each round. The scheduler picks a new group early if none of its current
+members are ready. These settings apply in all scheduler modes.
+
+Both concurrency caps are silently clamped from one through the resident
+slot count. Both chunk sizes are silently clamped from one through one
+less than the resident slot count, with a minimum of one. Resident KV
+memory is sized by `--batched-session` and `--ctx`.
+
+Batched server logs use `req=N` for the request and `slot=N` for its
+resident session. The request ID also identifies the request in `--trace`.
+Queue messages show whether it is waiting for a slot or a prefill turn.
+Set `DS4_SERVER_BATCH_LOG=1` for a once-per-second decode summary with
+request IDs, batch count, maximum batch size, and average batch time.
+An unset or empty value disables batch logging. When enabled, failed
+batches are logged immediately.
+
+When prefills contend in either mode, the scheduler divides the turn budget
+among ready requests and rotates through them. With Qwen's prefill chunk set
+to 1024, four waiting text prefills each advance by up to 256 tokens per turn.
+A lone request gets its full turn. Shared turns usually have a floor of 256
+tokens (1024 for GLM 5.3) and may run longer to process an image whole. Smaller
+turns make progress steadier and can cost aggregate prefill throughput.
+
 Session-batched serving uses ordinary target decoding, except Qwen3.8 on
 Metal, where `--mtp` also batches speculative decoding with resident weights
 and uses ordered speculative cycles with SSD expert streaming. Its
@@ -169,12 +220,20 @@ Disk caching saves useful prefixes across slot reuse and server restarts:
 
 Clients can resend complete conversation histories. The server first tries
 the live token prefix, then compatible rendered-text prefixes from disk, and
-prefills the new suffix. With multiple slots, each slot has its own live state;
-disk is the additional persistence layer, not the only way to retain sessions.
+prefills the new suffix. With multiple slots, disk snapshots survive eviction
+from the resident sessions.
+
+Image checkpoints include the identities of the images they cover. On a live
+miss, the server checks disk for a matching image checkpoint before it tries
+the in-memory text prefix. A successful load logs `kv cache hit vision`.
+Changing an image or dropping it from the retained history limits reuse to
+checkpoints before that change. Existing text-only checkpoints still work.
+Keep the same model and vision projector when reusing an image cache.
 
 TP cache loading rebuilds the saved token prefix on both ranks. It is not an
 instantaneous restoration of both GPUs. Pipeline loading redistributes the
-saved layer state over its route.
+saved layer state over its route. TP and pipeline sessions support text-only
+disk checkpoints.
 
 Defaults are intended to avoid saving fragile token boundaries. For unusual
 workloads, the controls are `--kv-cache-min-tokens`,
