@@ -294,6 +294,8 @@ int ds4_engine_vision_encode_memory(ds4_engine *e,
                                     char *error,
                                     size_t error_cap);
 void ds4_vision_embedding_free(ds4_vision_embedding *embedding);
+/* Tokens enclosing either side of each image row span. */
+int ds4_engine_vision_wrapper_tokens(ds4_engine *e);
 int ds4_prompt_append_vision(ds4_engine *e,
                              ds4_tokens *tokens,
                              ds4_vision_span *span,
@@ -511,8 +513,12 @@ bool ds4_session_vision_fingerprint_prefix_matches(const ds4_session *s,
 bool ds4_session_rebase_vision_state(const ds4_session *s,
                                      ds4_vision_span *images, size_t image_count);
 /* True while a session contains, or is actively syncing, image-conditioned
- * state. Such state must not be written to the text-keyed disk KV cache. */
+ * state. Disk checkpoints of this state also need the image identities. */
 bool ds4_session_has_vision_state(const ds4_session *s);
+/* Complete image identities at the current frontier, including during sync.
+ * Copies up to cap entries. Returns -1 for an invalid or partial checkpoint. */
+int ds4_session_vision_identities(const ds4_session *s,
+                                  ds4_vision_span *out, size_t cap);
 /* Number of images recorded in the live checkpoint (0 if none, or the
  * checkpoint is invalid). */
 size_t ds4_session_checkpoint_image_count(const ds4_session *s);
@@ -708,6 +714,12 @@ int ds4_session_write_staged_payload(const ds4_session_payload_file *payload,
 void ds4_session_payload_file_free(ds4_session_payload_file *payload);
 int ds4_session_save_payload(ds4_session *s, FILE *fp, char *err, size_t errlen);
 int ds4_session_load_payload(ds4_session *s, FILE *fp, uint64_t payload_bytes, char *err, size_t errlen);
+/* Restore a payload and install its image identities for later prefix reuse. */
+int ds4_session_load_payload_multimodal(ds4_session *s, FILE *fp,
+                                        uint64_t payload_bytes,
+                                        const ds4_vision_span *images,
+                                        size_t image_count,
+                                        char *err, size_t errlen);
 int ds4_session_save_snapshot(ds4_session *s, ds4_session_snapshot *snap, char *err, size_t errlen);
 int ds4_session_load_snapshot(ds4_session *s, const ds4_session_snapshot *snap, char *err, size_t errlen);
 void ds4_session_snapshot_free(ds4_session_snapshot *snap);

@@ -99,6 +99,12 @@ bool ds4_engine_is_deepseek41(ds4_engine *e) { (void)e; return false; }
 ds4_think_mode ds4_think_mode_for_context(ds4_think_mode mode, int ctx) {
     (void)ctx; return mode;
 }
+int ds4_engine_vision_wrapper_tokens(ds4_engine *e) { (void)e; return 1; }
+int ds4_session_vision_identities(const ds4_session *s,
+                                  ds4_vision_span *out, size_t cap) {
+    (void)s; (void)out; (void)cap;
+    return 0;
+}
 bool ds4_engine_has_vision(ds4_engine *e) { (void)e; return false; }
 void ds4_vision_embedding_free(ds4_vision_embedding *embedding) {
     (void)embedding; abort(); /* No image boundary may execute in this fixture. */

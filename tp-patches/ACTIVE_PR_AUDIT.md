@@ -1,5 +1,19 @@
 # PR status inventory
 
+## 2 December 2026 image KV integration
+
+[PR #1343](https://github.com/antirez/ds4/pull/1343) is **open** on GitHub at
+`fffc283ef0931743c2b35b0bd268f10a869c2ecb` and **merge-local** in recipe step 0011.
+The adaptation checks disk image checkpoints ahead of the local text
+snapshot, preserves scheduled model access and validates image identities
+before loading. It also handles Qwen vision wrappers and lifts the live
+text matcher's 16-image cap to the server's existing image limit.
+
+The PR reports a GLM Metal restart replay with 3,625 of 3,639 tokens
+reused. Local model-free tests cover image identity round trips, different
+images, marker stability, and partial image boundaries. Swift/Qwen restart
+timing remains unmeasured locally.
+
 ## 24 November 2026 targeted follow-up
 
 Reviewed the current Qwen/vision leads and the new Qwen decode profiling issue.

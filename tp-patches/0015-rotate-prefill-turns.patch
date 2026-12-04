@@ -1,0 +1,156 @@
+diff --git a/docs/SERVER.md b/docs/SERVER.md
+index 4b4980e67abad892e802e0868a36c1ad9778123b..9010e9cf8e6f946fb2a85729aa5e55ab54635544 100644
+--- a/docs/SERVER.md
++++ b/docs/SERVER.md
+@@ -158,12 +158,13 @@ yields early if all its sessions are unready after the decode coalescing wait.
+ An MTP step can accept more than one token. The scheduler still checks for
+ prefill at every batch boundary.
+ 
+-Set `DS4_CONCURRENT_PP=1` to admit one prompt at a time. A prompt
+-keeps its prefill admission across chunks and releases it when it starts
+-generation or exits. Positive values are capped at the number of resident
+-slots. Unset settings allow all slots. The limits apply
+-with the default, exclusive, and polite schedulers. Resident KV memory
+-is sized by `--batched-session` and `--ctx`.
++Set `DS4_CONCURRENT_PP=4` to divide the prefill turn budget among up to four
++ready prompts. The server runs one prompt slice per GPU turn and rotates
++through every ready slot. With six waiting prompts, the fifth and sixth get
++their turns before the first four finish. Setting `DS4_CONCURRENT_PP=1`
++gives each prompt a full slice and still rotates after each slice. The setting
++applies with the default, exclusive, and polite schedulers. Resident KV
++memory is sized by `--batched-session` and `--ctx`.
+ 
+ When prefills contend in either mode, the scheduler divides the turn budget
+ among ready requests and rotates through them. With Qwen's prefill chunk set
+diff --git a/ds4_server.c b/ds4_server.c
+index a0390c7dc58c62f1702e99b65d1518fcdf13c792..6110f1fb6118c9f1727a9f629d823850c48144f6 100644
+--- a/ds4_server.c
++++ b/ds4_server.c
+@@ -13802,12 +13802,10 @@ static int server_concurrent_limit(int limit, int slot_count) {
+ 
+ static int server_next_prefill_slot_locked(const server *s) {
+     if (!s || s->slot_count <= 0) return -1;
+-    const bool room = s->admitted_prefills <
+-        server_concurrent_limit(s->max_prefill_sessions, s->slot_count);
+     for (int n = 1; n <= s->slot_count; n++) {
+         int id = (s->last_prefill_slot + n) % s->slot_count;
+         const server_slot *slot = &s->slots[id];
+-        if (slot->prefill_waiting && (room || slot->prefill_admitted)) return id;
++        if (slot->prefill_waiting) return id;
+     }
+     return -1;
+ }
+@@ -13879,17 +13877,10 @@ static bool server_decode_blocked_locked(const server *s, double now) {
+  * tiny slices. */
+ static int server_share_prefill_quantum_locked(const server *s, int quantum) {
+     int ready = 0;
+-    int room = server_concurrent_limit(s->max_prefill_sessions, s->slot_count) -
+-               s->admitted_prefills;
++    const int limit = server_concurrent_limit(s->max_prefill_sessions, s->slot_count);
+     for (int i = 0; i < s->slot_count; i++) {
+         const server_slot *slot = &s->slots[i];
+-        if (!slot->prefill_waiting) continue;
+-        if (slot->prefill_admitted) {
+-            ready++;
+-        } else if (room > 0) {
+-            ready++;
+-            room--;
+-        }
++        if (slot->prefill_waiting && ++ready == limit) break;
+     }
+     if (ready < 2) return quantum;
+ 
+@@ -13944,12 +13935,13 @@ static bool server_prefill_enter(server *s, server_slot *slot, int *quantum) {
+         pthread_mutex_unlock(&s->model_mu);
+         return false;
+     }
+-    if (quantum && server_uses_prefill_phases(s))
++    if (quantum && (server_uses_prefill_phases(s) || s->max_prefill_sessions > 0))
+         *quantum = server_share_prefill_quantum_locked(s, *quantum);
+     slot->prefill_waiting = false;
+     if (!s->prefill_phase_active) s->prefill_pause_started = now_sec();
+-    if (!slot->prefill_admitted &&
+-        (server_uses_prefill_phases(s) || s->max_prefill_sessions > 0)) {
++    /* Phase membership spans chunks, while the round-robin cursor hands
++     * the next GPU turn to any ready prompt. */
++    if (!slot->prefill_admitted && server_uses_prefill_phases(s)) {
+         slot->prefill_admitted = true;
+         s->admitted_prefills++;
+     }
+@@ -20093,39 +20085,35 @@ static void test_decode_chunk_yields_when_unready(void) {
+     TEST_ASSERT(chunk.steps_left == 3 && s.decode_pending == 0);
+ }
+ 
+-static void test_prefill_admission_limit(server_scheduler scheduler) {
+-    server_slot slots[2] = {{.id = 0}, {.id = 1}};
+-    server s = {.slots = slots, .slot_count = 2, .last_prefill_slot = 1,
++static void test_capped_prefill_rotation(server_scheduler scheduler) {
++    server_slot slots[6] = {0};
++    server s = {.slots = slots, .slot_count = 6, .last_prefill_slot = 5,
+                 .batched_mode = true, .scheduler = scheduler,
+-                .max_prefill_sessions = 1};
++                .max_prefill_sessions = 4, .qwen_prefill_chunk = 1024};
+     pthread_mutex_init(&s.inference_mu, NULL);
+     pthread_mutex_init(&s.model_mu, NULL);
+     pthread_cond_init(&s.model_cv, NULL);
+ 
+-    int quantum = 2048;
+-    TEST_ASSERT(server_prefill_enter(&s, &slots[0], &quantum));
+-    TEST_ASSERT(quantum == 2048);
+-    server_prefill_leave(&s);
+-    TEST_ASSERT(slots[0].prefill_admitted && s.admitted_prefills == 1);
+-    pthread_mutex_lock(&s.model_mu);
+-    slots[1].prefill_waiting = true;
+-    TEST_ASSERT(server_next_prefill_slot_locked(&s) == -1);
+-    pthread_mutex_unlock(&s.model_mu);
+-    TEST_ASSERT(server_prefill_enter(&s, &slots[0], &quantum));
+-    TEST_ASSERT(quantum == 2048 && s.admitted_prefills == 1);
+-    server_prefill_leave(&s);
+-
+-    pthread_mutex_lock(&s.model_mu);
+-    server_prefill_release_locked(&s, &slots[0]);
+-    TEST_ASSERT(server_next_prefill_slot_locked(&s) == 1);
+-    pthread_mutex_unlock(&s.model_mu);
+-    TEST_ASSERT(server_prefill_enter(&s, &slots[1], &quantum));
+-    server_prefill_leave(&s);
+-    server_generation_enter(&s, &slots[1]);
+-    TEST_ASSERT(!slots[1].prefill_admitted && s.admitted_prefills == 0);
+-    TEST_ASSERT(!s.prefill_phase_active);
+-    server_generation_leave(&s);
+-
++    for (int i = 0; i < s.slot_count; i++) {
++        slots[i].id = i;
++        slots[i].prefill_waiting = true;
++    }
++    for (int turn = 0; turn < 2 * s.slot_count; turn++) {
++        const int id = turn % s.slot_count;
++        int quantum = 1024;
++        const int next = server_next_prefill_slot_locked(&s);
++        TEST_ASSERT(next == id);
++        if (next != id) break;
++        const bool entered = server_prefill_enter(&s, &slots[id], &quantum);
++        TEST_ASSERT(entered);
++        if (!entered) break;
++        TEST_ASSERT(quantum == 256);
++        server_prefill_leave(&s);
++        slots[id].prefill_waiting = true;
++    }
++    for (int i = 0; i < s.slot_count; i++) slots[i].prefill_waiting = false;
++    for (int i = 0; i < s.slot_count; i++) server_prefill_release_locked(&s, &slots[i]);
++    TEST_ASSERT(!s.prefill_phase_active && s.admitted_prefills == 0);
+     pthread_cond_destroy(&s.model_cv);
+     pthread_mutex_destroy(&s.model_mu);
+     pthread_mutex_destroy(&s.inference_mu);
+@@ -29201,9 +29189,9 @@ static void ds4_server_unit_tests_run(void) {
+     test_decode_batch_limit(1);
+     test_decode_batch_limit(4);
+     test_decode_chunk_yields_when_unready();
+-    test_prefill_admission_limit(SERVER_SCHEDULER_DEFAULT);
+-    test_prefill_admission_limit(SERVER_SCHEDULER_EXCLUSIVE);
+-    test_prefill_admission_limit(SERVER_SCHEDULER_POLITE);
++    test_capped_prefill_rotation(SERVER_SCHEDULER_DEFAULT);
++    test_capped_prefill_rotation(SERVER_SCHEDULER_EXCLUSIVE);
++    test_capped_prefill_rotation(SERVER_SCHEDULER_POLITE);
+     test_scheduler_prefill_phases(SERVER_SCHEDULER_EXCLUSIVE, SERVER_EXCLUSIVE_PREFILL_WAIT_DEFAULT_MS);
+     test_scheduler_prefill_phases(SERVER_SCHEDULER_EXCLUSIVE, 750);
+     test_scheduler_prefill_phases(SERVER_SCHEDULER_EXCLUSIVE, 0);

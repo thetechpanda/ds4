@@ -16,6 +16,7 @@
 #define DS4_KVSTORE_EXT_RESPONSES_VISIBLE (1u << 1)
 #define DS4_KVSTORE_EXT_THINKING_VISIBLE  (1u << 2)
 #define DS4_KVSTORE_EXT_SESSION_TITLE     (1u << 3)
+#define DS4_KVSTORE_EXT_VISION            (1u << 4)
 
 typedef enum {
     DS4_KVSTORE_REASON_UNKNOWN   = 0,
@@ -220,6 +221,21 @@ int ds4_kvstore_try_load_text(ds4_kvstore *kc,
                               ds4_kvstore_load_result *result,
                               const ds4_kvstore_trailer_hooks *hooks,
                               bool responses_protocol);
+/* Filter out shallower or tied checkpoints before loading a payload. */
+int ds4_kvstore_try_load_text_above(ds4_kvstore *kc, ds4_engine *engine,
+                                    ds4_session *session, const char *prompt_text,
+                                    int deeper_than, ds4_tokens *effective_prompt,
+                                    ds4_kvstore_load_result *result,
+                                    const ds4_kvstore_trailer_hooks *hooks,
+                                    bool responses_protocol);
+/* Only searches image checkpoints and validates the request's images.
+ * The caller builds the multimodal suffix from result->text_bytes. */
+int ds4_kvstore_try_load_vision(ds4_kvstore *kc, ds4_engine *engine,
+                                ds4_session *session, const char *prompt_text,
+                                const ds4_vision_span *images, size_t image_count,
+                                ds4_kvstore_load_result *result,
+                                const ds4_kvstore_trailer_hooks *hooks,
+                                bool responses_protocol);
 void ds4_kvstore_load_result_free(ds4_kvstore_load_result *result);
 
 bool ds4_kvstore_read_header(FILE *fp, ds4_kvstore_entry *e,

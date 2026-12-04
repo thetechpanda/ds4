@@ -5,7 +5,7 @@ rules.
 
 This directory rebuilds the experimental code tree from `main`. The audited
 base is `b3f50180ec2c7324892be1f50bc83555ccb8d5e7`, fetched on 9 November
-2026. `series.json` has fourteen ordered steps. It retains the experimental changes
+2026. `series.json` has seventeen ordered steps. It retains the experimental changes
 and fixes, integrates PRs #1328, #1322, #1323 and #1312, restores the queued
 V4.1 decode paths, repairs the Metal shader merge, adds the native embedding
 endpoint and the image-only vision batch client, and adds the opt-in exclusive
@@ -51,6 +51,15 @@ its tool list and reuse the cached prompt prefix.
 
 Patch 0014 renders system and developer messages in conversation order,
 including when they arrive alongside tool results in a live continuation.
+
+Patch 0015 rotates prefill slices across all ready sessions.
+`DS4_CONCURRENT_PP` sets how many prompts share the prefill turn budget.
+
+Patch 0016 adds `DS4_PP_CHUNK_STEPS`, defaults both concurrency caps and
+chunk sizes to four, and sets the exclusive prefill wait to 1500 ms.
+
+Patch 0017 lets decode use idle gaps in exclusive prefill and identifies
+batched requests in queue, progress, and optional batch timing logs.
 
 Run the maintenance check from a checkout containing this directory:
 

@@ -191,6 +191,22 @@ void ds4_session_payload_file_free(ds4_session_payload_file *p){
         free(p->path);
     }memset(p,0,sizeof(*p));
 }
+int ds4_session_vision_identities(const ds4_session *s,
+                                  ds4_vision_span *out, size_t cap) {
+    (void)s;
+    (void)out;
+    (void)cap;
+    return 0;
+}
+
+int ds4_session_load_payload_multimodal(ds4_session *s, FILE *fp,
+                                        uint64_t bytes,
+                                        const ds4_vision_span *images, size_t count,
+                                        char *err, size_t cap) {
+    assert(!images && !count);
+    return ds4_session_load_payload(s, fp, bytes, err, cap);
+}
+
 int ds4_session_load_payload(ds4_session *s,FILE *f,uint64_t bytes,char *err,size_t cap){
     (void)err;
     (void)cap;
@@ -387,7 +403,13 @@ int main(void){
     ds4_kvstore_load_result result={
         0
     };
-    assert(ds4_kvstore_try_load_text(&k,&e,&loaded,"prefix-C-suffix",&effective,&result,NULL,true)==512);
+    /* An equal or shallower disk checkpoint must leave the snapshot fallback
+     * in charge. The same file is usable above a shallower fallback. */
+    assert(ds4_kvstore_try_load_text_above(&k, &e, &loaded, "prefix-C-suffix", 512,
+                                          &effective, &result, NULL, true) == 0);
+    assert(!result.path && !loaded.tokens.len);
+    assert(ds4_kvstore_try_load_text_above(&k, &e, &loaded, "prefix-C-suffix", 511,
+                                          &effective, &result, NULL, true) == 512);
     assert(!memcmp(loaded.state,state,sizeof(state)));
     assert(ds4_tokens_starts_with(&effective,&s.tokens)&&effective.len==519);
     ds4_kvstore_load_result_free(&result);

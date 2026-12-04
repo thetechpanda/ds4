@@ -1,7 +1,7 @@
 {
   "version": 1,
   "base": "b3f50180ec2c7324892be1f50bc83555ccb8d5e7",
-  "target_tree": "dbd17dde64cfb201b0a9f2cc16fe2b3e18a2890a",
+  "target_tree": "f798c121ed0fab1fa3a7be25800170d05461e0d5",
   "steps": [
     {
       "kind": "local",
@@ -124,6 +124,30 @@
       "file": "0014-preserve-system-turn-order.patch",
       "sha256": "2f99e798634d6c1108c34658fdbb131be871a651a2b14f652d455a415c25be63",
       "tree": "dbd17dde64cfb201b0a9f2cc16fe2b3e18a2890a"
+    },
+    {
+      "kind": "local",
+      "role": "feature",
+      "reason": "Rotate prefill slices across ready sessions and cap the prompt turn-budget divisor",
+      "file": "0015-rotate-prefill-turns.patch",
+      "sha256": "68f608eb1d21f4931600c529fe002bf87f3c773557bf79075b0fe94c1d5f533e",
+      "tree": "e6114139988491f63c7a0a1b6b55d40596ca2775"
+    },
+    {
+      "kind": "local",
+      "role": "feature",
+      "reason": "Add bounded prefill groups and explicit scheduler defaults",
+      "file": "0016-prefill-chunk-defaults.patch",
+      "sha256": "2d2dd8dc83957489254250e5020c5b87476738ae0cd466103eecb986d96247bf",
+      "tree": "1f2a2641c94aab8220d53967dcdd459309919f35"
+    },
+    {
+      "kind": "local",
+      "role": "bug-fix",
+      "reason": "Yield idle exclusive prefill turns and trace batched requests through the scheduler",
+      "file": "0017-exclusive-prefill-and-request-logging.patch",
+      "sha256": "72c91737a6c33a86ec8700a6c6aa3f396df38555cf7eeeceff3f2641632883f7",
+      "tree": "f798c121ed0fab1fa3a7be25800170d05461e0d5"
     }
   ],
   "tracked_heads": {
