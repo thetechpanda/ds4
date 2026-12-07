@@ -1,8 +1,8 @@
 diff --git a/ds4_server.c b/ds4_server.c
-index 0002223c..a84ed832 100644
+index 81e642709843d20a3f028a207ca43ca305cf3c97..3c0ed5254f3d606c1c8d7aa7be2c0a0b8ef3e0f3 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -12226,6 +12226,64 @@ static int kv_cache_try_load(server *s, server_slot *slot, const request *req,
+@@ -12296,6 +12296,64 @@ static int kv_cache_try_load(server *s, server_slot *slot, const request *req,
      return loaded;
  }
  
@@ -67,7 +67,7 @@ index 0002223c..a84ed832 100644
  /* A text-only suffix tokenizer would turn image markers into literal text.
   * Keep the exact live tokens and splice each new image's already-built token
   * block into the suffix. Historical image positions follow the live frontier,
-@@ -14784,11 +14842,11 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+@@ -14855,11 +14913,11 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
                     j->req.image_count, cached, prompt_for_sync->len);
      }
      if (cached == 0) slot->continued_last_store_tokens = 0;
@@ -84,7 +84,7 @@ index 0002223c..a84ed832 100644
          if (!kv_cache_store_current_scheduled(s, slot, "evict",
                                                j->req.prompt_text)) {
              ds4_tokens_free(&effective_prompt);
-@@ -14845,6 +14903,15 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+@@ -14916,6 +14974,15 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
              cache_source = "image-prefix";
          } else {
              image_prefix_store_len = anchor;
@@ -100,7 +100,7 @@ index 0002223c..a84ed832 100644
          }
      }
      const bool responses_reasoning_state_preserved =
-@@ -14934,10 +15001,19 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+@@ -15005,10 +15072,19 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
  
      bool cold_saved = false;
      int cold_store_len = 0;
@@ -121,7 +121,7 @@ index 0002223c..a84ed832 100644
      }
      int suppressed_continued_last = -1;
      if (cold_store_len >= s->kv.opt.min_tokens) {
-@@ -18895,6 +18971,25 @@ static void test_batched_prefill_hands_off_to_active_decode(void) {
+@@ -18956,6 +19032,25 @@ static void test_batched_prefill_hands_off_to_active_decode(void) {
      pthread_mutex_destroy(&s.inference_mu);
  }
  
@@ -147,7 +147,7 @@ index 0002223c..a84ed832 100644
  static void test_batched_live_continuation_slot_binding(void) {
      server s = {0};
      server_slot slots[3] = {0};
-@@ -27508,6 +27603,7 @@ static void ds4_server_unit_tests_run(void) {
+@@ -27574,6 +27669,7 @@ static void ds4_server_unit_tests_run(void) {
      test_mixed_prefill_quantum_option();
      test_multimodal_prefill_resume_frontier();
      test_batched_prefill_hands_off_to_active_decode();

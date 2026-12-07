@@ -1,8 +1,8 @@
 diff --git a/ds4_help.c b/ds4_help.c
-index 15a0ab7d..3b609a92 100644
+index 73bb5f5570fe6fd9b47a50a0446c0f6e2f1feb90..c1637efa01f1a320ba8de8ebba07ac3ef449b64d 100644
 --- a/ds4_help.c
 +++ b/ds4_help.c
-@@ -371,6 +371,7 @@ static void print_kv_cache(FILE *fp, const help_colors *c) {
+@@ -375,6 +375,7 @@ static void print_kv_cache(FILE *fp, const help_colors *c) {
      opt(fp, c, "--kv-disk-space-mb N", "Disk budget. Default when enabled: 4096");
      opt(fp, c, "--kv-cache-min-tokens N", "Do not save/load checkpoints shorter than N. Default: 512");
      opt(fp, c, "--kv-cache-cold-max-tokens N", "Save a cold prompt prefix up to N tokens, including longer prompts. 0 disables. Default: 30000");
@@ -11,7 +11,7 @@ index 15a0ab7d..3b609a92 100644
      opt(fp, c, "--kv-cache-boundary-trim-tokens N", "Trim tail tokens for cold boundary saves. Default: 32");
      opt(fp, c, "--kv-cache-boundary-align-tokens N", "Align cold boundary saves to this multiple. Default: 2048");
 diff --git a/ds4_kvstore.c b/ds4_kvstore.c
-index c32b58ef..e4fbf8b6 100644
+index c32b58ef73086a17218ac66c99f95269d8363e64..e4fbf8b62d44e2f916b431b203ee9b5e51116118 100644
 --- a/ds4_kvstore.c
 +++ b/ds4_kvstore.c
 @@ -172,9 +172,21 @@ ds4_kvstore_options ds4_kvstore_default_options(void) {
@@ -71,7 +71,7 @@ index c32b58ef..e4fbf8b6 100644
      }
      return last_user >= kc->opt.min_tokens ? last_user : -1;
 diff --git a/ds4_kvstore.h b/ds4_kvstore.h
-index 095a8b5f..a829c820 100644
+index 095a8b5f1783ed5f8ea4ec00c77b483855751ff1..a829c8204ddeb63f050122dbe46369da4a0b1846 100644
 --- a/ds4_kvstore.h
 +++ b/ds4_kvstore.h
 @@ -58,12 +58,24 @@ typedef struct {
@@ -110,10 +110,10 @@ index 095a8b5f..a829c820 100644
  const char *ds4_kvstore_key_kind(uint8_t ext_flags);
  
 diff --git a/ds4_server.c b/ds4_server.c
-index a84ed832..d10c9f28 100644
+index 3c0ed5254f3d606c1c8d7aa7be2c0a0b8ef3e0f3..02f388c5cee2476ae2c103724e95fa2c6fd8aeac 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -15014,6 +15014,18 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+@@ -15085,6 +15085,18 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
              cold_store_len = kv_cache_cold_len_before_first_image(
                  cold_store_len, (int)j->req.images[0].token_start);
          }
@@ -132,7 +132,7 @@ index a84ed832..d10c9f28 100644
      }
      int suppressed_continued_last = -1;
      if (cold_store_len >= s->kv.opt.min_tokens) {
-@@ -17170,6 +17182,13 @@ static server_config parse_options(int argc, char **argv) {
+@@ -17229,6 +17241,13 @@ static server_config parse_options(int argc, char **argv) {
              c.kv_cache.min_tokens = parse_int_arg(need_arg(&i, argc, argv, arg), arg);
          } else if (!strcmp(arg, "--kv-cache-cold-max-tokens")) {
              c.kv_cache.cold_max_tokens = parse_nonneg_int_arg(need_arg(&i, argc, argv, arg), arg);
@@ -146,7 +146,7 @@ index a84ed832..d10c9f28 100644
          } else if (!strcmp(arg, "--kv-cache-continued-interval-tokens")) {
              c.kv_cache.continued_interval_tokens = parse_nonneg_int_arg(need_arg(&i, argc, argv, arg), arg);
          } else if (!strcmp(arg, "--kv-cache-boundary-trim-tokens")) {
-@@ -25193,6 +25212,36 @@ static void test_kv_cache_cold_target_preserves_only_bounded_chat_anchor(void) {
+@@ -25259,6 +25278,36 @@ static void test_kv_cache_cold_target_preserves_only_bounded_chat_anchor(void) {
      ds4_tokens_free(&prompt);
  }
  
@@ -183,7 +183,7 @@ index a84ed832..d10c9f28 100644
  static void test_kv_cache_continued_uses_aligned_frontiers(void) {
      kv_disk_cache kc = {0};
      kc.enabled = true;
-@@ -27780,6 +27829,7 @@ static void ds4_server_unit_tests_run(void) {
+@@ -27846,6 +27895,7 @@ static void ds4_server_unit_tests_run(void) {
      test_image_prefix_anchor_without_marker_is_zero();
      test_kv_cache_cold_target_bounds_long_qwen_prompts();
      test_kv_cache_cold_target_preserves_only_bounded_chat_anchor();

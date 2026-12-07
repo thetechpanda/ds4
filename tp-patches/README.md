@@ -3,13 +3,13 @@
 See [AGENTS.md](AGENTS.md) for PR-status, review-document, and patch-maintenance
 rules.
 
-This directory rebuilds the experimental code tree from `main`. The audited
-base is `b3f50180ec2c7324892be1f50bc83555ccb8d5e7`, fetched on 9 November
-2026. `series.json` has eighteen ordered steps. It retains the experimental changes
-and fixes, integrates PRs #1328, #1322, #1323 and #1312, restores the queued
-V4.1 decode paths, repairs the Metal shader merge, adds the native embedding
-endpoint and the image-only vision batch client, and adds the opt-in exclusive
-and polite server schedulers and image KV checkpoints from PR #1343. The embedding
+This directory rebuilds the Edge code tree from upstream `main`. The audited
+base is `83356ca9` (see the full SHA in `series.json`), fetched on
+8 December 2026. The 19 steps carry the remaining Edge changes, including the
+updated PR #1328, disk cache work from #1322, #1323 and #1343, the adapted
+model-free gate from #1312, native embeddings, the vision batch client, and
+the server schedulers and dashboard. See [the rebase review](ACTIVE_PR_AUDIT.md#8-december-2026-edge-rebase)
+for the disposition of each patch. The embedding
 step includes token-mean vectors (served as a JSON array of floats by
 default, or as base64-encoded little-endian float32 bytes for
 `encoding_format: "base64"`, the form the official OpenAI SDK requests),
@@ -64,6 +64,10 @@ batched requests in queue, progress, and optional batch timing logs.
 Patch 0018 serves a performance dashboard at `/dashboard` on the DS4
 server port. It charts slot occupancy, requests, and PP/TG throughput, and
 shows per-slot PP, TG, and time to first token, including a recent completion history.
+
+Patch 0019 carries Edge's tracked rolling-context research notes and local
+ignore entries, and makes the vision batch client executable. The final tree
+pin matches Edge outside this recipe directory.
 
 Run the maintenance check from a checkout containing this directory:
 

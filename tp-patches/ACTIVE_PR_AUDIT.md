@@ -1,5 +1,40 @@
 # PR status inventory
 
+## 8 December 2026 Edge rebase
+
+Edge was rebased from `25af7254` onto upstream `83356ca9`. The base includes
+Qwen4-35B-A3B (`279e37a4`), Qwen Metal n-gram overlap (`94d3cb0a`), and V4.1
+SSD read-ahead and shared-expert overlap (`a6463583`, `3df94e10`).
+[Upstream changes](https://github.com/antirez/ds4/compare/b3f50180...83356ca9)
+
+| PR | GitHub state | Edge integration | Audited head |
+| --- | --- | --- | --- |
+| [#1328](https://github.com/antirez/ds4/pull/1328) | Open | merge-local. Full range, including returning SSD expert reservations on failure and waiting for command completion before retiring cache marks. | `2d48e3b7e165` |
+| [#1322](https://github.com/antirez/ds4/pull/1322) | Open | merge-local. Retained pre-image text checkpoint fallback. | `15b721628e9c` |
+| [#1323](https://github.com/antirez/ds4/pull/1323) | Open | merge-local. Retained last-user cold-store anchor. | `78ec082e4b57` |
+| [#1312](https://github.com/antirez/ds4/pull/1312) | Closed without merge | partial-local. Kept the local gate with the latest model-free policy and compact-dispatch checks. The PR's Metal runtime checks remain separate. | `c8a953899fea` |
+| [#1343](https://github.com/antirez/ds4/pull/1343) | Open | merge-local. Retained image-conditioned disk checkpoints and image identity checks. | `fffc283ef093` |
+
+| Step | Rebase decision |
+| --- | --- |
+| 0001 | Retained the experimental bundle and local fixes. Kept upstream's token-ID-ranked Qwen4 tokenizer and the existing merge-table tokenizer. Retired redundant Qwen MTP boundary calls and tail copies, plus two kernel tests that were byte-identical to upstream's. |
+| 0002 | Advanced #1328 to the current head. |
+| 0003–0004 | Kept pre-image text reuse and last-user anchoring. Their fallbacks still apply when a full image checkpoint is unavailable. |
+| 0005 | Retained queued V4.1 decode and logits alongside upstream's SSD-specific overlap. |
+| 0006 | Kept the existing model-free gate and added tokenizer, KV, and policy coverage. |
+| 0007 | Kept the Metal shader repairs and restored the upstream IQ2_XXS projection used by the merged runtime. |
+| 0008–0009 | Retained native embeddings and the vision batch client. The client is now tracked on Edge. |
+| 0010–0012 | Retained the scheduler, image-conditioned checkpoints, and preference for deeper text checkpoints. |
+| 0013–0014 | Kept stable tool sorting and ordered system/developer turns. Updated the Qwen4-35B renderer to preserve literal chat markers and append a live tool tail after the existing end token. |
+| 0015–0018 | Kept prefill rotation, caps and defaults, exclusive scheduling and request logging, and the performance dashboard. |
+| 0019 | Added the tracked Edge documentation and ignore entries to the recipe and matched the vision client's executable bit. |
+
+The model-free server, tokenizer, session-state, KV, and Qwen policy checks
+passed during the rebase. The Metal SSD fixture exposed an IQ2_XXS
+shader export that the previous Edge tree also lacked. Step 0007 restores
+the upstream shader with Edge's slot mapping. The shader repair has no
+runtime result. No new performance figures were collected.
+
 ## 2 December 2026 image KV integration
 
 [PR #1343](https://github.com/antirez/ds4/pull/1343) is **open** on GitHub at

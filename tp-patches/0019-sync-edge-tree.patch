@@ -1,0 +1,268 @@
+diff --git a/.gitignore b/.gitignore
+index ce0eb5d723ee4b4f380c0a22a448d05ae4f4953a..e4ec3ee8c8083ff7c61c224816d1286579fa095a 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -130,6 +130,7 @@ __pycache__/
+ /gguf-tools/libds4quants.dylib
+ /gguf-tools/libds4quants.so
+ /misc/
++/.worktrees/
+ .*.swp
+ .DS_Store
+ 
+@@ -147,3 +148,10 @@ __pycache__/
+ /tests/test_kvstore_near_tail
+ /tests/test_qwen4_prompt_checkpoint
+ /tests/test_q8_row_batch
++
++# disable commit internal tools
++minispec/
++openspec/
++.opencode
++.codex
++docs/DS4_Qwen3_Metal_Plan.md
+diff --git a/docs/research/rolling-context/OTHER-MODELS.md b/docs/research/rolling-context/OTHER-MODELS.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..41e7f791b1ee92e54ade0d3f5e3bfa344f24d94d
+--- /dev/null
++++ b/docs/research/rolling-context/OTHER-MODELS.md
+@@ -0,0 +1,50 @@
++# Rolling context across DS4 model families
++
++*Source audit · 3 December 2026*
++
++[Swift design paper](QWEN.md) · [Supported DS4 models](../../MODELS.md) · [Audited patch recipe](../../../tp-patches/series.json)
++
++The Swift proposal separates an append-only session from the physical storage used by its attention cache. That separation applies to the other DS4 families. The cache unit to recycle varies by model, and the DuoAttention split only saves resident memory when the groups have independently stored keys and values. This is a source assessment of the local tree and the indicated historical branches. Quality and memory figures for a new rolling policy require model runs.
++
++| Model | Existing history representation | Candidate for a no-replay rollover | DuoAttention portability |
++| --- | --- | --- | --- |
++| Swift / Qwen3.8 Flash Next | Gated DeltaNet state plus grouped attention and a shared sparse block index | Retain recurrent state and roll four-token attention blocks | Two independently storable KV groups per attention layer. Requires per-group selection and calibration. |
++| GLM 5.3 Flash | Recurrent KDA plus shared attention latents and pooled DSA index keys | Retain KDA state and roll complete index pools with the corresponding latent rows | Shared latent storage favors a layer or cache policy. Splitting query heads leaves the common rows allocated. |
++| GLM 5.2 and full GLM 5.3 | Absorbed MLA latents, separate positional tails, and DSA top-k reuse across layers | Bound token rows and update index owners and consumers together | Shared latent storage limits cache savings from per-head policies. Layer or index-owner policies are plausible experiments. |
++| DeepSeek V4 Flash and PRO | Native raw sliding window plus ratio-4 and ratio-128 compressed history | Keep the native local branch and bound completed compressed rows | Shared compressed rows favor a long-range cache policy. Each layer already combines local and longer-range candidates. |
++| DeepSeek V4.1 Flash | Native raw sliding window plus shared CSA2 histories and hierarchical selection | Bound completed rows per shared cache owner and carry the pooling frontier | A group of layers sharing a history is the natural unit. Query-head splitting does not split the physical owners. |
++| Laguna, historical DS4 branches | Native local-attention rings and separate global attention layers | Reuse wrap and serialization mechanics. Global layers need a new retention policy to bound them. | The trained local/global layer split already provides a useful baseline. |
++
++## GLM 5.3 Flash
++
++The Flash artifact uses `glm5-next`. Its DS4 graph combines KDA recurrence and convolution state with DSA attention. The DSA cache has a shared 512-dimensional latent row per token. The sparse selector keeps 128-dimensional summaries of four-token pools and carries keys and gates for the current partial pool. The Flash language graph has zero DSA rotary dimensions, so the Swift two-query RoPE adaptation has no work to do there. The implementation still needs causal logical positions, physical row mapping, stable pool boundaries, and separate handling of any vision metadata. [GLM shape and cadence](../../../ds4.c#L759) · [Compact cache sizing](../../../ds4.c#L40306) · [Pool construction](../../../metal/dsv4_misc.metal#L1069) · [Publisher configuration](https://huggingface.co/zai-org/GLM-5.3-Flash/blob/main/config.json)
++
++This is the closest DS4 port to Swift's recurrent-plus-sparse policy. Start with one text session and MTP disabled. Filter old complete pools from candidate selection and leave KDA and the current partial pool continuous. Test four-token boundaries against the compact attention oracle, then verify the same forced stream across multiple wrap points. Moving latent rows separately from their pool IDs would cause retrieval to point at unrelated tokens. [Pooled attention fixture](../../../tests/test_glm_attention.c#L342) · [KDA fixture](../../../tests/test_glm53_kda.c)
++
++## GLM 5.2 and full GLM 5.3
++
++DS4's full GLM 5.3 converter emits `glm-dsa`, which selects the same engine shape as GLM 5.2. The 78-layer trunk uses compact MLA/DSA with shared latents. The compact path stores a raw 64-dimensional rotary tail separately from the 512-dimensional latent row. The indexed gather rotates that tail using the selected position. The sparse indexer separately stores already-rotated per-token keys in owner layers. Downstream layers reuse the owner's selection for the same query. [Full 5.3 converter](../../../gguf-tools/glm53_full_quantize.py#L226) · [Loader dispatch](../../../ds4.c#L7297) · [GLM 5.2 shape](../../../ds4.c#L715) · [Rotary gather](../../../metal/dsv4_misc.metal#L3388) · [Index reuse](../../../ds4.c#L40034)
++
++First keep original positions and mask old token rows at index selection. Apply the same eligible range to every consumer of that selection. A later compaction must explicitly choose which position goes to the raw-tail gather, and rephase the rotated indexer keys or their queries consistently. The shared latent remains necessary whenever any query head still uses that row. A retention test by owner or layer can reduce whole buffers after calibration. [Compact row planner](../../../ds4.c#L62907) · [Compact attention reference](../../../tests/test_glm_attention.c#L46)
++
++## DeepSeek V4 Flash and PRO
++
++The native raw branch already slides over 128 tokens. The Metal graph maps logical positions into a raw ring, with additional capacity where prefill or speculation needs it. The persistent longer-range cache is the opportunity. In this tree, Flash has two SWA-only layers, then alternating ratio-4 and ratio-128 layers. PRO also starts with ratio-128 layers. Ratio-4 uses compressed attention rows and an index, with pooling carry across boundaries. Ratio-128 produces a separate heavily compressed history. Both families have learned sink logits in the softmax denominator. Those logits do not consume pinned token cache rows. [Compression layout](../../../ds4.c#L1461) · [Raw ring](../../../ds4.c#L21937) · [Compressor state](../../../ds4.c#L17352) · [Sink computation](../../../ds4.c#L12779) · [DeepSeek V4 report](https://arxiv.org/abs/2606.19348)
++
++Leave native SWA and the live compressor frontiers intact and first mask old **completed** compressed rows. Use the same surviving range for the ratio-4 index and its values, and change the visibility of ratio-128 rows as its own experiment. A 128-token-aligned policy is a convenient starting point for preserving both compression phases. Measure far recall before replacing the old storage with a bounded buffer. DSpark's raw-ring slack covers short speculative rollback today. Rolling completed compressed rows adds new overwrite targets that must survive rejection. [Speculative raw-cache assumptions](../../../ds4.c#L22019) · [Checkpoint layout](../../../ds4.c#L66540)
++
++## DeepSeek V4.1 Flash
++
++V4.1 uses its own causal encoder-decoder and CSA2 graph. DS4 has 40 raw 128-row rings and four shared long-range cache owners. The zero-based source layers are 2, 8, 14, and 20, with retained rows at ratios 2, 2, 2, and 1. Index keys and optional BF16 copies must follow the same resident row mapping as the corresponding values. The hierarchical selector also reuses candidate information across layers, and the ratio-2 owners carry unfinished pooling inputs. [V4.1 paper](https://arxiv.org/abs/2609.19969) · [Owner map](../../../ds4.c#L1479) · [Allocation](../../../ds4.c#L41412) · [Candidate reuse](../../../ds4.c#L42043)
++
++Apply a completed-row cutoff to each owner and all consumers of its index and candidate mask. Preserve raw SWA, unfinished pools, and Engram history. A 16-token-aligned cutoff is an initial policy that accommodates complete ratio-2 rows and groups of eight compressed rows. Keep chunk publication and speculative acceptance separate. V4.1 already stages raw windows for prefill and explicitly backs up overwritten raw rows during DSpark verification. The paper's SWA Bounded Replay concerns reconstructing local state from a bounded replay when restoring persistent cache. The experiment here instead measures a live rollover that evaluates zero old tokens. [Raw prefill staging](../../../ds4.c#L43084) · [DSpark rollback](../../../ds4_deepseek41_dspark.h#L349) · [V4.1 prefill fixture](../../../tests/test_deepseek41_prefill.c)
++
++## Laguna and wider applicability
++
++The Laguna implementation is visible in historical DS4 topic refs, outside the active recipe. The inspected graph allocates a 512-row ring for its local layers and context-sized caches for the global layers. Native local eviction preserves the model's trained local visibility. The global layers and session context limit remain separate. Local commits `b388b8cc` and `b9d8e7fc` are good references for oversized prefill commits and post-wrap speculative verification, respectively. The first also contains a bit-exact Metal test of a 1,024-row prefill writing a 512-row ring. The commits come from separate topic refs. The history also contains `928b3d71`, which shows conversation affinity and background prefill with a resident session pool. That mechanism spends compute preparing the next context before switching. [Active recipe](../../../tp-patches/series.json)
++
++Outside DS4, the strongest direct evidence remains the authors' experiments. StreamingLLM tested Llama-2, MPT, Falcon, and Pythia. DuoAttention tested Llama and Mistral variants, with learned policies tied to the tested weights. For another architecture, check whether its physical KV is per head, per group, per layer, or shared across layers. That determines which retention policy physically frees memory. [StreamingLLM notes](sources/STREAMINGLLM.md) · [DuoAttention notes](sources/DUOATTENTION.md)
++
++## Shared server work
++
++Use the same continuation contract, rollover counters, and checkpoint ownership for all families. Serialize cache descriptors by model family and version. Keep engine decisions about retained rows, rewind and positions inside the model backend. Test first with one resident Metal text session, then compare multi-slot restore, batching and supported speculative modes. The ordinary TP payload loader rebuilds both ranks from saved tokens. No-replay restore on that route needs compatible state restoration on every rank. CUDA, ROCm, and layer-sharded routes also need indexing and commit validation. [TP load](../../../ds4.c#L66645) · [DS4 backend support](../../MODELS.md) · [Server batch behavior](../../SERVER.md#multiple-sessions)
+diff --git a/docs/research/rolling-context/QWEN.md b/docs/research/rolling-context/QWEN.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..21c9da96fbb762ff81814b043cfb51211b553280
+--- /dev/null
++++ b/docs/research/rolling-context/QWEN.md
+@@ -0,0 +1,117 @@
++# Rolling the Swift context without replay
++
++*DS4 implementation proposal and experimental design · 3 December 2026*
++
++[MIT CSAIL talk](sources/MIT-CSAIL-TALK.md) · [StreamingLLM](sources/STREAMINGLLM.md) · [DuoAttention](sources/DUOATTENTION.md) · [Applicability to other models](OTHER-MODELS.md)
++
++## Abstract
++
++Swift 1.5 / Qwen3.8 Flash Next can plausibly continue an append-only conversation while recycling old attention keys and values. The proposed execution keeps the recurrent state live, retains a small set of initial attention blocks, and reuses a fixed number of physical rows for recent tokens. Incoming tokens are evaluated once. A rollover evaluates zero old tokens. This changes attention visibility and preserves past influence through Gated DeltaNet and surviving activations, so it is an approximate continuation. We propose a Metal quality experiment before implementing a bounded cache. A second experiment tests whether keeping older rows available to selected KV groups recovers the long-range recall lost by a uniform rolling window. The memory figures below are allocator estimates. Model quality and latency remain unmeasured.
++
++## 1. Semantics and baseline
++
++Consider a session with pinned system text followed by old turns and a recent tail. On rollover the engine removes some middle rows from direct attention, leaves the tail and recurrent state in place, and processes the next input. Every emitted token remains part of the original causal stream. The session may still be influenced by a discarded turn. A clean run of the shortened transcript uses different intermediate activations and is a separate baseline that requires a fresh prefill or a compatible checkpoint. Replaying a different screenshot, changing tools or instructions, and rolling back an already accepted turn are history edits and continue through the current exact-prefix path. [Recurrent update](../../../metal/qwen4.metal#L797) · [Prefix checks and reset](../../../ds4.c#L79523) · [Image history rewrite](../../../ds4_server.c#L4025)
++
++Swift's Qwen shape has 48 trunk layers. Each set of four contains three Gated DeltaNet layers and one gated attention layer. The extra MTP block also uses attention. Each attention layer has 24 query heads and two shared KV heads. At long contexts, a learned index scores pooled four-token blocks and the attention kernels receive one selected list per query row, shared by both KV groups. The budget is 512 complete blocks (2,048 tokens) plus a possible incomplete causal tail. The dense warm-up path precedes this sparse path. [Model shape](../../../ds4.c#L803) · [Layer layout](../../../ds4.c#L1013) · [Sparse selection](../../../ds4.c#L61182) · [Selected-row attention](../../../metal/qwen4.metal#L2347)
++
++Current Qwen storage uses `g->pos` as the write position and the length of a contiguous cache prefix. Inference rejects rows beyond `ctx_cap`. The HTTP request and decode budget also use a context limit. The model's graph position must match the checkpoint token length for reuse and serialization. Removing tokens from an HTTP prompt or the checkpoint token vector therefore cannot implement rollover. The logical stream, while valid as an append-only lineage, needs a separate cache geometry. This audit used tree `a535870d` with the local scheduler and image disk-cache changes from recipe steps 0010–0011. [Graph guard](../../../ds4.c#L61749) · [HTTP admission](../../../ds4_server.c#L17674) · [Decode budget](../../../ds4_server.c#L15914) · [Payload save checks](../../../ds4.c#L66066) · [Patch recipe](../../../tp-patches/series.json)
++
++## 2. Test the attention policy in existing storage
++
++Start with one Metal session, text input, MTP off, fixed model weights and RoPE configuration, and a teacher-forced continuation. A practical starting case uses a 16,384-token allocation, a 12,288-token prompt, and a recent window of 8,192 tokens. Enable the experimental policy on a chosen forward row within that range. Keep the underlying graph layout and all recurrent state. A policy applied to a query row governs the logit distribution produced by that row. A logit vector already computed before the switch belongs to the old policy. [Metal generation harness](../../../tests/test_qwen4_generation.c#L84)
++
++| Run | Eligible history | Position treatment |
++| --- | --- | --- |
++| Swift baseline | Existing all-history sparse attention | Existing positions |
++| Recent only | Recent complete blocks and the causal tail | Existing positions |
++| Streaming control | Pinned prefix and recent blocks | Existing positions |
++| StreamingLLM-style | Same retained blocks as the control | Window-relative scoring |
++| Clean replay reference | Freshly evaluated pinned prefix and retained transcript | Native positions for the rebuilt transcript |
++
++Use the same forced tokens for all runs and log the exact first row where each policy applies. Keep the sparse budget fixed for the rolling variants and reserve initial blocks within it. Four initial tokens fit one Swift index block and are an experimental starting point. A separate sweep can pin the blocks containing actual system instructions. A short attention sink and the system message serve different purposes. [StreamingLLM ablations](https://arxiv.org/html/2309.17453v4#S4.SS4) · [Swift dense-to-sparse dispatch](../../../ds4.c#L1032)
++
++### Selection and kernel integration
++
++For each query row, align the recent start down to a block boundary, keeping at most three additional old tokens. Merge any overlap with the pinned prefix. Score only complete eligible recent blocks, retain the model's top-k rule for that range, and expand selected block IDs into physical token rows. Add the forced pinned IDs once and keep the native causal incomplete tail. When fewer blocks are eligible than the budget, select only valid blocks. The initial experiment starts beyond the dense crossover with a large enough recent window to exercise sparse attention throughout. Production must handle the small-window and warm-up cases too. [Score and selection call sites](../../../ds4.c#L61210) · [Block expansion and tail](../../../metal/qwen4.metal#L2185)
++
++A view starting at the recent block boundary is a useful first implementation for a single decode row. The scorer sees local block numbering and a query position adjusted by the view offset for causality. Expansion maps the chosen block IDs back to physical rows, and attention dispatch receives the original graph position. This preserves the selector's work ordering without scanning evicted blocks. Merely writing negative scores for evicted rows is insufficient because the radix path maps nonpositive values to the same key. The vector path supplies tile maxima that also need to agree with the candidate range. Validate the scalar and vector paths and their dispatch thresholds before extending the policy to multi-row prefill. [Score kernels](../../../metal/qwen4.metal#L1679) · [Radix selector](../../../metal/qwen4.metal#L1899) · [Metal dispatch](../../../ds4_metal.m#L52266)
++
++### Window-relative RoPE without rewriting the tail
++
++StreamingLLM puts the retained tokens into contiguous positional order and applies RoPE to unrotated keys on read. Swift's Metal cache stores rotated FP16 attention keys. Its raw FP32 indexer keys are pooled, normalized, and rotated at each block's first token before the pooled key is stored as FP16. Both scoring stages matter when changing positions. [StreamingLLM positioning](https://arxiv.org/html/2309.17453v4#S3.SS2) · [K cache write](../../../metal/qwen4.metal#L1424) · [Pooled key write](../../../metal/qwen4.metal#L1604)
++
++For text with a pinned prefix and one contiguous tail, define `d_g` as the number of positions removed before a key group `g`. Let `p` be a key's stored positional coordinate, `t'` the desired window-relative query coordinate, and `R(x)` the rotary transform at position `x` on its rotated dimensions. Per group, use the query rotated at `t' + d_g` against the stored key at `p`. The relative phase is then `p - d_g - t'`, the same as rotating the key at its compacted position. With pinned and recent rows, `d_g` is zero for the pins and the dropped length for the tail. Thus recent keys can use the original-position query, while pinned keys use the compacted-position query. The untouched dimensions are shared. [NeoX rotation](../../../metal/qwen4.metal#L1354)
++
++Produce the two variants from the same normalized query using the configured frequencies and magnitude scale. A phase-only delta rotation on an already rotated query uses unit magnitude, including when YaRN changed the original scale. FP16 cache rounding and kernel-specific query conversions mean the implementation should use a tolerance against an oracle on the same dequantized keys. Generate indexer query variants as well if the pins are ranked. Forced pins need no indexer score. The attention path must apply one softmax across both row groups, or merge unnormalized softmax partials before applying the output gate. Two separately normalized outputs cannot be added to reproduce that operation. [YaRN](../../../ds4.c#L7135) · [Decode accumulation](../../../metal/qwen4.metal#L2280) · [Attention merge](../../../metal/qwen4.metal#L2400)
++
++A host calculation checked this identity over 64 synthetic dot products with 64 rotated dimensions, total widths of 128 and 256, half-rounded stored keys, offsets up to 196,608, and a fixed scaled-frequency case. The maximum absolute difference from explicitly rephasing the dequantized keys in double precision was about `1.6e-11`. This checks the phase algebra. Kernel rounding, sparse selection, and generation quality need their own tests.
++
++Treat this as a text-only positional experiment within Swift's native 262,144-token range. A physically bounded cache and a bounded range of positional encodings are distinct. Running beyond the native range calls for separate tests of phase precision and extrapolation. Qwen images use three rotary coordinates on each image grid and adjust the running position offset. Keep image spans whole, include their wrappers and fingerprints in session state, and verify their geometry before extending any rebasing scheme to vision. [Model native context](https://huggingface.co/Qwen/Qwen3.8-Flash-Next/blob/main/config.json) · [Multimodal positions](../../../ds4.c#L60211)
++
++## 3. Bound physical storage
++
++Use explicit fields for the logical next token, the oldest surviving tail token, the pinned row count, the physical row mapping, and the position regime. The live token IDs and image metadata need only describe resident spans plus the bounded information used for append validation. Applications may separately retain their transcript. Keep the logical counter wide enough for many rollovers and check conversions into existing kernel and HTTP types.
++
++A first storage prototype can compact surviving rows at controlled four-token boundaries. For each attention layer, move K, V, raw indexer keys, pooled indexer keys, and their positions together. Keep the recurrent and short-history tensors continuous. Retaining original phases during a compaction is compatible with the two-query test. Layout must preserve complete four-token pools and a coherent partial block. This route can reuse most of the current contiguous kernels and exposes the cost of moving the surviving tensors.
++
++A production ring would reserve fixed slots for the pinned rows and recycle recent rows by logical block number. Preparation, index pooling, scoring, expansion, and attention must agree on the mapping from logical to physical rows. A block may be recycled only once no query or uncommitted speculative branch still needs it. Current Qwen prefill writes a chunk's caches before querying them. A wrapped write could overwrite keys required by an earlier query in the same chunk. Options include staging new rows until attention finishes, allocating sufficient temporary headroom, or splitting work at the boundary. Measure rollover latency for the staging or copy path. DeepSeek's raw cache and Laguna commits `b388b8cc` and `b9d8e7fc` provide references for physical wrap and staged commit. [Existing Qwen cache preparation](../../../ds4.c#L61226) · [DeepSeek raw-ring mapping](../../../ds4.c#L21955)
++
++### State and publication
++
++| State | Required behavior |
++| --- | --- |
++| Gated DeltaNet and convolution | Carry the current matrices and short convolution history forward across the slide. Reset them only when starting an independent history. |
++| PLE | Retain the recent token IDs and convolution buffer needed by the n-gram embeddings. |
++| K, V and index | Keep causality and the four-token block layout consistent for each layer. Publish the new mapping and eligible ranges together. |
++| Position state | Preserve the distinction between a logical token ID, a physical cache row, and the coordinates used for RoPE. |
++| Logits and token acceptance | Publish logits only with the frontier and attention policy that produced them. A cancelled or failed roll must leave the last committed frontier reusable or invalidate it explicitly. |
++| MTP | Start with ordinary target decode. Later, keep predictor KV, lookahead, verify snapshots, and accepted/rejected rows consistent with wrap. Stage or protect eviction targets until acceptance is known. |
++
++The constant-size recurrent state is part of the reason rolling is plausible. It is also the reason removing explicit keys cannot guarantee that old material is forgotten. Existing speculative rewind stores only a few recent frontier snapshots. It is useful for bounded rollback, and a separate mechanism from discarding the front of a live stream. [Graph reset](../../../ds4.c#L60867) · [Predictor boundaries](../../../ds4.c#L62260) · [Rewind](../../../ds4.c#L90343)
++
++## 4. Keep older recall with selected KV groups
++
++Port the DuoAttention decision to the entire KV group. For a streaming group, use the pinned and rolling policy. For a retrieval group, keep Swift's existing all-history **sparse** selection over the retained retrieval horizon. Swift shares indexer keys and token selection between groups today. Different policies need separate eligible and selected rows per group, plus independent K/V retention. Include the shared long index and its score cost in the retrieval budget. [DuoAttention group calibration](https://arxiv.org/html/2410.10819v1#S2.SS2) · [Swift grouped kernel](../../../metal/qwen4.metal#L2280)
++
++Run group ablations after the uniform rolling controls. There are 24 trunk KV groups across 12 attention layers. Start by restricting one group at a time on the same forced stream, measuring response deviation and exact retrieval from several distances. Then test combined choices on separate prompts, because independently low-impact restrictions can interact. If a simple ablation is inadequate, fit per-group gates with frozen weights using the DuoAttention technique, distilling against Swift's own unmodified sparse path. Calibrate against tool results, code references, and instruction following as well as synthetic passkeys. Record the model digest, quantization, RoPE policy, window, and selected groups. [DuoAttention method and ablations](https://arxiv.org/html/2410.10819v1#S2)
++
++A retrieval group that can see every past token still grows with the conversation. A fixed resident budget therefore needs a finite retrieval horizon or a separate paging design. The two policies answer different user workloads. Uniform rolling targets bounded memory and uninterrupted recent-context chat. A split policy spends more memory to preserve a route to older facts.
++
++## 5. Memory estimate
++
++Let `C` be total physical rows per slot and `A` the number of allocated attention layers. DS4 currently uses two FP16 K/V heads of width 256, FP32 raw index rows of width 128, FP16 pooled keys, and 16 bytes of position data per row. The resulting core allocation is
++
++```text
++B(C, A) = A × [2,560 C + 256 (floor(C / 4) + 1)] + 16 C bytes
++```
++
++The allocation loop uses all 13 attention layers in the inspected Swift GGUF, including the embedded predictor block even with runtime MTP off. The 12-layer row shows the estimate if the predictor's cache allocation is removed independently. `65,536` denotes physical capacity here. A pinned prefix and any resident wrap headroom must fit within that capacity, or be budgeted separately. [Memory estimator](../../../ds4.c#L1059) · [Attention allocation](../../../ds4.c#L60738)
++
++| Cache configuration | 204,000 rows | 65,536 rows | Difference per slot |
++| --- | ---: | ---: | ---: |
++| Current Swift allocation, 13 layers | 6.484 GiB | 2.083 GiB | 4.401 GiB |
++| Trunk allocations only, 12 layers | 5.985 GiB | 1.923 GiB | 4.063 GiB |
++
++The 13-layer difference is about **17.60 GiB at four slots** or **26.41 GiB at six** in these buffers. A split retaining one KV group's full 204,000 rows and rolling the other at 65,536 rows saves about **1.58 GiB per slot across the 12 trunk attention layers**, assuming the original shared index remains resident. Rolling a group in the predictor layer as well would raise the arithmetic estimate to about **1.72 GiB**. Those figures assume separate physical allocations for the two groups.
++
++The estimates exclude model weights, recurrent state, prediction snapshots, cache staging, and allocator behavior. The mask experiment uses the original allocation. Actual reductions require smaller buffers and may reduce index-score scratch as well. Measure shared Metal arenas separately from per-slot state and record both the high-water mark and steady-state process memory. [Score scratch](../../../ds4.c#L60695) · [Resident Metal arena policy](../../../ds4.c#L77020)
++
++## 6. Server and disk integration
++
++1. **Bind continuation to an explicit conversation.** Preserve an append-only lineage with a server-issued handle and expected frontier or revision. Verify that the request extends that state and reject stale or edited deltas from the rolling path. Current slot routing ranks live prefix matches and staleness, and current Responses handling lacks a durable continuation object. The safer initial entry point is a dedicated experimental runtime path with a single resident conversation. [Slot scoring](../../../ds4_server.c#L17096) · [Responses parsing](../../../ds4_server.c#L6083)
++2. **Give each limit one meaning.** Separate the maximum new prompt or chunk, physical cache capacity, retrieval horizon if present, output budget, and supported logical position range. The slot owner should perform roll and append under the same inference ownership. Prefill for new inputs remains scheduler work. Record newly evaluated prompt rows, replayed rows, evicted rows, and rollover or restore time so a continuation can be observed directly.
++3. **Use a dedicated checkpoint format for rolling state.** Persist the logical frontier, window and group policy, cache layout and position regime, recurrent and PLE state, the resident rows and partial index blocks, compatible model and projector identity, and the owning conversation revision. Persist only committed frontiers. Restore into an eligible slot after validation, and publish the restored state only on success. The current exact-prefix image format stores image identities and the contiguous graph payload. A rolling snapshot belongs to its original conversation lineage even if its visible suffix matches another prompt. [Existing Qwen payload](../../../ds4.c#L66066) · [Image-aware disk restore](../../../ds4_server.c#L12785)
++4. **Extend beyond the first experiment in order.** Validate wrap and continued prefill with plain text. Add two interleaved sessions and evict/restore before enabling batched decode. Then add MTP rollback and vision with complete image spans, consistent MRoPE coordinates, and mismatched-image rejection. The rolling path may reclaim a group's old image rows within an append-only lineage. A request that replaces a historical image with an omission notice takes the existing history-edit path.
++
++## 7. Validation and decision points
++
++| Question | Test and evidence |
++| --- | --- |
++| Does the selection implement the intended window? | Unit-test eligible four-token blocks, budget clamp, prefix overlap, incomplete causal tails, ties, dense crossover, and scalar/vector/matrix dispatch. Assert that selected IDs are causal, unique, and resident. |
++| Does the two-query position strategy match the intended geometry? | Compare with a high-precision oracle that rotates dequantized keys at their explicit window positions. Include zero and nonzero shift, the partial RoPE dimensions, fixed YaRN, and token and index scores. Check top-k IDs separately from numeric tolerance. |
++| Can Swift continue usefully? | Compare the runs in §2 with identical forced tokens. Report loss and top-k agreement near and long after each slide. Ask about recent values, pinned instructions, and exact old tool results placed at multiple depths. Repeat with held-out streams and natural chat turns. |
++| Does the implementation actually skip replay? | Instrument evaluated logical ranges. Require zero old-token evaluations at a committed rollover, including new inputs that cross wrap in a multi-token chunk. Test rollback before and during rollover and check that resumed state corresponds to the accepted frontier. |
++| Does it serve the intended number of conversations? | Repeat alternating-turn and eviction workloads at four slots. Report active decode t/s, time to first token, rollover and disk I/O latency, and peak and steady-state memory. Track any fallback prefills separately. |
++| Should retrieval groups be added? | Repeat the old-result tests at matched resident budgets and report whether the split recovers meaningful recall. Bound the retrieval horizon in advance and include the shared index in sizing. |
++
++Existing starting points are the [Metal kernel oracles](../../../tests/test_qwen4_kernels.c#L1292), the [teacher-forced generation harness](../../../tests/test_qwen4_generation.c#L84), and the [server cache-replay fixture](../../../tests/test_qwen4_checkpoint_replay.py). Keep an unmodified full-history reference in every quality run. If the attention-mask test fails on recent recall or system behavior, use those results to tune or reject the policy before investing in a ring. A passing quality test establishes a candidate policy. A separate multi-roll and memory test establishes whether the physical implementation delivers the serving benefit.
+diff --git a/docs/research/rolling-context/sources/DUOATTENTION.md b/docs/research/rolling-context/sources/DUOATTENTION.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..37223908272285c66caae472a4107f956151659c
+--- /dev/null
++++ b/docs/research/rolling-context/sources/DUOATTENTION.md
+@@ -0,0 +1,19 @@
++# DuoAttention
++
++Research notes on *DuoAttention: Efficient Long-Context LLM Inference with Retrieval and Streaming Heads* by Guangxuan Xiao, Jiaming Tang, Jingwei Zuo, Junxian Guo, Shang Yang, Haotian Tang, Yao Fu, and Song Han. The technical reference is arXiv:2410.10819v1, posted 14 October 2024, with an ICLR 2025 conference record. [arXiv paper](https://arxiv.org/html/2410.10819v1) · [Conference entry](https://proceedings.iclr.cc/paper_files/paper/2025/hash/5c1ddd2e59df46fd2aa85c833b1b36ed-Abstract-Conference.html) · [Author implementation](https://github.com/mit-han-lab/duo-attention)
++
++## Method
++
++Retrieval groups keep the keys and values of earlier tokens available to attention. Streaming groups keep the initial sink tokens and the recent tail. For grouped-query attention, the learned decision applies to an entire group sharing a KV head. Changing the attention pattern of just one query head can leave memory usage unchanged when another query in its group still needs the full cache. [§2.2](https://arxiv.org/html/2410.10819v1#S2.SS2)
++
++The authors insert synthetic passkeys at different depths in long contexts. They freeze the model and tune one mixing coefficient per KV head, using hidden-state error on answer tokens and a sparsity penalty. At deployment they threshold the coefficients, group channels by policy, and allocate a full cache and a bounded cache per layer as needed. Their procedure tests sensitivity to dropping old keys rather than scoring heads by their average attention map alone. [§§2.2–2.3](https://arxiv.org/html/2410.10819v1#S2)
++
++## Evidence and scope
++
++- The primary long-range experiment compares Llama-2-7B-32K and Llama-3-8B with a long-context extension. The comparison holds cache budgets approximately equal and measures exact retrieval across insertion depths alongside LongBench tasks. The configured retrieval shares were 25% and 50%, respectively. [§3.2](https://arxiv.org/html/2410.10819v1#S3.SS2)
++- The abstract reports maximum memory reductions of 2.55× for MHA and 1.67× for GQA and decode speedups of 2.18× and 1.50×. The 3.33-million-token Llama-3 result additionally uses quantization on a single A100. These are paper-reported configurations. [Conference abstract](https://proceedings.iclr.cc/paper_files/paper/2025/hash/5c1ddd2e59df46fd2aa85c833b1b36ed-Abstract-Conference.html)
++- Retrieval cache memory still grows with the number of retained tokens. A bounded server must choose a retrieval horizon or store some of that state outside its resident allocation. This follows from the two-cache design. [§2.3](https://arxiv.org/html/2410.10819v1#S2.SS3)
++
++## DS4 implications
++
++Calibrate against Swift's unmodified **all-history sparse** path, including its learned selector. A dense reference would test a different model execution path. Keep the chosen groups, placement, indexer budget, and far-recall results attributable to the exact model and quantization. The paper's published head assignments and throughput results are for other models. [Swift design paper](../QWEN.md)
+diff --git a/docs/research/rolling-context/sources/MIT-CSAIL-TALK.md b/docs/research/rolling-context/sources/MIT-CSAIL-TALK.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..8bd7ec2d49ad96423a17a77e513a8851b8f82646
+--- /dev/null
++++ b/docs/research/rolling-context/sources/MIT-CSAIL-TALK.md
+@@ -0,0 +1,7 @@
++# MIT CSAIL talk on StreamingLLM and DuoAttention
++
++Research notes on Guangxuan Xiao's Scale ML seminar, held 20 November 2024. The source is the public event abstract and its supplementary links. [MIT CSAIL event](https://www.csail.mit.edu/event/scale-ml-guangxuan-xiao-streamingllm-and-duoattention-efficient-and-effective-long-sequence)
++
++The talk connects two serving workloads to different cache policies. A conversation with locally relevant turns benefits from a rolling cache and stable initial attention anchors. A document query that depends on details far back in the input needs a route to those older keys. DuoAttention preserves that route through retrieval groups while shrinking the histories of the remaining groups. [Event abstract](https://www.csail.mit.edu/event/scale-ml-guangxuan-xiao-streamingllm-and-duoattention-efficient-and-effective-long-sequence)
++
++For DS4, this distinction suggests two measurements on the same stream. First, check that a live slot accepts a new turn and rolls its cache without replaying old tokens. Second, ask for a value in an old tool result after repeated rollovers. The paper results and their baselines are recorded in the corresponding notes. [StreamingLLM](STREAMINGLLM.md) · [DuoAttention](DUOATTENTION.md)
+diff --git a/docs/research/rolling-context/sources/STREAMINGLLM.md b/docs/research/rolling-context/sources/STREAMINGLLM.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..71685362a3a988835185c74ef22f5ace1487bd1f
+--- /dev/null
++++ b/docs/research/rolling-context/sources/STREAMINGLLM.md
+@@ -0,0 +1,19 @@
++# StreamingLLM
++
++Research notes on *Efficient Streaming Language Models with Attention Sinks* by Guangxuan Xiao, Yuandong Tian, Beidi Chen, Song Han, and Mike Lewis. The source is arXiv:2309.17453v4, revised 7 April 2024, and the work appeared at ICLR 2024. [Version of record used here](https://arxiv.org/html/2309.17453v4) · [Conference entry](https://proceedings.iclr.cc/paper_files/paper/2024/hash/5e5fd18f863cbe6d8ae392a93fd271c9-Abstract-Conference.html) · [Author implementation](https://github.com/mit-han-lab/streaming-llm)
++
++## Method
++
++The authors compare a full cache, a recent-token cache, and a sliding window rebuilt from tokens. The cheap recent-token cache loses the initial keys once it fills. Several tested models assign those keys substantial softmax mass even when their text has little meaning. Keeping a small prefix of those keys and values alongside the recent tail stabilizes prediction. In the Llama-2-13B experiment, substituting initial newline tokens gave a similar result to preserving the original initial text. Four initial tokens were a good default across the tested models. That count is an experimental result. [§3.1 and Tables 1–2](https://arxiv.org/html/2309.17453v4#S3.SS1)
++
++RoPE positions follow logical order **inside the retained window**. With stream indices `[0, 1, 2, 3, 6, 7, 8]` retained, their attention positions are `[0, 1, 2, 3, 4, 5, 6]` and the next token takes position `7`. The paper describes storing unrotated keys and assigning their rotary phases on read. The retained representations are reused through the slide. [§3.2](https://arxiv.org/html/2309.17453v4#S3.SS2)
++
++## Evidence and scope
++
++- Llama-2, MPT, Falcon, and Pythia maintained stable perplexity through streams of roughly four million tokens on concatenated PG19. The cache held only a local window. [§4.1](https://arxiv.org/html/2309.17453v4#S4.SS1)
++- StreamEval measured repeated short-distance retrieval in a long stream. The separate distance sweep and long-range tasks show why the active cache span still matters to recall. [§4.3](https://arxiv.org/html/2309.17453v4#S4.SS3) · [Appendices C–D](https://arxiv.org/html/2309.17453v4#A3)
++- The up-to-22.2× latency result compared Llama-2 on an A6000 with re-evaluating the window as it advanced. It uses that recomputation workload as its baseline. [§4.5](https://arxiv.org/html/2309.17453v4#S4.SS5)
++
++## DS4 implications
++
++Use recent-only and pinned-plus-recent as separate tests. Measure short-range quality and exact recall of an early payload separately. Swift selects a limited set of sparse blocks, so keeping initial blocks resident and guaranteeing their inclusion in the selected set are two separate operations. The paper's RoPE method motivates a window-relative experiment alongside the absolute-position control. Swift needs its own measurement because its sparse selector and Gated DeltaNet recurrence change which old information remains available. [Swift design paper](../QWEN.md)
+diff --git a/tools/ds4-vision-batch.py b/tools/ds4-vision-batch.py
+old mode 100644
+new mode 100755

@@ -23,10 +23,10 @@ index 4b4980e67abad892e802e0868a36c1ad9778123b..9010e9cf8e6f946fb2a85729aa5e55ab
  When prefills contend in either mode, the scheduler divides the turn budget
  among ready requests and rotates through them. With Qwen's prefill chunk set
 diff --git a/ds4_server.c b/ds4_server.c
-index a0390c7dc58c62f1702e99b65d1518fcdf13c792..6110f1fb6118c9f1727a9f629d823850c48144f6 100644
+index 16490b6c299f4bcf520dc8215d5a85be76f8df56..1885425ce112110e1fe80130178eeb71911bb805 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -13802,12 +13802,10 @@ static int server_concurrent_limit(int limit, int slot_count) {
+@@ -13881,12 +13881,10 @@ static int server_concurrent_limit(int limit, int slot_count) {
  
  static int server_next_prefill_slot_locked(const server *s) {
      if (!s || s->slot_count <= 0) return -1;
@@ -40,7 +40,7 @@ index a0390c7dc58c62f1702e99b65d1518fcdf13c792..6110f1fb6118c9f1727a9f629d823850
      }
      return -1;
  }
-@@ -13879,17 +13877,10 @@ static bool server_decode_blocked_locked(const server *s, double now) {
+@@ -13958,17 +13956,10 @@ static bool server_decode_blocked_locked(const server *s, double now) {
   * tiny slices. */
  static int server_share_prefill_quantum_locked(const server *s, int quantum) {
      int ready = 0;
@@ -60,7 +60,7 @@ index a0390c7dc58c62f1702e99b65d1518fcdf13c792..6110f1fb6118c9f1727a9f629d823850
      }
      if (ready < 2) return quantum;
  
-@@ -13944,12 +13935,13 @@ static bool server_prefill_enter(server *s, server_slot *slot, int *quantum) {
+@@ -14023,12 +14014,13 @@ static bool server_prefill_enter(server *s, server_slot *slot, int *quantum) {
          pthread_mutex_unlock(&s->model_mu);
          return false;
      }
@@ -77,7 +77,7 @@ index a0390c7dc58c62f1702e99b65d1518fcdf13c792..6110f1fb6118c9f1727a9f629d823850
          slot->prefill_admitted = true;
          s->admitted_prefills++;
      }
-@@ -20093,39 +20085,35 @@ static void test_decode_chunk_yields_when_unready(void) {
+@@ -20162,39 +20154,35 @@ static void test_decode_chunk_yields_when_unready(void) {
      TEST_ASSERT(chunk.steps_left == 3 && s.decode_pending == 0);
  }
  
@@ -141,7 +141,7 @@ index a0390c7dc58c62f1702e99b65d1518fcdf13c792..6110f1fb6118c9f1727a9f629d823850
      pthread_cond_destroy(&s.model_cv);
      pthread_mutex_destroy(&s.model_mu);
      pthread_mutex_destroy(&s.inference_mu);
-@@ -29201,9 +29189,9 @@ static void ds4_server_unit_tests_run(void) {
+@@ -29284,9 +29272,9 @@ static void ds4_server_unit_tests_run(void) {
      test_decode_batch_limit(1);
      test_decode_batch_limit(4);
      test_decode_chunk_yields_when_unready();

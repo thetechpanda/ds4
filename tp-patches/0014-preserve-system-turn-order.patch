@@ -1,5 +1,5 @@
 diff --git a/ds4_server.c b/ds4_server.c
-index a7edfcf918718ee42594dadd0bfdb11ce0b8fc4d..a0390c7dc58c62f1702e99b65d1518fcdf13c792 100644
+index 24619c9d7345b0196e5ac82508b44ecbc5f0724f..16490b6c299f4bcf520dc8215d5a85be76f8df56 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
 @@ -842,6 +842,7 @@ typedef struct {
@@ -10,7 +10,7 @@ index a7edfcf918718ee42594dadd0bfdb11ce0b8fc4d..a0390c7dc58c62f1702e99b65d1518fc
  } chat_msgs;
  
  /* Normalized image markers retain their positions so literal text cannot
-@@ -1027,6 +1028,16 @@ static void chat_msgs_push(chat_msgs *msgs, chat_msg msg) {
+@@ -1018,6 +1019,16 @@ static void chat_msgs_push(chat_msgs *msgs, chat_msg msg) {
      msgs->v[msgs->len++] = msg;
  }
  
@@ -27,7 +27,7 @@ index a7edfcf918718ee42594dadd0bfdb11ce0b8fc4d..a0390c7dc58c62f1702e99b65d1518fc
  static void tool_schema_order_free(tool_schema_order *o) {
      free(o->name);
      free(o->wire_name);
-@@ -3441,6 +3452,14 @@ static bool role_is_user_like(const char *role) {
+@@ -3449,6 +3460,14 @@ static bool role_is_user_like(const char *role) {
      return !strcmp(role, "user") || !strcmp(role, "tool") || !strcmp(role, "function");
  }
  
@@ -42,7 +42,7 @@ index a7edfcf918718ee42594dadd0bfdb11ce0b8fc4d..a0390c7dc58c62f1702e99b65d1518fc
  static bool chat_history_uses_tool_context(const chat_msgs *msgs,
                                             const char *tool_schemas) {
      if (tool_schemas && tool_schemas[0]) return true;
-@@ -3466,83 +3485,73 @@ static bool chat_last_assistant_replays_reasoning(const chat_msgs *msgs) {
+@@ -3474,83 +3493,73 @@ static bool chat_last_assistant_replays_reasoning(const chat_msgs *msgs) {
      return false;
  }
  
@@ -172,7 +172,7 @@ index a7edfcf918718ee42594dadd0bfdb11ce0b8fc4d..a0390c7dc58c62f1702e99b65d1518fc
      return buf_take(&out);
  }
  
-@@ -3584,76 +3593,77 @@ static void append_glm_assistant_message_prefix(buf *out,
+@@ -3592,76 +3601,77 @@ static void append_glm_assistant_message_prefix(buf *out,
      }
  }
  
@@ -298,7 +298,7 @@ index a7edfcf918718ee42594dadd0bfdb11ce0b8fc4d..a0390c7dc58c62f1702e99b65d1518fc
      return buf_take(&out);
  }
  
-@@ -3941,13 +3951,18 @@ static void append_qwen_generation_prompt(buf *out, bool think) {
+@@ -3949,13 +3959,18 @@ static void append_qwen_generation_prompt(buf *out, bool think) {
                          : "<|im_start|>assistant\n<think>\n\n</think>\n\n");
  }
  
@@ -318,7 +318,7 @@ index a7edfcf918718ee42594dadd0bfdb11ce0b8fc4d..a0390c7dc58c62f1702e99b65d1518fc
          if (chat_msg_is_glm_tool_result(m)) {
              if (!tool_open) buf_puts(out, "<|im_start|>user");
              append_qwen_tool_result_message(out, m);
-@@ -3959,7 +3974,10 @@ static void append_qwen_conversation(buf *out, const chat_msgs *msgs, int start,
+@@ -3967,7 +3982,10 @@ static void append_qwen_conversation(buf *out, const chat_msgs *msgs, int start,
              buf_puts(out, "<|im_end|>\n");
              tool_open = false;
          }
@@ -330,7 +330,40 @@ index a7edfcf918718ee42594dadd0bfdb11ce0b8fc4d..a0390c7dc58c62f1702e99b65d1518fc
              buf_puts(out, "<|im_start|>user\n");
              append_trimmed_text(out, m->content);
              buf_puts(out, "<|im_end|>\n");
-@@ -3981,11 +3999,9 @@ static char *render_qwen_chat_prompt_text(const chat_msgs *msgs,
+@@ -3991,10 +4009,16 @@ typedef struct {
+ 
+ static void qwen4_segment(qwen4_prompt *p, const char *s, bool control) {
+     if (!s || !*s) return;
+-    buf_puts(&p->text, s);
+-    if (!p->ids) return;
+-    if (control) ds4_tokenize_rendered_chat(p->engine, s, p->ids);
+-    else ds4_tokenize_text(p->engine, s, p->ids);
++    if (control) {
++        buf_puts(&p->text, s);
++        if (p->ids) ds4_tokenize_rendered_chat(p->engine, s, p->ids);
++    } else {
++        /* Vision and live continuations also consume the rendered text. */
++        char *escaped = ds4_chat_escape_markers(s, strlen(s), NULL);
++        buf_puts(&p->text, escaped);
++        free(escaped);
++        if (p->ids) ds4_tokenize_text(p->engine, s, p->ids);
++    }
+ }
+ 
+ /* Match the separators in Python's json.dumps(ensure_ascii=False). */
+@@ -4069,8 +4093,10 @@ static char *render_qwen4_protocol(ds4_engine *e, ds4_tokens *ids, const chat_ms
+         qwen4_segment(&p, "<|im_start|>system\n", true);
+         qwen4_segment(&p, ds4_qwen4_reasoning_effort_text(mode), false);
+         if (schemas && *schemas) qwen4_tools(&p, schemas);
++        qwen4_segment(&p, "<|im_end|>\n", true);
++    } else {
++        qwen4_segment(&p, "\n", true);
+     }
+-    qwen4_segment(&p, "<|im_end|>\n", true);
+     for (int i = start; msgs && i < msgs->len; i++) {
+         const chat_msg *m = &msgs->v[i];
+         if (!strcmp(m->role, "assistant")) {
+@@ -4109,11 +4135,9 @@ static char *render_qwen_chat_prompt_text(const chat_msgs *msgs,
      const char *effort = think ? ds4_qwen4_reasoning_effort_text(think_mode) : NULL;
      const bool have_tools = tool_schemas && tool_schemas[0];
      buf system = {0};
@@ -345,7 +378,7 @@ index a7edfcf918718ee42594dadd0bfdb11ce0b8fc4d..a0390c7dc58c62f1702e99b65d1518fc
      }
      buf out = {0};
      if (have_tools || system.len || effort) {
-@@ -4007,7 +4023,10 @@ static char *render_qwen_chat_prompt_text(const chat_msgs *msgs,
+@@ -4135,7 +4159,10 @@ static char *render_qwen_chat_prompt_text(const chat_msgs *msgs,
          buf_puts(&out, "<|im_end|>\n");
      }
      buf_free(&system);
@@ -357,7 +390,7 @@ index a7edfcf918718ee42594dadd0bfdb11ce0b8fc4d..a0390c7dc58c62f1702e99b65d1518fc
      return buf_take(&out);
  }
  
-@@ -4267,90 +4286,17 @@ done:
+@@ -4405,90 +4432,17 @@ done:
   * replay/live-KV boundary. */
  static char *render_deepseek_live_tool_tail(const chat_msgs *msgs, int start,
                                              ds4_think_mode think_mode) {
@@ -451,7 +484,7 @@ index a7edfcf918718ee42594dadd0bfdb11ce0b8fc4d..a0390c7dc58c62f1702e99b65d1518fc
      return buf_take(&out);
  }
  
-@@ -4601,15 +4547,20 @@ static void responses_prepare_live_continuation(server *s, request *r,
+@@ -4740,15 +4694,20 @@ static void responses_prepare_live_continuation(server *s, request *r,
                                                  const char *tool_schemas) {
      if (!r || r->api != API_RESPONSES || !msgs || msgs->len == 0) return;
  
@@ -478,7 +511,7 @@ index a7edfcf918718ee42594dadd0bfdb11ce0b8fc4d..a0390c7dc58c62f1702e99b65d1518fc
          tail_start--;
      }
      if (tail_start == tool_end) {
-@@ -4622,12 +4573,13 @@ static void responses_prepare_live_continuation(server *s, request *r,
+@@ -4761,12 +4720,13 @@ static void responses_prepare_live_continuation(server *s, request *r,
      }
  
      int anchor = -1;
@@ -493,7 +526,7 @@ index a7edfcf918718ee42594dadd0bfdb11ce0b8fc4d..a0390c7dc58c62f1702e99b65d1518fc
      if (anchor >= 0) {
          r->full_input_key = render_tool_flow_key(r->model_syntax, msgs,
                                                   tool_schemas, &r->tool_orders,
-@@ -4733,15 +4685,17 @@ static void anthropic_prepare_live_continuation(server *s, request *r,
+@@ -4872,15 +4832,17 @@ static void anthropic_prepare_live_continuation(server *s, request *r,
                                                  const char *tool_schemas) {
      if (!r || r->api != API_ANTHROPIC || !msgs || msgs->len == 0) return;
  
@@ -518,7 +551,7 @@ index a7edfcf918718ee42594dadd0bfdb11ce0b8fc4d..a0390c7dc58c62f1702e99b65d1518fc
          /* No tool-result tail: not a continuation, but this request may still
           * generate the next frontier, so remember its canonical full input. */
          r->full_input_key = render_tool_flow_key(r->model_syntax, msgs,
-@@ -4750,23 +4704,21 @@ static void anthropic_prepare_live_continuation(server *s, request *r,
+@@ -4889,23 +4851,21 @@ static void anthropic_prepare_live_continuation(server *s, request *r,
          return;
      }
  
@@ -547,7 +580,7 @@ index a7edfcf918718ee42594dadd0bfdb11ce0b8fc4d..a0390c7dc58c62f1702e99b65d1518fc
                                                      tool_schemas, &r->tool_orders,
                                                      r->think_mode, &r->tool_parent_images);
      } else {
-@@ -5167,17 +5119,8 @@ static bool parse_anthropic_request(ds4_engine *e, server *s, const char *body,
+@@ -5285,17 +5245,8 @@ static bool parse_anthropic_request(ds4_engine *e, server *s, const char *body,
          return false;
      }
      if (system && system[0]) {
@@ -566,7 +599,7 @@ index a7edfcf918718ee42594dadd0bfdb11ce0b8fc4d..a0390c7dc58c62f1702e99b65d1518fc
      }
      r->has_tools = tool_schemas && tool_schemas[0] && !tool_choice_none;
      if (!got_thinking && model_alias_disables_thinking(r->model)) thinking_enabled = false;
-@@ -6184,21 +6127,9 @@ static bool parse_responses_request(ds4_engine *e, server *s, const char *body,
+@@ -6285,21 +6236,9 @@ static bool parse_responses_request(ds4_engine *e, server *s, const char *body,
          request_free(r);
          return false;
      }
@@ -589,7 +622,7 @@ index a7edfcf918718ee42594dadd0bfdb11ce0b8fc4d..a0390c7dc58c62f1702e99b65d1518fc
      }
      buf combined_tool_schemas = {0};
      if (tool_schemas && tool_schemas[0]) buf_puts(&combined_tool_schemas, tool_schemas);
-@@ -19064,13 +18995,7 @@ static void prepare_qwen_anthropic_turn(request *r, const char *messages_json,
+@@ -19125,13 +19064,7 @@ static void prepare_qwen_anthropic_turn(request *r, const char *messages_json,
      chat_msgs msgs = {0};
      bool ok = parse_anthropic_messages(&p, &msgs);
      TEST_ASSERT(ok && msgs.len > 0);
@@ -604,7 +637,7 @@ index a7edfcf918718ee42594dadd0bfdb11ce0b8fc4d..a0390c7dc58c62f1702e99b65d1518fc
      anthropic_prepare_live_continuation(NULL, r, &msgs, tool_schemas);
      chat_msgs_free(&msgs);
  }
-@@ -19268,8 +19193,8 @@ static void test_slot_probe_tool_parent_guard(void) {
+@@ -19329,8 +19262,8 @@ static void test_slot_probe_tool_parent_guard(void) {
              request_free(&replay);
          }
  
@@ -615,7 +648,7 @@ index a7edfcf918718ee42594dadd0bfdb11ce0b8fc4d..a0390c7dc58c62f1702e99b65d1518fc
          buf_printf(&in, "[%s,%s,%s]", sys_pi, user_list, notification);
          prepare_qwen_responses_turn(&replay, in.ptr, tools_a);
          buf_free(&in);
-@@ -19283,8 +19208,9 @@ static void test_slot_probe_tool_parent_guard(void) {
+@@ -19344,8 +19277,9 @@ static void test_slot_probe_tool_parent_guard(void) {
                         pending, result, barriers[i], notification);
              prepare_qwen_responses_turn(&replay, in.ptr, tools_a);
              buf_free(&in);
@@ -627,7 +660,7 @@ index a7edfcf918718ee42594dadd0bfdb11ce0b8fc4d..a0390c7dc58c62f1702e99b65d1518fc
              request_free(&replay);
          }
  
-@@ -19454,7 +19380,7 @@ static void test_slot_probe_tool_parent_guard(void) {
+@@ -19515,7 +19449,7 @@ static void test_slot_probe_tool_parent_guard(void) {
          request_free(&frontier);
      }
  
@@ -636,7 +669,7 @@ index a7edfcf918718ee42594dadd0bfdb11ce0b8fc4d..a0390c7dc58c62f1702e99b65d1518fc
      {
          server_slot slot = {0};
          slot.session = ds4_session_new_test_checkpoint(ckpt_tok, 10);
-@@ -19482,9 +19408,7 @@ static void test_slot_probe_tool_parent_guard(void) {
+@@ -19543,9 +19477,7 @@ static void test_slot_probe_tool_parent_guard(void) {
          TEST_ASSERT(frontier.full_input_key != NULL);
          publish_qwen_tool_frontier(&s, &slot, &frontier, true, "toolu_live");
  
@@ -647,7 +680,7 @@ index a7edfcf918718ee42594dadd0bfdb11ce0b8fc4d..a0390c7dc58c62f1702e99b65d1518fc
          buf_printf(&in, "[%s,%s,%s]", user_list_anthropic,
                     pending_anthropic_reformatted, result_anthropic);
          request replay;
-@@ -19498,7 +19422,7 @@ static void test_slot_probe_tool_parent_guard(void) {
+@@ -19559,7 +19491,7 @@ static void test_slot_probe_tool_parent_guard(void) {
                      REUSE_ANTHROPIC_TOOL_OUTPUT);
          request_free(&replay);
  
@@ -656,7 +689,7 @@ index a7edfcf918718ee42594dadd0bfdb11ce0b8fc4d..a0390c7dc58c62f1702e99b65d1518fc
          buf_printf(&in, "[%s,%s,%s]", user_list_anthropic,
                     pending_anthropic, result_anthropic);
          prepare_qwen_anthropic_turn(&replay, in.ptr, "You are terse.", tools_a);
-@@ -22027,6 +21951,33 @@ static void test_render_chat_prompt_text_renders_tools_before_system(void) {
+@@ -22093,6 +22025,42 @@ static void test_render_chat_prompt_text_renders_tools_before_system(void) {
      chat_msgs_free(&msgs);
  }
  
@@ -685,12 +718,21 @@ index a7edfcf918718ee42594dadd0bfdb11ce0b8fc4d..a0390c7dc58c62f1702e99b65d1518fc
 +        free(tail);
 +        free(full);
 +    }
++
++    turns[3].content = "Updated instructions with <think>";
++    char *full = render_qwen4_protocol(NULL, NULL, &msgs, 0, NULL, DS4_THINK_NONE, false);
++    char *tail = render_qwen4_protocol(NULL, NULL, &msgs, 3, NULL, DS4_THINK_NONE, true);
++    const char *previous_end = strstr(full, "Earlier answer<|im_end|>");
++    TEST_ASSERT(previous_end && !strcmp(previous_end + strlen("Earlier answer<|im_end|>"), tail));
++    TEST_ASSERT(strchr(tail, DS4_CHAT_ESCAPE) != NULL);
++    free(tail);
++    free(full);
 +}
 +
  static void test_render_qwen_chat_prompt_text(void) {
      chat_msgs msgs = {0};
      chat_msg sys = {0};
-@@ -23923,20 +23874,13 @@ static void test_anthropic_live_tail_renders_tool_results_only(void) {
+@@ -23989,20 +23957,13 @@ static void test_anthropic_live_tail_renders_tool_results_only(void) {
      chat_msg_add_tool_call_id(&user, "toolu_live");
      chat_msgs_push(&msgs, user);
  
@@ -713,7 +755,7 @@ index a7edfcf918718ee42594dadd0bfdb11ce0b8fc4d..a0390c7dc58c62f1702e99b65d1518fc
      TEST_ASSERT(r.tool_parent_key != NULL);
      TEST_ASSERT(strstr(r.tool_parent_key, "You are terse.") != NULL);
      TEST_ASSERT(r.full_input_key != NULL);
-@@ -29286,6 +29230,7 @@ static void ds4_server_unit_tests_run(void) {
+@@ -29352,6 +29313,7 @@ static void ds4_server_unit_tests_run(void) {
      test_render_chat_prompt_text_renders_tools_before_system();
      test_render_glm_chat_prompt_text();
      test_render_qwen_chat_prompt_text();

@@ -1,8 +1,8 @@
 diff --git a/ds4_server.c b/ds4_server.c
-index 553ca3c750ec2789869a61a80e2ce9d5aefcc6cf..a7edfcf918718ee42594dadd0bfdb11ce0b8fc4d 100644
+index 3cbcf62022684e9c537fb82c270e51e59fafb555..24619c9d7345b0196e5ac82508b44ecbc5f0724f 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -1976,17 +1976,16 @@ static bool parse_schema_properties(const char *json, tool_schema_order *order)
+@@ -1984,17 +1984,16 @@ static bool parse_schema_properties(const char *json, tool_schema_order *order)
      return *p == '}';
  }
  
@@ -27,7 +27,7 @@ index 553ca3c750ec2789869a61a80e2ce9d5aefcc6cf..a7edfcf918718ee42594dadd0bfdb11c
      json_ws(&p);
      while (*p && *p != '}') {
          char *key = NULL;
-@@ -2023,19 +2022,73 @@ static void tool_schema_orders_add_json_wire(tool_schema_orders *orders,
+@@ -2031,19 +2030,73 @@ static void tool_schema_orders_add_json_wire(tool_schema_orders *orders,
          if (namespace && namespace[0]) order.namespace = xstrdup(namespace);
          if (wire_name && wire_name[0]) order.wire_name = xstrdup(wire_name);
          order.responses_tool_search = responses_tool_search;
@@ -106,7 +106,7 @@ index 553ca3c750ec2789869a61a80e2ce9d5aefcc6cf..a7edfcf918718ee42594dadd0bfdb11c
                                                      const char *raw) {
      const char *p = raw;
      json_ws(&p);
-@@ -2096,11 +2149,9 @@ static bool append_responses_namespace_tool_schemas(buf *schemas,
+@@ -2104,11 +2157,9 @@ static bool append_responses_namespace_tool_schemas(buf *schemas,
          char *schema =
              responses_namespace_function_schema_from_tool(tool_raw, name, &wire_name);
          if (schema) {
@@ -119,7 +119,7 @@ index 553ca3c750ec2789869a61a80e2ce9d5aefcc6cf..a7edfcf918718ee42594dadd0bfdb11c
          free(wire_name);
          free(tool_raw);
          json_ws(&tp);
-@@ -2120,7 +2171,9 @@ done:
+@@ -2128,7 +2179,9 @@ done:
   * prompt wants one raw function schema per line, so unwrap OpenAI tools and keep
   * already-direct schemas unchanged. Responses can additionally group tools in a
   * namespace item; those are flattened for DSML prompt rendering while preserving
@@ -130,7 +130,7 @@ index 553ca3c750ec2789869a61a80e2ce9d5aefcc6cf..a7edfcf918718ee42594dadd0bfdb11c
  static bool parse_tools_value(const char **p, char **out, tool_schema_orders *orders) {
      json_ws(p);
      if (json_lit(p, "null")) {
-@@ -2129,7 +2182,7 @@ static bool parse_tools_value(const char **p, char **out, tool_schema_orders *or
+@@ -2137,7 +2190,7 @@ static bool parse_tools_value(const char **p, char **out, tool_schema_orders *or
      }
      if (**p != '[') return false;
      (*p)++;
@@ -139,7 +139,7 @@ index 553ca3c750ec2789869a61a80e2ce9d5aefcc6cf..a7edfcf918718ee42594dadd0bfdb11c
  
      json_ws(p);
      while (**p && **p != ']') {
-@@ -2137,21 +2190,16 @@ static bool parse_tools_value(const char **p, char **out, tool_schema_orders *or
+@@ -2145,21 +2198,16 @@ static bool parse_tools_value(const char **p, char **out, tool_schema_orders *or
          if (!json_raw_value(p, &raw)) goto bad;
          char *function = openai_function_schema_from_tool(raw);
          if (function) {
@@ -166,7 +166,7 @@ index 553ca3c750ec2789869a61a80e2ce9d5aefcc6cf..a7edfcf918718ee42594dadd0bfdb11c
          free(raw);
          json_ws(p);
          if (**p == ',') (*p)++;
-@@ -2159,10 +2207,21 @@ static bool parse_tools_value(const char **p, char **out, tool_schema_orders *or
+@@ -2167,10 +2215,21 @@ static bool parse_tools_value(const char **p, char **out, tool_schema_orders *or
      }
      if (**p != ']') goto bad;
      (*p)++;
@@ -189,7 +189,7 @@ index 553ca3c750ec2789869a61a80e2ce9d5aefcc6cf..a7edfcf918718ee42594dadd0bfdb11c
      return false;
  }
  
-@@ -25359,6 +25418,73 @@ static void test_kv_debug_log_filter(void) {
+@@ -25425,6 +25484,73 @@ static void test_kv_debug_log_filter(void) {
      free(saved);
  }
  
@@ -263,7 +263,7 @@ index 553ca3c750ec2789869a61a80e2ce9d5aefcc6cf..a7edfcf918718ee42594dadd0bfdb11c
  /* Server prompts through a real tokenizer (synthetic vocabularies, every
   * family): content markers never become special tokens, the token-derived text
   * is the prompt itself, and a cold-snapshot key built from tokens is found by
-@@ -29181,6 +29307,7 @@ static void ds4_server_unit_tests_run(void) {
+@@ -29247,6 +29373,7 @@ static void ds4_server_unit_tests_run(void) {
      test_render_glm_groups_tool_results();
      test_tool_schema_order_from_anthropic_schema();
      test_tool_schema_order_from_openai_tools();

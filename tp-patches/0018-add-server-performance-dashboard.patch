@@ -704,10 +704,10 @@ index 0000000000000000000000000000000000000000..3eb71e4b46997207dc270d3cc35ee7e4
 +        goto done;
 +    }
 diff --git a/ds4_server.c b/ds4_server.c
-index 0c20a53a37fd4c64ec7de03942a2727dea2d3ee3..2fdcc6d92954617ec7e82ba87d3985f6c0505ae0 100644
+index bdaa974c6c7b3d073c930b3ce804c7dca85e8d1d..ed044f69e4d9ab26a6c2a30955f95ae15ac1cc8d 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -10696,7 +10696,10 @@ typedef struct {
+@@ -10774,7 +10774,10 @@ typedef struct {
      bool token_text_disk_key;
  } visible_live_state;
  
@@ -718,7 +718,7 @@ index 0c20a53a37fd4c64ec7de03942a2727dea2d3ee3..2fdcc6d92954617ec7e82ba87d3985f6
      server *srv;
      int id;
      ds4_session *session;
-@@ -10854,6 +10857,11 @@ typedef enum {
+@@ -10932,6 +10935,11 @@ typedef enum {
  } server_scheduler;
  
  struct server {
@@ -730,7 +730,7 @@ index 0c20a53a37fd4c64ec7de03942a2727dea2d3ee3..2fdcc6d92954617ec7e82ba87d3985f6
      ds4_engine *engine;
      char embedding_model_id[160];
      char embedding_mode[96];
-@@ -11069,6 +11077,7 @@ static bool server_encode_image(server *s, const server_image_input *input,
+@@ -11147,6 +11155,7 @@ static bool server_encode_image(server *s, const server_image_input *input,
   * completion after it has written the response, so request data and the socket
   * remain valid without heap-allocating per-request job objects. */
  struct job {
@@ -738,7 +738,7 @@ index 0c20a53a37fd4c64ec7de03942a2727dea2d3ee3..2fdcc6d92954617ec7e82ba87d3985f6
      int fd;
      request req;
      uint64_t id;
-@@ -14353,6 +14362,8 @@ static void log_tool_calls_summary(const char *ctx, const tool_calls *calls,
+@@ -14432,6 +14441,8 @@ static void log_tool_calls_summary(const char *ctx, const tool_calls *calls,
      buf_free(&names);
  }
  
@@ -747,7 +747,7 @@ index 0c20a53a37fd4c64ec7de03942a2727dea2d3ee3..2fdcc6d92954617ec7e82ba87d3985f6
  static void server_progress_cb(void *ud, const char *event, int current, int total) {
      server_prefill_progress *p = ud;
      if (!p || !event || job_cancelled(p->request_job)) return;
-@@ -14387,6 +14398,11 @@ static void server_progress_cb(void *ud, const char *event, int current, int tot
+@@ -14466,6 +14477,11 @@ static void server_progress_cb(void *ud, const char *event, int current, int tot
              }
          }
      }
@@ -759,7 +759,7 @@ index 0c20a53a37fd4c64ec7de03942a2727dea2d3ee3..2fdcc6d92954617ec7e82ba87d3985f6
      if (is_display) return;
      double elapsed = now - p->t0;
      if (p->seen && current == p->last_current) {
-@@ -15851,6 +15867,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+@@ -15930,6 +15946,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
                 ctx_span,
                 req_flags[0] ? " " : "",
                 req_flags);
@@ -767,7 +767,7 @@ index 0c20a53a37fd4c64ec7de03942a2727dea2d3ee3..2fdcc6d92954617ec7e82ba87d3985f6
      ds4_session_set_progress(slot->session, server_progress_cb, &progress);
      ds4_session_set_display_progress(slot->session, server_progress_cb, &progress);
  
-@@ -15995,6 +16012,8 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+@@ -16074,6 +16091,8 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
          ds4_tokens_free(&effective_prompt);
          return;
      }
@@ -776,7 +776,7 @@ index 0c20a53a37fd4c64ec7de03942a2727dea2d3ee3..2fdcc6d92954617ec7e82ba87d3985f6
      /* Once a non-live request wins, old protocol live bindings are stale. Keep
       * a binding only when this request explicitly continued from it. */
      if (!responses_live_continuation) responses_live_clear(s, slot);
-@@ -16126,6 +16145,7 @@ decode_again:
+@@ -16205,6 +16224,7 @@ decode_again:
      const char *stop_detail = max_tokens == room ? "context limit" : "output limit";
      int stop_token = -1;
      trace_event(s, trace_id, "prefill done; decode_max=%d ctx_room=%d", max_tokens, room);
@@ -784,15 +784,15 @@ index 0c20a53a37fd4c64ec7de03942a2727dea2d3ee3..2fdcc6d92954617ec7e82ba87d3985f6
      const double decode_t0 = server_decode_now(s);
      double last_decode_log_t = decode_t0;
      int last_decode_log_completion = 0;
-@@ -16290,6 +16310,7 @@ decode_again:
-             size_t piece_len = 0;
+@@ -16362,6 +16382,7 @@ decode_again:
              char *piece = ds4_token_text(s->engine, token, &piece_len);
+             ds4_session_note_output(slot->session, token);
              completion++;
 +            dashboard_token(s, slot, j, dashboard_decode_started);
              kept++;
  
              trace_piece(s, trace_id, piece, piece_len);
-@@ -17223,6 +17244,9 @@ static void generate_job(server *s, server_slot *slot, job *j) {
+@@ -17295,6 +17316,9 @@ static void generate_job(server *s, server_slot *slot, job *j) {
      }
      pthread_mutex_lock(&s->model_mu);
      slot->running = j;
@@ -802,7 +802,7 @@ index 0c20a53a37fd4c64ec7de03942a2727dea2d3ee3..2fdcc6d92954617ec7e82ba87d3985f6
      pthread_mutex_unlock(&s->model_mu);
  
      if (j->req.kind == REQ_EMBEDDING) {
-@@ -17233,7 +17257,9 @@ static void generate_job(server *s, server_slot *slot, job *j) {
+@@ -17305,7 +17329,9 @@ static void generate_job(server *s, server_slot *slot, job *j) {
          ds4_session_set_cancel(slot->session, NULL, NULL);
      }
  
@@ -812,7 +812,7 @@ index 0c20a53a37fd4c64ec7de03942a2727dea2d3ee3..2fdcc6d92954617ec7e82ba87d3985f6
      server_prefill_release_locked(s, slot);
      slot->decode_chunk_member = false;
      if (slot->running == j) slot->running = NULL;
-@@ -17402,6 +17428,7 @@ static bool enqueue(server *s, job *j) {
+@@ -17474,6 +17500,7 @@ static bool enqueue(server *s, job *j) {
          return false;
      }
      j->id = ++s->request_seq;
@@ -820,7 +820,7 @@ index 0c20a53a37fd4c64ec7de03942a2727dea2d3ee3..2fdcc6d92954617ec7e82ba87d3985f6
      if (s->tail) s->tail->next = j; else s->head = j;
      s->tail = j;
      if (s->batched_mode) {
-@@ -17807,6 +17834,7 @@ static void *client_main(void *arg) {
+@@ -17874,6 +17901,7 @@ static void *client_main(void *arg) {
          goto done;
      }
  

@@ -119,10 +119,10 @@ index 73c4e3d2698fec10cbea036338249c47f9d2b036..a1b828a675d2f2da0b71559f5667a2b2
   * The caller builds the multimodal suffix from result->text_bytes. */
  int ds4_kvstore_try_load_vision(ds4_kvstore *kc, ds4_engine *engine,
 diff --git a/ds4_server.c b/ds4_server.c
-index fc02cbb5396d1b49ef75e1d5b111137683aafdec..553ca3c750ec2789869a61a80e2ce9d5aefcc6cf 100644
+index 416af9990b18df3efb7a6d1cfa78ef88c165d17b..3cbcf62022684e9c537fb82c270e51e59fafb555 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -12582,6 +12582,7 @@ static int kv_cache_find_text_prefix(kv_disk_cache *kc, const char *prompt_text,
+@@ -12652,6 +12652,7 @@ static int kv_cache_find_text_prefix(kv_disk_cache *kc, const char *prompt_text,
  
  static int kv_cache_try_load_text(server *s, server_slot *slot,
                                    const char *prompt_text,
@@ -130,7 +130,7 @@ index fc02cbb5396d1b49ef75e1d5b111137683aafdec..553ca3c750ec2789869a61a80e2ce9d5
                                    ds4_tokens *effective_prompt,
                                    char **loaded_path_out,
                                    uint8_t *loaded_ext_flags_out,
-@@ -12599,9 +12600,9 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
+@@ -12669,9 +12670,9 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
          ds4_session_invalidate(slot->session);
      }
      pthread_mutex_lock(&s->kv_mu);
@@ -143,7 +143,7 @@ index fc02cbb5396d1b49ef75e1d5b111137683aafdec..553ca3c750ec2789869a61a80e2ce9d5
      pthread_mutex_unlock(&s->kv_mu);
      server_prefill_leave(s);
      if (loaded > 0) {
-@@ -12614,6 +12615,7 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
+@@ -12684,6 +12685,7 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
  }
  
  static int kv_cache_try_load(server *s, server_slot *slot, const request *req,
@@ -151,7 +151,7 @@ index fc02cbb5396d1b49ef75e1d5b111137683aafdec..553ca3c750ec2789869a61a80e2ce9d5
                               ds4_tokens *effective_prompt,
                               char **loaded_path_out,
                               uint8_t *loaded_ext_flags_out,
-@@ -12646,7 +12648,7 @@ static int kv_cache_try_load(server *s, server_slot *slot, const request *req,
+@@ -12716,7 +12718,7 @@ static int kv_cache_try_load(server *s, server_slot *slot, const request *req,
      int loaded = 0;
      if (!rendered_first) {
          loaded = kv_cache_try_load_text(s, slot, req ? req->prompt_text : NULL,
@@ -160,7 +160,7 @@ index fc02cbb5396d1b49ef75e1d5b111137683aafdec..553ca3c750ec2789869a61a80e2ce9d5
                                          loaded_ext_flags_out, loaded_text_bytes_out,
                                          req && req->api == API_RESPONSES);
          if (loaded > 0 || same) {
-@@ -12654,13 +12656,13 @@ static int kv_cache_try_load(server *s, server_slot *slot, const request *req,
+@@ -12724,13 +12726,13 @@ static int kv_cache_try_load(server *s, server_slot *slot, const request *req,
              return loaded > 0 ? loaded : 0;
          }
      }
@@ -176,7 +176,7 @@ index fc02cbb5396d1b49ef75e1d5b111137683aafdec..553ca3c750ec2789869a61a80e2ce9d5
                                        loaded_path_out, loaded_ext_flags_out,
                                        loaded_text_bytes_out, false);
      }
-@@ -12706,7 +12708,7 @@ static int kv_cache_try_load_image_prefix(server *s, server_slot *slot,
+@@ -12776,7 +12778,7 @@ static int kv_cache_try_load_image_prefix(server *s, server_slot *slot,
      const size_t bytes = request_text_before_first_image(req);
      if (bytes == 0) return 0;
      char *text = xstrndup(req->prompt_text, bytes);
@@ -185,7 +185,7 @@ index fc02cbb5396d1b49ef75e1d5b111137683aafdec..553ca3c750ec2789869a61a80e2ce9d5
                                          loaded_ext_flags_out, NULL,
                                          req->api == API_RESPONSES);
      free(text);
-@@ -14822,7 +14824,7 @@ static void canonicalize_tool_checkpoint(server *s, server_slot *slot,
+@@ -14893,7 +14895,7 @@ static void canonicalize_tool_checkpoint(server *s, server_slot *slot,
          ds4_tokens effective = {0};
          int loaded = kv_cache_try_load_text(s, slot,
                                              rendered.ptr ? rendered.ptr : "",
@@ -194,7 +194,7 @@ index fc02cbb5396d1b49ef75e1d5b111137683aafdec..553ca3c750ec2789869a61a80e2ce9d5
          if (loaded == 0) {
              pthread_mutex_lock(&s->inference_mu);
              ds4_session_invalidate(slot->session);
-@@ -15509,7 +15511,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+@@ -15580,7 +15582,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
          prompt_for_sync = &effective_prompt;
          break;
      case REUSE_PREFIX_SNAPSHOT:
@@ -203,7 +203,7 @@ index fc02cbb5396d1b49ef75e1d5b111137683aafdec..553ca3c750ec2789869a61a80e2ce9d5
              cached = 0;
              break;
          }
-@@ -15589,7 +15591,8 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+@@ -15660,7 +15662,8 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
      }
      if (!multimodal && cached == 0) {
          size_t disk_cache_text_bytes = 0;
@@ -213,7 +213,7 @@ index fc02cbb5396d1b49ef75e1d5b111137683aafdec..553ca3c750ec2789869a61a80e2ce9d5
                                          &disk_cache_path,
                                          &disk_cache_ext_flags,
                                          &disk_cache_text_bytes);
-@@ -15597,6 +15600,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+@@ -15668,6 +15671,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
              cached = disk_cached;
              cache_source = "disk-text";
              prompt_for_sync = &effective_prompt;
@@ -221,7 +221,7 @@ index fc02cbb5396d1b49ef75e1d5b111137683aafdec..553ca3c750ec2789869a61a80e2ce9d5
              if ((disk_cache_ext_flags & KV_EXT_THINKING_VISIBLE) &&
                  disk_cache_text_bytes > 0 && j->req.prompt_text &&
                  disk_cache_text_bytes <= strlen(j->req.prompt_text))
-@@ -15619,6 +15623,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+@@ -15690,6 +15694,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
           * prefix. Keep a bounded, valid text frontier instead. Image requests
           * stop before the first image; long text requests keep the first 8K.
           * The explicit image option keeps its historical chat-anchor choice. */
@@ -229,7 +229,7 @@ index fc02cbb5396d1b49ef75e1d5b111137683aafdec..553ca3c750ec2789869a61a80e2ce9d5
          int anchor = multimodal ? image_prefix_anchor(s, &j->req) :
                       (j->req.prompt.len > 8192 ? 8192 : 0);
          if (multimodal && !s->image_prefix_snapshot) {
-@@ -15630,11 +15635,12 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+@@ -15701,11 +15706,12 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
              anchor = first > 8192 ? 8192 : (int)first;
              if (anchor < 512) anchor = 0;
          }

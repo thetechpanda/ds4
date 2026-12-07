@@ -1,33 +1,33 @@
 {
   "version": 1,
-  "base": "b3f50180ec2c7324892be1f50bc83555ccb8d5e7",
-  "target_tree": "d29998c292ba79c86052a0d4aed743d0fcd39ab9",
+  "base": "83356ca91afd6d09422bc23af601ceb203cdd4d9",
+  "target_tree": "26b75338cc89db46fe76565755b10a328a409ca7",
   "steps": [
     {
       "kind": "local",
       "role": "integration",
-      "reason": "Reconcile retained experimental changes and fixes with 9 November main",
+      "reason": "Reconcile the experimental bundle with Qwen4-35B, preserving upstream tokenizer and n-gram staging",
       "file": "0001-rebase-on-main.patch",
-      "sha256": "fd374f012c3a89d92d47b2b370d52fb36288647c760cf557a1074c35600e0c96",
-      "tree": "6cc1f1d87c2c7ba7527c720caeeaa6fd2a77000d"
+      "sha256": "5856c4bb3e20258f7af7a6cdc957b4234d60907e374a4774a4f4fdf9bc5a4f1f",
+      "tree": "fc5099c199dbc4a8ea991455b1ad03e930249f86"
     },
     {
       "kind": "remote",
       "role": "feature",
-      "reason": "Integrate full five-commit Qwen Metal streaming overlap PR",
+      "reason": "Integrate full Qwen Metal streaming overlap PR, including expert reservation and completion fixes",
       "pr": 1328,
       "base": "b3f50180ec2c7324892be1f50bc83555ccb8d5e7",
-      "commit": "fcbd38ff2f10d259ce5bfca462e7326ad9726859",
-      "head_at_audit": "fcbd38ff2f10d259ce5bfca462e7326ad9726859",
-      "tree": "d7e8f1bd4edec1ff467851b130c381c46cda8eca"
+      "commit": "2d48e3b7e1655d3787e099577d907a154f15fd88",
+      "head_at_audit": "2d48e3b7e1655d3787e099577d907a154f15fd88",
+      "tree": "d6e193b51d9fa34197599c2c49aa4adae3f68b04"
     },
     {
       "kind": "local",
       "role": "integration",
       "reason": "Adapt image disk KV reuse to retained cache and snapshot behavior",
       "file": "0003-integrate-pr1322-image-disk-kv.patch",
-      "sha256": "369a6f915a347d332aed5b05ffe0e8b2a7083584f03dd667955fe81d7b0205ed",
-      "tree": "d91188cbd808848ec56b482a4ee59448c257f648",
+      "sha256": "596bdb43f54617a328d15f7426a0eb58b9c0f9b0844a4af52032017666c984be",
+      "tree": "e84da43f5db9adecac4f870a7493b234f6997886",
       "upstream_pr": 1322,
       "head_at_audit": "15b721628e9cbe4f061e4bdf0813fd372882d783"
     },
@@ -36,8 +36,8 @@
       "role": "integration",
       "reason": "Adapt last-user cold KV anchor to retained cache and prompt handling",
       "file": "0004-integrate-pr1323-cold-anchor.patch",
-      "sha256": "3bf80fb9d199a5159527d48d8ee50d3c908e350cb120348ae6f32f4a258d6e7d",
-      "tree": "4c1613b27a14812cd12daba74b9339dd75130818",
+      "sha256": "1d805f4fdf982041f9f811a7ba38853d46952b82900cbc54723068622827e9e9",
+      "tree": "ddb88363de0d6b7b839428b648a3ae8e4531b671",
       "upstream_pr": 1323,
       "head_at_audit": "78ec082e4b5718bb66691111a2007cdb587a70a7"
     },
@@ -46,34 +46,34 @@
       "role": "bug-fix",
       "reason": "Restore queued V4.1 decode paths after the main rebase",
       "file": "0005-restore-v41-decode-paths.patch",
-      "sha256": "a1d5a888d8347c725eb8e90e0e32dbc768f8a697442d11e4b3412b1aa30cc873",
-      "tree": "a590cee83e075cba48bf111628bab9cd915f1cfb"
+      "sha256": "4840d4b73f2f93b73f9eb35a276f6ca9b04c9ce574e38ae740e06add75d3ba93",
+      "tree": "f80ccd80ea280ec5a5b0718bb396c56b689e48bc"
     },
     {
       "kind": "local",
       "role": "integration",
-      "reason": "Adapt model-free CI gate to active recipe and generated tests",
+      "reason": "Keep the model-free CI gate and add portable coverage from the last PR revision and Edge regressions",
       "file": "0006-integrate-pr1312-ci-gate.patch",
-      "sha256": "729c8cfee5ca5abc01b11df007b0b2182b191199ce8c50a6d7515198405e6c10",
-      "tree": "1cf9a03fd8265e9ad9e733f4d3f92ae7715a00b2",
+      "sha256": "d6a91b8e8b25a0c171c58a6ea0835b8be93fb71786e3596efe1164c0262f1c4d",
+      "tree": "ef5f11a2dbe9ef2ea4b31b61fe2664112c33429d",
       "upstream_pr": 1312,
-      "head_at_audit": "eb2e95548a13be684e03dee3a727d1ccf3672089"
+      "head_at_audit": "c8a953899fea89438a14bde12f20eb378568876c"
     },
     {
       "kind": "local",
       "role": "bug-fix",
-      "reason": "Restore merged Metal Q8 rope/HC helpers and rotated GLM attention variant",
+      "reason": "Restore the merged Metal Q8, rotated GLM attention, and upstream IQ2_XXS shader paths",
       "file": "0007-repair-merged-metal-shaders.patch",
-      "sha256": "020ddc2b14bedb4811354ac6b4fc091ed14a22a5e927d6642c7a5468da16e7d4",
-      "tree": "47f06f8ed92ab610db348871a207b71002a290f0"
+      "sha256": "8d924c2f108fe1dd483fdfc2aa8f111e1e109630132226ae6f3710aa54538373",
+      "tree": "785ca1634e54acb4fb3b020ac54c03fbf8980a85"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Add native concurrent embeddings, nonblocking full-GGUF-hash IDs, and per-second aggregate metrics",
       "file": "0008-add-native-embeddings.patch",
-      "sha256": "0e82d5909b21b4d34a3d4471f74575319dc4fa996f65a4386d63e472a3fbf754",
-      "tree": "797c6029f85b90ce06241571db74082ce92138cd"
+      "sha256": "2373692881000ccc346b369e71089c83e02d142fb56230c3e8032b602949dae9",
+      "tree": "60f5c74cbb0be86325a414ce529899285eaee9d4"
     },
     {
       "kind": "local",
@@ -81,23 +81,23 @@
       "reason": "Add an image-only batch client for higher vision request throughput",
       "file": "0009-add-vision-batch-client.patch",
       "sha256": "a82b578e2d19c92784f66fc814b65f3cecb029db89d9c3abb2b6ca91866754df",
-      "tree": "ad3256bb6aaadd16277c1eef05eb3df9d85e267a"
+      "tree": "32ca2e89a7a369390954d7c44c9449d364e103f3"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Add experimental server scheduling, fair shared turns, configurable waits and session limits",
       "file": "0010-add-server-scheduler.patch",
-      "sha256": "ff51ab839c2f5714a54938c1c68e2f4dd50b6c0853281a75532ac86d24ccab2d",
-      "tree": "6cde2f9cc69a2dac92356243e6cca7caa647854a"
+      "sha256": "09de08806e385b8d38daaea64fde7c667ab8485118d1b53f75bcbc2061535906",
+      "tree": "631843725a4372ba44519dcf78d2bc97d656d92b"
     },
     {
       "kind": "local",
       "role": "integration",
       "reason": "Adapt PR #1343 to persist and restore image-conditioned KV before the shallow text fallback",
       "file": "0011-integrate-pr1343-image-disk-kv.patch",
-      "sha256": "275b1a42805027fa330f7efd1534a5ece39e616211bf130b4b442c883cef1681",
-      "tree": "be51fedaf2759aae9690bd1b05ac6843b79a829b",
+      "sha256": "20c88e3d771a6f1da1de211112739119f73cb4269d487b76c7cdee1bf92fe92f",
+      "tree": "16eea87b2f86aab5fc4602618f40fb085f3884e6",
       "upstream_pr": 1343,
       "head_at_audit": "fffc283ef0931743c2b35b0bd268f10a869c2ecb"
     },
@@ -106,63 +106,72 @@
       "role": "bug-fix",
       "reason": "Prefer compatible deeper text disk checkpoints before the slot prefix snapshot",
       "file": "0012-prefer-deeper-text-disk-checkpoints.patch",
-      "sha256": "139ec14a22693ca9a3b06e30eea60d02ee7bdc60b3588d1ab8d6231f86f9d209",
-      "tree": "ccc9f30a1c433d269e69499e47e854b22d4a8320"
+      "sha256": "0fbbc8ea157eb0c052b6ad9b0386ec4dcfc6971d34686900dbccea10c4c7c195",
+      "tree": "5f9d25f420b97b5a42b9e185826b61f12871bd05"
     },
     {
       "kind": "local",
       "role": "bug-fix",
       "reason": "Canonicalize tool definition order so tool-list permutations preserve the cached prompt prefix",
       "file": "0013-stable-tool-sorting.patch",
-      "sha256": "b8e758961f80e6c8afc9d00505ac86fb753cb9771864b8d9b5e53a90841eafea",
-      "tree": "e2f4ad2422997b91dff3cc7eb560190d6ab20989"
+      "sha256": "8b0eaf262feb696cfa623f4d40a78b723f1bbe15fbdd978971346404f469ef4c",
+      "tree": "d010c0d9bdc906b71bf91f3d2bba78c8fc3833c2"
     },
     {
       "kind": "local",
       "role": "bug-fix",
-      "reason": "Preserve system turns in conversation order during full rendering and live continuation",
+      "reason": "Preserve system-turn order and literal content across full rendering and live continuation",
       "file": "0014-preserve-system-turn-order.patch",
-      "sha256": "2f99e798634d6c1108c34658fdbb131be871a651a2b14f652d455a415c25be63",
-      "tree": "dbd17dde64cfb201b0a9f2cc16fe2b3e18a2890a"
+      "sha256": "c299c6f4314c85d5540da234f7a7e9d166d350588e9ce06976104f301e97b632",
+      "tree": "00def5062fa16cba19f5ed67a6dc970615050565"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Rotate prefill slices across ready sessions and cap the prompt turn-budget divisor",
       "file": "0015-rotate-prefill-turns.patch",
-      "sha256": "68f608eb1d21f4931600c529fe002bf87f3c773557bf79075b0fe94c1d5f533e",
-      "tree": "e6114139988491f63c7a0a1b6b55d40596ca2775"
+      "sha256": "26781a7b44b4b640a84075250ca4b92a39a2c09e967647776abc00ae3ba5747e",
+      "tree": "faa7f4535db6cc37f7bb64002b9d245d971a32ca"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Add bounded prefill groups and explicit scheduler defaults",
       "file": "0016-prefill-chunk-defaults.patch",
-      "sha256": "2d2dd8dc83957489254250e5020c5b87476738ae0cd466103eecb986d96247bf",
-      "tree": "1f2a2641c94aab8220d53967dcdd459309919f35"
+      "sha256": "034576f217f3f0b852335f35e08b6d12df25da6c945418f1b67000114cd1b8ad",
+      "tree": "a1b7593c92991e1831c614c5470b8e3a6509fea3"
     },
     {
       "kind": "local",
       "role": "bug-fix",
       "reason": "Yield idle exclusive prefill turns and trace batched requests through the scheduler",
       "file": "0017-exclusive-prefill-and-request-logging.patch",
-      "sha256": "72c91737a6c33a86ec8700a6c6aa3f396df38555cf7eeeceff3f2641632883f7",
-      "tree": "f798c121ed0fab1fa3a7be25800170d05461e0d5"
+      "sha256": "5bf96b4eedda3149c47e4618ca0595e263f121561489b29029bbfe1c62466393",
+      "tree": "c5f2ccc75f4feb749d0e6676b1e733b3903f83a0"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Serve an embedded dashboard for DS4 session and scheduler metrics",
       "file": "0018-add-server-performance-dashboard.patch",
-      "sha256": "cd2dc221a6de5271a8336f33a91f6ee51dd27abc1c546e4ffe80bc1ecfe82678",
-      "tree": "d29998c292ba79c86052a0d4aed743d0fcd39ab9"
+      "sha256": "66790ea0cd0c0cf6d96466cdfef5821078f294399b395b2882e9ccdc77d53228",
+      "tree": "188294c24517aff0c74f331f05b4a2e7dd0fea77"
+    },
+    {
+      "kind": "local",
+      "role": "integration",
+      "reason": "Include Edge research notes, local ignore entries, and executable vision batch client",
+      "file": "0019-sync-edge-tree.patch",
+      "sha256": "a1180e727b217a31c623bae6602de49e2ccdc6f18e263a4dcc30bd062ea16ffc",
+      "tree": "26b75338cc89db46fe76565755b10a328a409ca7"
     }
   ],
   "tracked_heads": {
-    "1328": "fcbd38ff2f10d259ce5bfca462e7326ad9726859",
+    "1328": "2d48e3b7e1655d3787e099577d907a154f15fd88",
     "1322": "15b721628e9cbe4f061e4bdf0813fd372882d783",
     "1323": "78ec082e4b5718bb66691111a2007cdb587a70a7",
-    "1312": "eb2e95548a13be684e03dee3a727d1ccf3672089"
+    "1312": "c8a953899fea89438a14bde12f20eb378568876c",
+    "1343": "fffc283ef0931743c2b35b0bd268f10a869c2ecb"
   },
   "local_fixes": [
     {
@@ -273,7 +282,7 @@
     {
       "commit": "8769aab3e770779723384a62aa76a8dc6d164a25",
       "subject": "Keep MTP boundary before prefetched Qwen input staging",
-      "step": "0001-rebase-on-main.patch"
+      "step": "upstream f2e60304a"
     },
     {
       "commit": "669977dd9f059597428c92ac2b4c22f35ac4f24c",
@@ -296,5 +305,5 @@
       "step": "0007-repair-merged-metal-shaders.patch"
     }
   ],
-  "rebased_from": "archive/20261109/series.json"
+  "rebased_from": "25af7254ee11a026352f8ddc37b9653c843c9f43:tp-patches/series.json"
 }
