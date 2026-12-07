@@ -5,7 +5,7 @@ rules.
 
 This directory rebuilds the experimental code tree from `main`. The audited
 base is `b3f50180ec2c7324892be1f50bc83555ccb8d5e7`, fetched on 9 November
-2026. `series.json` has seventeen ordered steps. It retains the experimental changes
+2026. `series.json` has eighteen ordered steps. It retains the experimental changes
 and fixes, integrates PRs #1328, #1322, #1323 and #1312, restores the queued
 V4.1 decode paths, repairs the Metal shader merge, adds the native embedding
 endpoint and the image-only vision batch client, and adds the opt-in exclusive
@@ -60,6 +60,10 @@ chunk sizes to four, and sets the exclusive prefill wait to 1500 ms.
 
 Patch 0017 lets decode use idle gaps in exclusive prefill and identifies
 batched requests in queue, progress, and optional batch timing logs.
+
+Patch 0018 serves a performance dashboard at `/dashboard` on the DS4
+server port. It charts slot occupancy, requests, and PP/TG throughput, and
+shows per-slot PP, TG, and time to first token, including a recent completion history.
 
 Run the maintenance check from a checkout containing this directory:
 

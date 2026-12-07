@@ -10766,7 +10766,10 @@ typedef struct {
     bool token_text_disk_key;
 } visible_live_state;
 
+#include "dashboard/metrics.h"
+
 struct server_slot {
+    dashboard_slot_metrics dashboard;
     server *srv;
     int id;
     ds4_session *session;
@@ -10924,6 +10927,11 @@ typedef enum {
 } server_scheduler;
 
 struct server {
+    /* Dashboard throughput and completed requests are protected by model_mu. */
+    dashboard_rate_bin dashboard_rate[DASHBOARD_RATE_BINS];
+    dashboard_completed dashboard_history[DASHBOARD_COMPLETED_LIMIT];
+    unsigned dashboard_history_next;
+    unsigned dashboard_history_count;
     ds4_engine *engine;
     char embedding_model_id[160];
     char embedding_mode[96];
@@ -11139,6 +11147,7 @@ static bool server_encode_image(server *s, const server_image_input *input,
  * completion after it has written the response, so request data and the socket
  * remain valid without heap-allocating per-request job objects. */
 struct job {
+    double dashboard_queued;
     int fd;
     request req;
     uint64_t id;
@@ -14424,6 +14433,8 @@ static void log_tool_calls_summary(const char *ctx, const tool_calls *calls,
     buf_free(&names);
 }
 
+#include "dashboard/metrics.inc"
+
 static void server_progress_cb(void *ud, const char *event, int current, int total) {
     server_prefill_progress *p = ud;
     if (!p || !event || job_cancelled(p->request_job)) return;
@@ -14457,6 +14468,11 @@ static void server_progress_cb(void *ud, const char *event, int current, int tot
                 return;
             }
         }
+    }
+    if (!p->phase && p->request_job && p->srv && p->slot) {
+        const int position = current < p->prompt_tokens ? current : p->prompt_tokens;
+        dashboard_prefill(p->srv, p->slot, position - p->cached_tokens,
+                          p->prompt_tokens - p->cached_tokens, p->t0, now, false);
     }
     if (is_display) return;
     double elapsed = now - p->t0;
@@ -15922,6 +15938,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
                ctx_span,
                req_flags[0] ? " " : "",
                req_flags);
+    dashboard_prefill(s, slot, 0, j->req.cache_write_tokens, t0, t0, false);
     ds4_session_set_progress(slot->session, server_progress_cb, &progress);
     ds4_session_set_display_progress(slot->session, server_progress_cb, &progress);
 
@@ -16066,6 +16083,8 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
         ds4_tokens_free(&effective_prompt);
         return;
     }
+    dashboard_prefill(s, slot, j->req.cache_write_tokens, j->req.cache_write_tokens,
+                      t0, now_sec(), true);
     /* Once a non-live request wins, old protocol live bindings are stale. Keep
      * a binding only when this request explicitly continued from it. */
     if (!responses_live_continuation) responses_live_clear(s, slot);
@@ -16197,6 +16216,7 @@ decode_again:
     const char *stop_detail = max_tokens == room ? "context limit" : "output limit";
     int stop_token = -1;
     trace_event(s, trace_id, "prefill done; decode_max=%d ctx_room=%d", max_tokens, room);
+    const double dashboard_decode_started = now_sec();
     const double decode_t0 = server_decode_now(s);
     double last_decode_log_t = decode_t0;
     int last_decode_log_completion = 0;
@@ -16354,6 +16374,7 @@ decode_again:
             char *piece = ds4_token_text(s->engine, token, &piece_len);
             ds4_session_note_output(slot->session, token);
             completion++;
+            dashboard_token(s, slot, j, dashboard_decode_started);
             kept++;
 
             trace_piece(s, trace_id, piece, piece_len);
@@ -17287,6 +17308,9 @@ static void generate_job(server *s, server_slot *slot, job *j) {
     }
     pthread_mutex_lock(&s->model_mu);
     slot->running = j;
+    slot->dashboard = (dashboard_slot_metrics){
+        .pp_total = slot->dashboard.pp_total, .tg_total = slot->dashboard.tg_total,
+    };
     pthread_mutex_unlock(&s->model_mu);
 
     if (j->req.kind == REQ_EMBEDDING) {
@@ -17297,7 +17321,9 @@ static void generate_job(server *s, server_slot *slot, job *j) {
         ds4_session_set_cancel(slot->session, NULL, NULL);
     }
 
+    const bool completed = j->req.kind != REQ_EMBEDDING && !job_cancelled(j);
     pthread_mutex_lock(&s->model_mu);
+    if (completed) dashboard_finish(s, slot, j);
     server_prefill_release_locked(s, slot);
     slot->decode_chunk_member = false;
     if (slot->running == j) slot->running = NULL;
@@ -17466,6 +17492,7 @@ static bool enqueue(server *s, job *j) {
         return false;
     }
     j->id = ++s->request_seq;
+    j->dashboard_queued = now_sec();
     if (s->tail) s->tail->next = j; else s->head = j;
     s->tail = j;
     if (s->batched_mode) {
@@ -17866,6 +17893,7 @@ static void *client_main(void *arg) {
         goto done;
     }
 
+#include "dashboard/routes.inc"
     if (!strcmp(hr.method, "OPTIONS")) {
         http_response(fd, s->enable_cors, 204, NULL, "");
         http_request_free(&hr);

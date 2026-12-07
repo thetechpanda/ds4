@@ -1,7 +1,7 @@
 {
   "version": 1,
   "base": "b3f50180ec2c7324892be1f50bc83555ccb8d5e7",
-  "target_tree": "f798c121ed0fab1fa3a7be25800170d05461e0d5",
+  "target_tree": "d29998c292ba79c86052a0d4aed743d0fcd39ab9",
   "steps": [
     {
       "kind": "local",
@@ -148,6 +148,14 @@
       "file": "0017-exclusive-prefill-and-request-logging.patch",
       "sha256": "72c91737a6c33a86ec8700a6c6aa3f396df38555cf7eeeceff3f2641632883f7",
       "tree": "f798c121ed0fab1fa3a7be25800170d05461e0d5"
+    },
+    {
+      "kind": "local",
+      "role": "feature",
+      "reason": "Serve an embedded dashboard for DS4 session and scheduler metrics",
+      "file": "0018-add-server-performance-dashboard.patch",
+      "sha256": "cd2dc221a6de5271a8336f33a91f6ee51dd27abc1c546e4ffe80bc1ecfe82678",
+      "tree": "d29998c292ba79c86052a0d4aed743d0fcd39ab9"
     }
   ],
   "tracked_heads": {
