@@ -9,7 +9,9 @@ UNIT_TESTS="tests/test_q4k_dot tests/test_mxfp4_dot tests/test_engram
     tests/test_session_state tests/test_tp_commands tests/test_tp_rdma
     tests/test_tp_tcp tests/test_layer_pack tests/test_prompt_prefix
     tests/test_gpu_args tests/test_image_decode tests/test_engine_mgpu_placement
-    tests/test_deepseek4_vision_image tests/test_sampling"
+    tests/test_deepseek4_vision_image tests/test_sampling tests/test_linux_memory
+    tests/test_qwen4_memory tests/test_qwen4_mtp_policy tests/test_metal_device_policy
+    tests/test_tokenizer tests/test_qwen_tool_disk_key tests/test_kvstore_near_tail"
 
 # Only the build differs: CI hosts have Metal on macOS but no nvcc on Linux,
 # where the runners link the CPU backend. Both run the same tests.
@@ -60,6 +62,7 @@ run_tests() {
         run "./$bin"
     done
 
+    run python3 tests/test_qwen4_moe_mm_compact.py
     run python3 tests/test_web_recovery.py ./tests/test_web_recovery
     run ./tests/test_gpu_args_cli.sh
 

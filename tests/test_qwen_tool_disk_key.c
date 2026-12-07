@@ -28,6 +28,13 @@ void ds4_tokenize_rendered_chat(ds4_engine *e, const char *text, ds4_tokens *t) 
     for (const unsigned char *p = (const unsigned char *)text; *p; p++)
         ds4_tokens_push(t, *p);
 }
+void ds4_tokenize_text(ds4_engine *e, const char *text, ds4_tokens *t) {
+    ds4_tokenize_rendered_chat(e, text, t);
+}
+void ds4_apply_qwen4_sampling_defaults(ds4_engine *e, ds4_think_mode mode,
+                                       ds4_sampling_options *options) {
+    (void)e; (void)mode; (void)options;
+}
 char *ds4_chat_escape_markers(const char *text, size_t len, size_t *out_len) {
     static const char *markers[] = {
         "<｜begin▁of▁sentence｜>", "<｜end▁of▁sentence｜>", "[gMASK]", "<sop>",
@@ -95,6 +102,7 @@ int ds4_engine_model_id(ds4_engine *e) { (void)e; return 5; }
 int ds4_engine_routed_quant_bits(ds4_engine *e) { (void)e; return 4; }
 bool ds4_engine_is_glm_dsa(ds4_engine *e) { (void)e; return false; }
 bool ds4_engine_is_qwen4(ds4_engine *e) { (void)e; return true; }
+bool ds4_engine_is_qwen4_35b(ds4_engine *e) { (void)e; return false; }
 bool ds4_engine_is_deepseek41(ds4_engine *e) { (void)e; return false; }
 ds4_think_mode ds4_think_mode_for_context(ds4_think_mode mode, int ctx) {
     (void)ctx; return mode;

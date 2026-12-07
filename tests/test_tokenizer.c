@@ -552,6 +552,24 @@ static void check_byte_map(void) {
     }
 }
 
+static void check_qwen4_tiktoken_ranks(void) {
+    const char *pieces[] = {"a", "b", "c", "bc", "ab", "<|endoftext|>", "abc"};
+    ds4_vocab vocab = {.tiktoken_bpe = true, .endoftext_id = 5};
+    table_init(&vocab.token_to_id, sizeof(pieces) / sizeof(pieces[0]));
+    for (size_t i = 0; i < sizeof(pieces) / sizeof(pieces[0]); i++)
+        table_put(&vocab.token_to_id, (ds4_str){pieces[i], strlen(pieces[i])}, (int)i);
+
+    token_vec tokens = {0};
+    bpe_emit_piece(&vocab, (ds4_str){"ab", 2}, &tokens);
+    bpe_emit_piece(&vocab, (ds4_str){"abc", 3}, &tokens);
+    if (tokens.len != 3 || tokens.v[0] != 4 || tokens.v[1] != 0 || tokens.v[2] != 3) {
+        fprintf(stderr, "Qwen4 tiktoken did not use token-ID rank or exclude a reserved token\n");
+        failures++;
+    }
+    ds4_tokens_free(&tokens);
+    table_free(&vocab.token_to_id);
+}
+
 /* The ASCII fast path of qwen4_char_at must agree with the Unicode tables. */
 static void check_qwen4_ascii_classes(void) {
     for (uint32_t cp = 1; cp < 128; cp++) {
@@ -778,6 +796,7 @@ int main(int argc, char **argv) {
 
     check_byte_map();
     check_qwen4_ascii_classes();
+    check_qwen4_tiktoken_ranks();
     check_tokens_append();
 
     const ds4_shape saved = g_ds4_shape;

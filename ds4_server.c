@@ -4009,10 +4009,16 @@ typedef struct {
 
 static void qwen4_segment(qwen4_prompt *p, const char *s, bool control) {
     if (!s || !*s) return;
-    buf_puts(&p->text, s);
-    if (!p->ids) return;
-    if (control) ds4_tokenize_rendered_chat(p->engine, s, p->ids);
-    else ds4_tokenize_text(p->engine, s, p->ids);
+    if (control) {
+        buf_puts(&p->text, s);
+        if (p->ids) ds4_tokenize_rendered_chat(p->engine, s, p->ids);
+    } else {
+        /* Vision and live continuations also consume the rendered text. */
+        char *escaped = ds4_chat_escape_markers(s, strlen(s), NULL);
+        buf_puts(&p->text, escaped);
+        free(escaped);
+        if (p->ids) ds4_tokenize_text(p->engine, s, p->ids);
+    }
 }
 
 /* Match the separators in Python's json.dumps(ensure_ascii=False). */
@@ -4087,8 +4093,10 @@ static char *render_qwen4_protocol(ds4_engine *e, ds4_tokens *ids, const chat_ms
         qwen4_segment(&p, "<|im_start|>system\n", true);
         qwen4_segment(&p, ds4_qwen4_reasoning_effort_text(mode), false);
         if (schemas && *schemas) qwen4_tools(&p, schemas);
+        qwen4_segment(&p, "<|im_end|>\n", true);
+    } else {
+        qwen4_segment(&p, "\n", true);
     }
-    qwen4_segment(&p, "<|im_end|>\n", true);
     for (int i = start; msgs && i < msgs->len; i++) {
         const chat_msg *m = &msgs->v[i];
         if (!strcmp(m->role, "assistant")) {
@@ -22294,6 +22302,15 @@ static void test_system_turn_order(void) {
         free(tail);
         free(full);
     }
+
+    turns[3].content = "Updated instructions with <think>";
+    char *full = render_qwen4_protocol(NULL, NULL, &msgs, 0, NULL, DS4_THINK_NONE, false);
+    char *tail = render_qwen4_protocol(NULL, NULL, &msgs, 3, NULL, DS4_THINK_NONE, true);
+    const char *previous_end = strstr(full, "Earlier answer<|im_end|>");
+    TEST_ASSERT(previous_end && !strcmp(previous_end + strlen("Earlier answer<|im_end|>"), tail));
+    TEST_ASSERT(strchr(tail, DS4_CHAT_ESCAPE) != NULL);
+    free(tail);
+    free(full);
 }
 
 static void test_render_qwen_chat_prompt_text(void) {
