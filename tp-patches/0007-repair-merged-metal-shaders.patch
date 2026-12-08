@@ -645,10 +645,10 @@ index da61af133d1af1e2942f86532835a3f68d7ea45a..ee31a6d27dc6b373f34521635585b581
  kernel glm_attention_indexed_batch_lora_group8_vec_t
  kernel_glm_attention_indexed_batch_lora_group8_vec_impl<false, true, true>;
 diff --git a/metal/qwen4.metal b/metal/qwen4.metal
-index 0d9fa7bef3be7b5a0ddd09f40c81d0430956ea66..8e9cab0d2d5ad175532fe54d5039f84d930ee4a3 100644
+index da70710cee1e70807b211d64f663b421f74bb23e..f582a3bd583f9ea76c760d7f1dc9520bebca14ee 100644
 --- a/metal/qwen4.metal
 +++ b/metal/qwen4.metal
-@@ -3392,6 +3392,88 @@ kernel void kernel_qwen4_moe_mid(
+@@ -3407,6 +3407,88 @@ kernel void kernel_qwen4_moe_mid(
      }
  }
  

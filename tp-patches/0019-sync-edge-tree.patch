@@ -1,8 +1,8 @@
 diff --git a/.gitignore b/.gitignore
-index ce0eb5d723ee4b4f380c0a22a448d05ae4f4953a..e4ec3ee8c8083ff7c61c224816d1286579fa095a 100644
+index e204b936be975e1471f20c549e1697e7adf7a939..3628f6454e1144937910f778144f523b560ff5dc 100644
 --- a/.gitignore
 +++ b/.gitignore
-@@ -130,6 +130,7 @@ __pycache__/
+@@ -134,6 +134,7 @@ __pycache__/
  /gguf-tools/libds4quants.dylib
  /gguf-tools/libds4quants.so
  /misc/
@@ -10,7 +10,7 @@ index ce0eb5d723ee4b4f380c0a22a448d05ae4f4953a..e4ec3ee8c8083ff7c61c224816d12865
  .*.swp
  .DS_Store
  
-@@ -147,3 +148,10 @@ __pycache__/
+@@ -151,3 +152,10 @@ __pycache__/
  /tests/test_kvstore_near_tail
  /tests/test_qwen4_prompt_checkpoint
  /tests/test_q8_row_batch

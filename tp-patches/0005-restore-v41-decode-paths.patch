@@ -1,5 +1,5 @@
 diff --git a/ds4.c b/ds4.c
-index e01dd4477880b8eb510067052a00a9edc8c977d0..cc9a6afa3b6ce40e0b273820dfd400691e196b21 100644
+index a30b37ff2560f900edcc597a256a37912e0ad09a..cc2d73f40e8a3f05e6f481bcd0b7b14b52130e26 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -43723,6 +43723,18 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model

@@ -1,8 +1,8 @@
 diff --git a/Makefile b/Makefile
-index ff0b5cd474f4edbbabe550fd85ad5b4047e21a0d..ad6ee2d9da8626381325b94a939989fd9c2da7e5 100644
+index 40a7ce3ef10dab58e64ca022252b78e3f8d98ce3..611cbc7913ad967169300af6378fd81c411c4704 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -1383,10 +1383,10 @@ tests/test_sampling.o: tests/test_sampling.c ds4.h
+@@ -1393,10 +1393,10 @@ tests/test_sampling.o: tests/test_sampling.c ds4.h
  tests/test_sampling: tests/test_sampling.o ds4_cpu_test_hooks.o ds4_image.o ds4_distributed.o ds4_tp.o ds4_ssd.o ds4_layer_pack.o
  	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
  
@@ -15,7 +15,7 @@ index ff0b5cd474f4edbbabe550fd85ad5b4047e21a0d..ad6ee2d9da8626381325b94a939989fd
  	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
  
  tests/test_tokenizer.o: tests/test_tokenizer.c ds4.c ds4.h ds4_gpu.h ds4_image.h ds4_tp.h
-@@ -1395,10 +1395,10 @@ tests/test_tokenizer.o: tests/test_tokenizer.c ds4.c ds4.h ds4_gpu.h ds4_image.h
+@@ -1405,10 +1405,10 @@ tests/test_tokenizer.o: tests/test_tokenizer.c ds4.c ds4.h ds4_gpu.h ds4_image.h
  tests/test_tokenizer: tests/test_tokenizer.o $(filter-out ds4_cpu.o,$(CPU_CORE_OBJS))
  	$(CC) $(CFLAGS) -o $@ $^ $(METAL_LDLIBS)
  
@@ -82,10 +82,10 @@ index c998eeaef9db2bea90e77647f5f7190153ea365a..4b4980e67abad892e802e0868a36c1ad
  Defaults are intended to avoid saving fragile token boundaries. For unusual
  workloads, the controls are `--kv-cache-min-tokens`,
 diff --git a/ds4.c b/ds4.c
-index fe33b003b48be0147eaf15f204ae5ee9b05adc70..4e3ca92879fafc341f022dd717170a9f5f399d14 100644
+index dca2a58f38d91ee34219bb1b3db4b7180ec0a3d2..ea629fc2c5bcc7bd306ed160266269219fcc9732 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -66446,6 +66446,13 @@ void ds4_session_payload_file_free(ds4_session_payload_file *payload) {
+@@ -66480,6 +66480,13 @@ void ds4_session_payload_file_free(ds4_session_payload_file *payload) {
      memset(payload, 0, sizeof(*payload));
  }
  
@@ -99,7 +99,7 @@ index fe33b003b48be0147eaf15f204ae5ee9b05adc70..4e3ca92879fafc341f022dd717170a9f
  int ds4_session_stage_payload(ds4_session *s, ds4_session_payload_file *out,
                                char *err, size_t errlen) {
      if (!out) {
-@@ -66458,6 +66465,16 @@ int ds4_session_stage_payload(ds4_session *s, ds4_session_payload_file *out,
+@@ -66492,6 +66499,16 @@ int ds4_session_stage_payload(ds4_session *s, ds4_session_payload_file *out,
          return 1;
      }
  
@@ -116,7 +116,7 @@ index fe33b003b48be0147eaf15f204ae5ee9b05adc70..4e3ca92879fafc341f022dd717170a9f
      char tmpl[] = "/tmp/ds4-session-payload.XXXXXX";
      int fd = mkstemp(tmpl);
      if (fd < 0) {
-@@ -67739,6 +67756,56 @@ int ds4_session_load_payload(ds4_session *s, FILE *fp, uint64_t payload_bytes, c
+@@ -67773,6 +67790,56 @@ int ds4_session_load_payload(ds4_session *s, FILE *fp, uint64_t payload_bytes, c
  #endif
  }
  
@@ -173,7 +173,7 @@ index fe33b003b48be0147eaf15f204ae5ee9b05adc70..4e3ca92879fafc341f022dd717170a9f
  int ds4_session_save_snapshot(ds4_session *s, ds4_session_snapshot *snap, char *err, size_t errlen) {
      if (!s || !snap) {
          payload_set_err(err, errlen, "invalid session snapshot save");
-@@ -76587,6 +76654,11 @@ static int ds4_prompt_append_deepseek4_vision(
+@@ -76621,6 +76688,11 @@ static int ds4_prompt_append_deepseek4_vision(
  }
  #endif
  
@@ -185,7 +185,7 @@ index fe33b003b48be0147eaf15f204ae5ee9b05adc70..4e3ca92879fafc341f022dd717170a9f
  int ds4_prompt_append_vision(
          ds4_engine *e,
          ds4_tokens *tokens,
-@@ -79650,6 +79722,45 @@ bool ds4_session_has_vision_state(const ds4_session *s) {
+@@ -79723,6 +79795,45 @@ bool ds4_session_has_vision_state(const ds4_session *s) {
      return s && (s->checkpoint_image_count != 0 || s->sync_image_count != 0);
  }
  
@@ -231,7 +231,7 @@ index fe33b003b48be0147eaf15f204ae5ee9b05adc70..4e3ca92879fafc341f022dd717170a9f
  size_t ds4_session_checkpoint_image_count(const ds4_session *s) {
      return (s && s->checkpoint_valid) ? s->checkpoint_image_count : 0;
  }
-@@ -79935,6 +80046,9 @@ int ds4_session_sync_multimodal(
+@@ -80008,6 +80119,9 @@ int ds4_session_sync_multimodal(
      s->graph.prefill_vision_spans = NULL;
      s->graph.prefill_vision_span_count = 0;
  #endif
