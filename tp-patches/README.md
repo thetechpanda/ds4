@@ -4,11 +4,11 @@ See [AGENTS.md](AGENTS.md) for PR-status, review-document, and patch-maintenance
 rules.
 
 This directory rebuilds the Edge code tree from upstream `main`. The audited
-base is `83356ca9` (see the full SHA in `series.json`), fetched on
-8 December 2026. The 19 steps carry the remaining Edge changes, including the
+base is `807d81ac` (see the full SHA in `series.json`), fetched on
+9 December 2026. The 19 steps carry the remaining Edge changes, including the
 updated PR #1328, disk cache work from #1322, #1323 and #1343, the adapted
 model-free gate from #1312, native embeddings, the vision batch client, and
-the server schedulers and dashboard. See [the rebase review](ACTIVE_PR_AUDIT.md#8-december-2026-edge-rebase)
+the server schedulers and dashboard. See [the rebase review](ACTIVE_PR_AUDIT.md#9-december-2026-edge-update)
 for the disposition of each patch. The embedding
 step includes token-mean vectors (served as a JSON array of floats by
 default, or as base64-encoded little-endian float32 bytes for

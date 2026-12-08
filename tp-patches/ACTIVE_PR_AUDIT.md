@@ -1,5 +1,29 @@
 # PR status inventory
 
+## 9 December 2026 Edge update
+
+`update-807d81ac` integrates upstream `807d81ac` into Edge from `1d024d40`.
+Upstream updated Qwen4 n-gram reads, sampled MTP, and Metal, CUDA and ROCm
+kernels. It also closes imported Qwen assistant turns once and exposes the
+`--perplexity-file` scorer.
+[Upstream changes](https://github.com/antirez/ds4/compare/83356ca9...807d81ac)
+
+| Steps | Replay decision |
+| --- | --- |
+| 0001 | Kept both the upstream prompt-prefix and local tokenizer fixture build dependencies, plus upstream ROCm grouped-attention parity and Edge's Metal attention-path coverage. The MTP prefill reference now passes the Edge MoE helper its non-deferred mode. |
+| 0002 | Reapplied the same pinned #1328 range unmodified. Its resulting tree matched the three-way replay. |
+| 0003–0019 | Replayed all remaining fixes and features in order, including V4.1 decode, Metal shader repairs, native embeddings, vision and KV reuse, prompt ordering, scheduler and dashboard. |
+
+All five tracked PR head pins match the fetched refs. The table below records
+the 8 December GitHub status snapshot. The retained fix mappings remain in
+[LOCAL_FIXES.md](LOCAL_FIXES.md).
+
+The rebuilt source matched the reviewed Edge tree. The model-free maintenance,
+Qwen n-gram and MTP policy, prompt-prefix, and CLI checks passed. The Qwen
+Metal kernel and synthetic SSD expert and reuse tests passed on the M5 Max.
+The MTP prefill test built successfully. Full-model parity and throughput, CUDA
+and ROCm, and distributed runtime checks remain unverified.
+
 ## 8 December 2026 Edge rebase
 
 Edge was rebased from `25af7254` onto upstream `83356ca9`. The base includes

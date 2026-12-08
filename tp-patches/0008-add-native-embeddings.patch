@@ -368,7 +368,7 @@ index bfe07b8612e2a4791a43891ea53049263218ee2e..dbb43ab5f7338bb156477c72b1362159
  ```sh
  curl http://127.0.0.1:8000/v1/chat/completions \
 diff --git a/ds4.c b/ds4.c
-index cc9a6afa3b6ce40e0b273820dfd400691e196b21..fe33b003b48be0147eaf15f204ae5ee9b05adc70 100644
+index cc2d73f40e8a3f05e6f481bcd0b7b14b52130e26..dca2a58f38d91ee34219bb1b3db4b7180ec0a3d2 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -9258,6 +9258,16 @@ static void embed_token_q8_0(const ds4_model *m, const ds4_weights *w, int token
@@ -398,7 +398,7 @@ index cc9a6afa3b6ce40e0b273820dfd400691e196b21..fe33b003b48be0147eaf15f204ae5ee9
      default:
          ds4_die("unsupported token embedding tensor type");
      }
-@@ -76375,6 +76388,42 @@ int ds4_engine_embd_dim(ds4_engine *e) {
+@@ -76409,6 +76422,42 @@ int ds4_engine_embd_dim(ds4_engine *e) {
      return (int)DS4_N_EMBD;
  }
  

@@ -60559,13 +60559,14 @@ static bool qwen4_ngram_row(const ds4_model *m, uint32_t row, float *out) {
     return true;
 }
 
+enum { QWEN4_NGRAM_READERS = 64 };
 typedef struct { uint32_t row, output; } qwen4_ngram_request;
 typedef struct {
     const ds4_model *model;
     qwen4_ngram_request *request;
     float *out;
     size_t count, readers;
-    int error[16];
+    int error[QWEN4_NGRAM_READERS];
 } qwen4_ngram_batch;
 
 static int qwen4_ngram_order(const void *a, const void *b) {
@@ -60590,12 +60591,17 @@ static void qwen4_ngram_part(void *context, size_t part) {
     }
 }
 
-#ifndef __APPLE__
 typedef struct {
     qwen4_ngram_batch *batch;
     size_t part;
 } qwen4_ngram_reader;
 
+#ifdef __APPLE__
+static void qwen4_ngram_async(void *context) {
+    qwen4_ngram_reader *reader = context;
+    qwen4_ngram_part(reader->batch, reader->part);
+}
+#else
 static void *qwen4_ngram_thread(void *context) {
     qwen4_ngram_reader *reader = context;
     qwen4_ngram_part(reader->batch,reader->part);
@@ -60628,20 +60634,37 @@ static bool qwen4_ngram_read(const ds4_model *m, const uint32_t *rows, size_t co
         return true;
     }
 #endif
-    enum { MAX_ROWS = 4096 };
-    qwen4_ngram_request *request = malloc(MAX_ROWS * sizeof(*request));
+    /* At most 1 MiB of requests, enough for all 16 heads of an 8K prompt. */
+    const size_t limit = 8192u * 16u;
+    const size_t max_rows = count < limit ? count : limit;
+    qwen4_ngram_request *request = malloc(max_rows * sizeof(*request));
     if (!request) return false;
     bool ok = true;
-    for (size_t off = 0; ok && off < count; off += MAX_ROWS) {
-        size_t n = count-off < MAX_ROWS ? count-off : MAX_ROWS;
+    for (size_t off = 0; ok && off < count; off += max_rows) {
+        size_t n = count-off < max_rows ? count-off : max_rows;
         for (size_t i = 0; i < n; i++) request[i] = (qwen4_ngram_request){rows[off+i], (uint32_t)i};
         qsort(request, n, sizeof(*request), qwen4_ngram_order);
         qwen4_ngram_batch batch = {.model = m, .request = request, .count = n,
             .out = out + off * m->ngram_tensor->dim[0], .readers = 16};
 #ifdef __APPLE__
-        batch.readers = n < 16 ? n : 16;
-        dispatch_apply_f(batch.readers, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
-                         &batch, qwen4_ngram_part);
+        dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+        if (n < 2048) {
+            batch.readers = n < 16 ? n : 16;
+            dispatch_apply_f(batch.readers, queue, &batch, qwen4_ngram_part);
+        } else {
+            /* Uncached pread calls block. Let GCD run more reads than there
+             * are CPU cores, while keeping the number in flight bounded. */
+            qwen4_ngram_reader readers[QWEN4_NGRAM_READERS];
+            batch.readers = sizeof(readers) / sizeof(*readers);
+            dispatch_group_t group = dispatch_group_create();
+            for (size_t part = 1; part < batch.readers; part++) {
+                readers[part] = (qwen4_ngram_reader){&batch, part};
+                dispatch_group_async_f(group, queue, &readers[part], qwen4_ngram_async);
+            }
+            qwen4_ngram_part(&batch, 0);
+            dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+            dispatch_release(group);
+        }
 #else
         pthread_t threads[15];
         qwen4_ngram_reader readers[15];
@@ -60819,6 +60842,7 @@ typedef struct ds4_qwen4_gpu_graph {
     int32_t *draft_ids;
     uint32_t draft_rows;
     bool draft_head_tried;
+    uint32_t draft_prefix; /* automatic proposal limit for this MTP cycle */
     ds4_gpu_tensor *snap_lin_state[DS4_MAX_LAYER];
     ds4_gpu_tensor *snap_lin_hist[DS4_MAX_LAYER];
     ds4_gpu_tensor *snap_ple_hist;
@@ -61432,12 +61456,6 @@ static bool qwen4_gemv(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor *out, const 
     return qwen4_gemv_rows(g, out, m, w, x, n_tok, 0u);
 }
 
-/* The MTP draft only needs its argmax, and the tokenizer assigns ids in
- * merge order, so the frequent tokens sit at low ids: DS4_QWEN4_MTP_DRAFT_ROWS
- * scores the draft over that leading prefix of the output head only.  The
- * verify rows always use the full head, so committed tokens and every
- * teacher-forced logit are unchanged; only which draft is proposed can differ
- * when the true argmax lies beyond the prefix.  Default: the full vocabulary. */
 /* DS4_QWEN4_MTP_DRAFT_VOCAB=<file>: token ids, one per line, most frequent
  * first (the MTPLX FR-Spec idea).  The draft head becomes a gathered copy of
  * those output rows, so the draft is scored over that subset and the argmax
@@ -61504,12 +61522,14 @@ static bool qwen4_graph_fused(const ds4_qwen4_gpu_graph *g, uint32_t T) {
     return T == 3u && g->verify_rows_exact;
 }
 
-static uint32_t qwen4_mtp_draft_rows(void) {
-    /* read per cycle so the A/B harnesses can switch it per step */
+static uint32_t qwen4_mtp_draft_rows(const ds4_qwen4_gpu_graph *g) {
+    /* An explicit row count overrides the policy. Zero means the full head. */
     const char *env = getenv("DS4_QWEN4_MTP_DRAFT_ROWS");
-    const long long v = env && env[0] ? strtoll(env, NULL, 10) : 0;
+    if (!env || !env[0]) return g->draft_prefix ? g->draft_prefix : DS4_N_VOCAB;
+    const long long v = strtoll(env, NULL, 10);
     return v > 0 && v < (long long)DS4_N_VOCAB ? (uint32_t)v : DS4_N_VOCAB;
 }
+
 /* top-k blocks per query: radix select (DS4_QWEN4_NO_IDX_SELECT=1 restores the argsort path) */
 static int qwen4_idx_select(ds4_gpu_tensor *sel, const ds4_gpu_tensor *score, const ds4_gpu_tensor *tile_max,
                             uint32_t n_blocks, uint32_t n_tokens, uint32_t top_k) {
@@ -62000,7 +62020,9 @@ static bool qwen4_graph_moe_impl(ds4_qwen4_gpu_graph *g, const ds4_model *m, con
      * DS4_QWEN4_MOE_NO_GROUP=1 keeps the per-row kernels for A/B. */
 #ifdef DS4_HAS_QWEN4_METAL
     const bool grouped = shared_dense && l->ffn_gate_exps->type == DS4_TENSOR_Q4_K &&
-        l->ffn_up_exps->type == DS4_TENSOR_Q4_K && l->ffn_down_exps->type == DS4_TENSOR_MXFP4 &&
+        l->ffn_up_exps->type == DS4_TENSOR_Q4_K &&
+        (l->ffn_down_exps->type == DS4_TENSOR_MXFP4 ||
+         (l->ffn_down_exps->type == DS4_TENSOR_Q4_K && DS4_MODEL_VARIANT == DS4_VARIANT_QWEN4_35B && T <= mm_min)) &&
         getenv("DS4_QWEN4_MOE_NO_GROUP") == NULL;
     if (ok && grouped) {
         ok = ds4_gpu_qwen4_moe_build_lists_tensor(g->moe_lists, g->moe_counts, g->selected, T, DS4_N_EXPERT_USED,
@@ -62081,23 +62103,50 @@ typedef struct {
     double read_sec;
 } qwen4_ple_prefetch;
 
+/* Sort reads across the prompt chunk so more repeated n-grams can
+ * share a single disk read. Keep short runs and resident rows on the
+ * stack. A prefetch worker advances its private history without a graph.
+ * When rows are already staged we only advance the live history. */
+static bool qwen4_ple_gather(const ds4_model *m, const int *tokens, uint32_t T,
+                            int *prev, float *rows, ds4_qwen4_gpu_graph *g) {
+    uint32_t small[256 * DS4_MAX_PLE_HEADS];
+    uint32_t chunk = T < 8192 ? T : 8192;
+    uint32_t *ids = NULL;
+    if (chunk > 256 && rows && !m->ngram_memory)
+        ids = malloc((size_t)chunk * DS4_N_PLE_HEADS * sizeof(*ids));
+    if (!ids) { ids = small; chunk = 256; }
+    bool ok = true;
+    for (uint32_t start = 0; start < T; start += chunk) {
+        const uint32_t n = T - start < chunk ? T - start : chunk;
+        for (uint32_t i = 0; i < n; i++) {
+            const uint32_t t = start + i;
+            qwen4_ple_step(tokens[t], prev, ids + i * DS4_N_PLE_HEADS);
+            if (t == 0 && g && g->snap_after_first) {
+                memcpy(g->snap_ple_prev, prev, sizeof(g->snap_ple_prev));
+                g->snap_pos = g->pos + 1u;
+            }
+            if (t == 1 && g && g->snap_after_second) {
+                memcpy(g->snap2_ple_prev, prev, sizeof(g->snap2_ple_prev));
+                g->snap2_pos = g->pos + 2u;
+            }
+        }
+        if (rows && !qwen4_ngram_read(m, ids, n * DS4_N_PLE_HEADS,
+                                      rows + (uint64_t)start * DS4_N_EMBD)) {
+            ok = false;
+            break;
+        }
+    }
+    const int error = errno;
+    if (ids != small) free(ids);
+    if (!ok) errno = error;
+    return ok;
+}
+
 static void *qwen4_ple_prefetch_run(void *context) {
     qwen4_ple_prefetch *p = context;
     const double started = now_sec();
-    uint32_t ids[256 * DS4_MAX_PLE_HEADS];
-    for (uint32_t t = 0; t < p->count; t++) {
-        qwen4_ple_step(p->tokens[t], p->ple_prev, ids + (t % 256u) * DS4_N_PLE_HEADS);
-        if (t % 256u == 255u || t + 1u == p->count) {
-            const uint32_t start = t / 256u * 256u;
-            if (!qwen4_ngram_read(p->model, ids, (t - start + 1u) * DS4_N_PLE_HEADS,
-                                  p->rows + (uint64_t)start * DS4_N_EMBD)) {
-                p->error = errno;
-                p->read_sec = now_sec() - started;
-                return NULL;
-            }
-        }
-    }
-    p->ok = true;
+    p->ok = qwen4_ple_gather(p->model, p->tokens, p->count, p->ple_prev, p->rows, NULL);
+    if (!p->ok) p->error = errno;
     p->read_sec = now_sec() - started;
     return NULL;
 }
@@ -62176,25 +62225,9 @@ static bool qwen4_graph_stage_ple(ds4_qwen4_gpu_graph *g, const ds4_model *m, co
                                   uint32_t T, const float *prefetched_ple) {
     const uint32_t E = DS4_N_EMBD;
     float *row = g->host_row;
-    uint32_t ids[256 * DS4_MAX_PLE_HEADS];
-    for (uint32_t t = 0; t < T; t++) {
-        qwen4_ple_step(tokens[t], g->ple_prev, ids + (t % 256u) * DS4_N_PLE_HEADS);
-        if (t == 0 && g->snap_after_first) {
-            memcpy(g->snap_ple_prev, g->ple_prev, sizeof(g->snap_ple_prev));
-            g->snap_pos = g->pos + 1u;
-        }
-        if (t == 1u && g->snap_after_second) {
-            memcpy(g->snap2_ple_prev, g->ple_prev, sizeof(g->snap2_ple_prev));
-            g->snap2_pos = g->pos + 2u;
-        }
-        if (!prefetched_ple && (t % 256u == 255u || t + 1 == T)) {
-            const uint32_t start = t / 256u * 256u;
-            if (!qwen4_ngram_read(m, ids, (t-start+1u) * DS4_N_PLE_HEADS,
-                                  row + (uint64_t)start * E)) {
-                fprintf(stderr, "ds4: n-gram read failed: %s\n", strerror(errno));
-                return false;
-            }
-        }
+    if (!qwen4_ple_gather(m, tokens, T, g->ple_prev, prefetched_ple ? NULL : row, g)) {
+        fprintf(stderr, "ds4: n-gram read failed: %s\n", strerror(errno));
+        return false;
     }
     return ds4_gpu_tensor_write(g->ple_emb, 0, prefetched_ple ? prefetched_ple : row,
                                 (uint64_t)T * E * sizeof(float)) != 0;
@@ -62238,11 +62271,12 @@ static bool qwen4_graph_forward_tokens_impl(ds4_qwen4_gpu_graph *g, const ds4_mo
     }
     const double t0 = timing ? (inputs_staged ? stage_start : now_sec()) : 0.0;
 #ifdef __APPLE__
-    /* Layer zero does not use the n-grams. Let Metal run it while the
-     * CPU reads the prompt rows from disk, just as it does for decode.
-     * Multi-chunk prefill can already have the next rows staged. */
-    const bool ple_overlap = !inputs_staged && (T == 1 || (!m->ngram_memory && T >= 128)) &&
-                             !getenv("DS4_QWEN4_NO_PLE_OVERLAP");
+    /* Layer zero does not use n-grams. Overlap its work with disk
+     * reads for single-token decode, MTP verification and long prompts.
+     * Multi-chunk prefill may already have the next rows staged. */
+    const bool ple_overlap = !inputs_staged &&
+        (T == 1 || (!m->ngram_memory && (T <= 3 || T >= 128))) &&
+        !getenv("DS4_QWEN4_NO_PLE_OVERLAP");
 #else
     const bool ple_overlap = false;
 #endif
@@ -62817,7 +62851,7 @@ static bool qwen4_graph_mtp_steps(ds4_qwen4_gpu_graph *g, const ds4_model *m, co
         (!argmax_env || strcmp(argmax_env, "0") != 0);
     /* draft-only rows: host logits consumers always see the full head */
     const bool gathered = gpu_argmax && qwen4_mtp_draft_head_load(g, m, w->output);
-    const uint32_t head_rows = gathered ? g->draft_rows : gpu_argmax ? qwen4_mtp_draft_rows() : DS4_N_VOCAB;
+    const uint32_t head_rows = gathered ? g->draft_rows : gpu_argmax ? qwen4_mtp_draft_rows(g) : DS4_N_VOCAB;
     if (ok && want_logits) {
         last = ds4_gpu_tensor_view(g->mtp_R, (T - 1u) * hc * emb_bytes, hc * emb_bytes);
         g->R = last;
@@ -62916,7 +62950,7 @@ static bool qwen4_graph_mtp_chain_step(ds4_qwen4_gpu_graph *g, const ds4_model *
     if (ok) ok = qwen4_graph_moe(g, m, l, il, 1, false);
     /* the chained draft only needs its argmax; DS4_QWEN4_MTP_DRAFT_ROWS can
      * score the frequent-token prefix exactly like the first draft's head */
-    const uint32_t chain_head_rows = qwen4_mtp_draft_rows();
+    const uint32_t chain_head_rows = qwen4_mtp_draft_rows(g);
     if (ok) {
         last = ds4_gpu_tensor_view(g->mtp_R, 0, hc * emb_bytes);
         g->R = last;
@@ -78751,6 +78785,26 @@ static void qwen4_session_draft(ds4_session *s, uint32_t row, int parent, uint32
     }
 }
 
+/* Most code and English text uses the early BPE merges. As in Gufo's
+ * Qwen4 drafter, look at the last 32 tokens before limiting the proposal
+ * head. Switch back to the full head after two tokens outside that range.
+ * Chat delimiters carry no language information. The target still verifies
+ * every proposal with all rows, including for exact sampling. */
+static uint32_t qwen4_draft_prefix(const ds4_session *s, int first_token) {
+    const uint32_t prefix = 98304u;
+    if (DS4_MODEL_VARIANT != DS4_VARIANT_QWEN4_35B || s->engine->quality ||
+        qwen4_spec_force_accept() || getenv("DS4_QWEN4_MTP_DRAFT_VOCAB")) return 0;
+    const ds4_vocab *v = &s->engine->vocab;
+    unsigned misses = 0;
+    for (int i = 0; i < 32 && i <= s->checkpoint.len; ++i) {
+        const int id = i ? s->checkpoint.v[s->checkpoint.len - i] : first_token;
+        if ((uint32_t)id < prefix || id == v->im_start_id || id == v->im_end_id ||
+            id == v->think_start_id || id == v->think_end_id) continue;
+        if (++misses == 2) return 0;
+    }
+    return prefix;
+}
+
 /* Draft depth policy for the Qwen3.8 cycle: DS4_QWEN4_MTP_DEPTH=2 or =3
  * forces a fixed depth (read per cycle so the A/B harnesses can switch it
  * per step); 0/auto, the default, drafts two tokens while the rolling
@@ -78788,9 +78842,9 @@ static void qwen4_spec_note_first_draft(ds4_session *s, bool accepted_first) {
 /* One Qwen3.8 MTP cycle: evaluate first_token, or verify [first_token, draft]
  * — plus a second chained draft when the depth policy engages it — in one
  * 2- or 3-row pass.  Greedy and opportunistic sampling accept a draft when
- * it is the target argmax; exact sampling treats it as a point-mass proposal
- * (accept with p(draft), else replay a residual sample) and always runs at
- * depth 2. */
+ * it is the target argmax. Exact sampling runs at depth two. Qwen4-35B
+ * checks the actual sample against the draft. Qwen3.8 uses point-mass
+ * acceptance and evaluates a replacement immediately on rejection. */
 static int ds4_session_qwen4_spec_cycle(ds4_session *s, int first_token, float temperature, int top_k,
                                         float top_p, float min_p, uint64_t *rng, bool exact_sampling,
                                         int *accepted, int accepted_cap,
@@ -78800,8 +78854,11 @@ static int ds4_session_qwen4_spec_cycle(ds4_session *s, int first_token, float t
     const ds4_model *m = &e->model;
     const ds4_weights *w = &e->weights;
     if (qwen4_session_replay_if_stale(s, err, errlen) != 0) return -1;
+    g->draft_prefix = qwen4_draft_prefix(s, first_token);
     const uint32_t pos = g->pos;
     const uint32_t V = DS4_N_VOCAB;
+    const bool match_sample = exact_sampling && temperature > 0.0f && rng &&
+        DS4_MODEL_VARIANT == DS4_VARIANT_QWEN4_35B;
     const int depth = (exact_sampling && temperature > 0.0f) || getenv("DS4_QWEN4_NO_MTP_BATCH") != NULL
         ? 2 : qwen4_spec_depth(s);
     if (s->glm_mtp_have && first_token != s->glm_mtp_parent) {
@@ -78901,14 +78958,24 @@ static int ds4_session_qwen4_spec_cycle(ds4_session *s, int first_token, float t
     s->checkpoint_valid = true;
     s->mtp_draft_valid = false;
     const float *target = session_sampling_logits(s, rows, toks, 1);
-    bool accept = sample_argmax(target, V) == d || qwen4_spec_force_accept();
+    bool accept = !match_sample && (sample_argmax(target, V) == d || qwen4_spec_force_accept());
     bool accept2 = false;
     if (deep) {
         const float *second = session_sampling_logits(s, rows + V, toks, 2);
         accept2 = accept && (sample_argmax(second, V) == d2 || qwen4_spec_force_accept());
     }
-    int replacement = -1;
-    if (exact_sampling && temperature > 0.0f) {
+    int replacement = -1, next_parent = -1;
+    if (match_sample) {
+        /* Sample exactly as the caller would after first_token. Commit the
+         * RNG advance only with the token. On a miss the caller still owns
+         * this draw and the next cycle can verify it with a fresh draft. */
+        uint64_t after = *rng;
+        const int sampled = sample_top_p_min_p(target, V, temperature, top_k, top_p,
+                                               min_p, &after, s->sample_probs);
+        accept = sampled == d;
+        if (accept) *rng = after;
+        else next_parent = sampled;
+    } else if (exact_sampling && temperature > 0.0f) {
         if (!s->sample_probs) s->sample_probs = xmalloc((size_t)V * sizeof(s->sample_probs[0]));
         if (!rng || !sample_build_probabilities(target, V, temperature, top_k, top_p, min_p, s->sample_probs)) {
             if (errlen) snprintf(err, errlen, "Qwen3.8 mtp: target distribution failed");
@@ -78938,7 +79005,13 @@ static int ds4_session_qwen4_spec_cycle(ds4_session *s, int first_token, float t
         token_vec_push(&s->checkpoint, d);
         if (deep) token_vec_push(&s->checkpoint, d2);
         memcpy(s->logits, rows + (T - 1u) * V, (size_t)V * sizeof(float));
-        const int parent = sample_argmax(s->logits, V);
+        /* Include the pending presence penalties before predicting the
+         * next call. The actual caller can still change sampler or stop. */
+        uint64_t peek = match_sample ? *rng : 0;
+        const int parent = match_sample ?
+            sample_top_p_min_p(session_sampling_logits(s, s->logits, toks, 2),
+                               V, temperature, top_k, top_p, min_p, &peek, s->sample_probs) :
+            sample_argmax(s->logits, V);
         bool have_next = false;
         int draft = -1;
         if (deep) {
@@ -79022,7 +79095,7 @@ static int ds4_session_qwen4_spec_cycle(ds4_session *s, int first_token, float t
     }
     memcpy(s->logits, rows, (size_t)V * sizeof(float));
     {
-        const int parent = sample_argmax(s->logits, V);
+        const int parent = next_parent >= 0 ? next_parent : sample_argmax(s->logits, V);
         int draft = -1;
         if (qwen4_graph_mtp_step(g, m, w, 0, parent, pos, true, NULL, &draft)) {
             s->glm_mtp_draft = draft;
@@ -80114,6 +80187,15 @@ static int ds4_session_sync_internal(ds4_session *s, const ds4_tokens *prompt, c
                 snprintf(err, errlen, "token id %d at position %d is outside the vocabulary", prompt->v[i], i);
                 return 1;
             }
+        }
+        if (start < prompt->len) {
+            /* New prompt tokens start a new answer. Do not let the previous
+             * answer's acceptance window decide its initial draft depth. */
+            s->qwen4_depth_window = 0u;
+            s->qwen4_depth_cycles = 0u;
+            s->qwen4_depth_accepted = 0u;
+            s->qwen4_reject2_streak = 0u;
+            s->qwen4_depth3_engaged = false;
         }
         s->qwen4_graph.vis_spans = s->sync_images;
         s->qwen4_graph.vis_span_count = s->sync_image_count;
