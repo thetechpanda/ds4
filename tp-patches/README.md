@@ -5,7 +5,7 @@ rules.
 
 This directory rebuilds the Edge code tree from upstream `main`. The audited
 base is `807d81ac` (see the full SHA in `series.json`), fetched on
-9 December 2026. The 19 steps carry the remaining Edge changes, including the
+9 December 2026. The 20 steps carry the remaining Edge changes, including the
 updated PR #1328, disk cache work from #1322, #1323 and #1343, the adapted
 model-free gate from #1312, native embeddings, the vision batch client, and
 the server schedulers and dashboard. See [the rebase review](ACTIVE_PR_AUDIT.md#9-december-2026-edge-update)
@@ -66,8 +66,11 @@ server port. It charts slot occupancy, requests, and PP/TG throughput, and
 shows per-slot PP, TG, and time to first token, including a recent completion history.
 
 Patch 0019 carries Edge's tracked rolling-context research notes and local
-ignore entries, and makes the vision batch client executable. The final tree
-pin matches Edge outside this recipe directory.
+ignore entries, and makes the vision batch client executable.
+
+Patch 0020 gives Qwen an open tool call up to 24 retries when it samples a
+model stop token. Explicit stop sequences and output limits still apply.
+The final tree pin matches Edge outside this recipe directory.
 
 Run the maintenance check from a checkout containing this directory:
 

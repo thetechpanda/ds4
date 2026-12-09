@@ -1,0 +1,179 @@
+diff --git a/ds4_server.c b/ds4_server.c
+index ed044f69e4d9ab26a6c2a30955f95ae15ac1cc8d..a270fcfb62484ead928919dfdae5ccff96035e17 100644
+--- a/ds4_server.c
++++ b/ds4_server.c
+@@ -8512,6 +8512,40 @@ static void observe_tool_markers(const dsml_decode_tracker *tracker,
+         *orphan_end = true;
+ }
+ 
++enum { QWEN_TOOL_STOP_RETRY_LIMIT = 24 };
++
++static bool qwen_tool_stop_retry_allowed(const dsml_decode_tracker *tracker,
++                                         unsigned retries) {
++    return tracker->syn == &qwen_tool_syntax &&
++           dsml_decode_state_is_tool(tracker->decode) &&
++           retries < QWEN_TOOL_STOP_RETRY_LIMIT;
++}
++
++static bool stop_token_matches_client(const stop_list *stops, const buf *text,
++                                      const char *piece, size_t piece_len) {
++    if (!stops->len) return false;
++    const size_t from = stop_list_stream_safe_len(stops, text->len);
++    buf tail = {0};
++    if (from < text->len) buf_append(&tail, text->ptr + from, text->len - from);
++    buf_append(&tail, piece, piece_len);
++    size_t pos, len;
++    bool matched = stop_list_find_from(stops, tail.ptr, 0, &pos, &len);
++    buf_free(&tail);
++    return matched;
++}
++
++static bool qwen_tool_can_retry_stop(ds4_engine *engine, const request *r,
++                                     const dsml_decode_tracker *tracker,
++                                     unsigned retries, const buf *text, int token) {
++    if (!qwen_tool_stop_retry_allowed(tracker, retries)) return false;
++    if (!r->stops.len) return true;
++    size_t piece_len = 0;
++    char *piece = ds4_token_text(engine, token, &piece_len);
++    bool retry = piece && !stop_token_matches_client(&r->stops, text, piece, piece_len);
++    free(piece);
++    return retry;
++}
++
+ static size_t tool_param_value_stream_safe_len(const char *raw, size_t start,
+                                                size_t raw_len, const char *param_end,
+                                                bool is_string) {
+@@ -16218,6 +16252,8 @@ decode_again:
+     bool saw_tool_end = false;
+     bool saw_orphan_tool_end = false;
+     bool client_stop = false;
++    bool retry_tool_stop = false;
++    unsigned tool_stops_suppressed = 0;
+     size_t tool_scan_from = 0;
+     int next_tool_progress = 128;
+     int next_decode_log = 50;
+@@ -16259,7 +16295,9 @@ decode_again:
+             temperature = 0.0f;
+         }
+         const int eos_token = ds4_token_eos(s->engine);
+-        int token = j->req.ignore_eos ?
++        bool recovering_tool_stop = retry_tool_stop;
++        retry_tool_stop = false;
++        int token = (j->req.ignore_eos || recovering_tool_stop) ?
+             ds4_session_argmax_ignoring_eos(slot->session,
+                                             j->req.think_mode) :
+             ds4_session_sample(slot->session, temperature, top_k,
+@@ -16269,9 +16307,27 @@ decode_again:
+             snprintf(err, sizeof(err), "failed to select a non-EOS token");
+             break;
+         }
+-        if (ds4_token_is_stop_for_think_mode(s->engine,
+-                                             token,
+-                                             j->req.think_mode)) {
++        bool sampled_stop = ds4_token_is_stop_for_think_mode(s->engine, token, j->req.think_mode);
++        if (sampled_stop &&
++            qwen_tool_can_retry_stop(s->engine, &j->req, &dsml_tracker,
++                                     tool_stops_suppressed, &text, token)) {
++            int next = ds4_session_argmax_ignoring_eos(slot->session, j->req.think_mode);
++            if (next >= 0) {
++                token = next;
++                recovering_tool_stop = true;
++                sampled_stop = false;
++            }
++        }
++        if (recovering_tool_stop) {
++            if (tool_stops_suppressed == 0) {
++                server_log(DS4_LOG_WARNING,
++                           "ds4-server: Qwen model stop inside open tool call after %d generated tokens; continuing decode",
++                           completion);
++                trace_event(s, trace_id, "suppressed Qwen tool-call stop after %d generated tokens", completion);
++            }
++            tool_stops_suppressed++;
++        }
++        if (sampled_stop) {
+             finish = "stop";
+             stop_detail = "stop token";
+             stop_token = token;
+@@ -16298,7 +16354,7 @@ decode_again:
+         int toks[17];
+         int ntok = 0;
+         const int block_start = ds4_session_pos(slot->session);
+-        if (!s->batched_mode &&
++        if (!recovering_tool_stop && !s->batched_mode &&
+             ds4_engine_mtp_draft_tokens(s->engine) > 1 &&
+             getenv("DS4_MTP_SPEC_DISABLE") == NULL)
+         {
+@@ -16319,7 +16375,7 @@ decode_again:
+                 finish = "error";
+                 break;
+             }
+-        } else if (s->batched_mode && s->qwen4_batch_mtp &&
++        } else if (!recovering_tool_stop && s->batched_mode && s->qwen4_batch_mtp &&
+                    max_tokens - completion >= 2 && !j->req.ignore_eos &&
+                    (!ds4_engine_mtp_exact_sampling(s->engine) || temperature == 0.0f) &&
+                    getenv("DS4_MTP_SPEC_DISABLE") == NULL) {
+@@ -16354,6 +16410,13 @@ decode_again:
+             if (ds4_token_is_stop_for_think_mode(s->engine,
+                                                  token,
+                                                  j->req.think_mode)) {
++                if (kept > 0 && qwen_tool_can_retry_stop(s->engine, &j->req, &dsml_tracker,
++                                                         tool_stops_suppressed, &text, token)) {
++                    /* Restore logits at the last emitted token before selecting a replacement. */
++                    resample = true;
++                    retry_tool_stop = true;
++                    break;
++                }
+                 finish = "stop";
+                 stop_detail = "stop token";
+                 stop_token = token;
+@@ -16694,9 +16757,10 @@ decode_again:
+         saw_tool_start && !saw_tool_end && strcmp(finish, "error") != 0)
+     {
+         server_log(DS4_LOG_WARNING,
+-                   "ds4-server: incomplete %s tool call: stop=%s token=%d generated=%d limit=%d room=%d",
++                   "ds4-server: incomplete %s tool call: stop=%s token=%d generated=%d limit=%d room=%d suppressed=%u",
++                   j->req.model_syntax == SERVER_MODEL_SYNTAX_QWEN ? "Qwen" :
+                    j->req.model_syntax == SERVER_MODEL_SYNTAX_GLM ? "GLM" : "DeepSeek",
+-                   stop_detail, stop_token, completion, max_tokens, room);
++                   stop_detail, stop_token, completion, max_tokens, room, tool_stops_suppressed);
+         trace_event(s, trace_id, "incomplete tool call: stop=%s token=%d generated=%d limit=%d room=%d",
+                     stop_detail, stop_token, completion, max_tokens, room);
+     }
+@@ -24921,11 +24985,29 @@ static void test_qwen_decode_tracker_markers(void) {
+         free(prefix);
+         TEST_ASSERT(!end || n == len);
+         TEST_ASSERT(!orphan);
++        TEST_ASSERT(qwen_tool_stop_retry_allowed(&tracker, 0) == (start && !end));
++        TEST_ASSERT(!qwen_tool_stop_retry_allowed(&tracker, QWEN_TOOL_STOP_RETRY_LIMIT));
+     }
+     TEST_ASSERT(start && end);
+     TEST_ASSERT(tracker.mode == DSML_TRACK_DONE);
+ }
+ 
++static void test_qwen_tool_stop_respects_client_stop_sequence(void) {
++    const char token[] = "<|im_end|>";
++    buf text = {0};
++    buf_puts(&text, "<tool_call>\n<function=write>\nlast");
++    stop_list stops = {0};
++    stop_list_push(&stops, xstrdup("later"));
++    TEST_ASSERT(!stop_token_matches_client(&stops, &text, token, sizeof(token) - 1));
++    stop_list_push(&stops, xstrdup("last<|im_end|>"));
++    TEST_ASSERT(stop_token_matches_client(&stops, &text, token, sizeof(token) - 1));
++    stop_list_clear(&stops);
++    stop_list_push(&stops, xstrdup(token));
++    TEST_ASSERT(stop_token_matches_client(&stops, &text, token, sizeof(token) - 1));
++    stop_list_clear(&stops);
++    buf_free(&text);
++}
++
+ static void test_tool_body_escape_round_trip(void) {
+     const char *ends[] = {DS4_PARAM_END, "</arg_key>", "</arg_value>",
+                          "</tool_result>", "</tool_response>"};
+@@ -29575,6 +29657,7 @@ static void ds4_server_unit_tests_run(void) {
+     test_multimodal_tool_visible_checkpoint();
+     test_legacy_qwen_tool_visible_boundary();
+     test_qwen_decode_tracker_markers();
++    test_qwen_tool_stop_respects_client_stop_sequence();
+     test_parse_qwen_tool_call_message();
+     test_qwen_literal_tool_end_in_argument();
+     test_qwen_string_arguments_follow_schema();

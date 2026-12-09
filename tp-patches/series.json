@@ -1,7 +1,7 @@
 {
   "version": 1,
   "base": "807d81acad0eef16bf07fd2b15bc2c502b68e5e3",
-  "target_tree": "8292744aa310b9834f3787ce8fba7747b3d5d427",
+  "target_tree": "4501c8b8887e1e63145105ff41a6ed798916f1d6",
   "steps": [
     {
       "kind": "local",
@@ -164,6 +164,14 @@
       "file": "0019-sync-edge-tree.patch",
       "sha256": "3ad429b6d14208b2900672f9117cbe2713756f18a88460b0546936cd3296271b",
       "tree": "8292744aa310b9834f3787ce8fba7747b3d5d427"
+    },
+    {
+      "kind": "local",
+      "role": "bug-fix",
+      "reason": "Retry a bounded number of premature Qwen model stop tokens in an open tool call while honoring client stops",
+      "file": "0020-recover-qwen-tool-call-stop.patch",
+      "sha256": "cdb8129f9b1fb5bf6ffd6bd4d147d7bec123353021e599d54d0b3df13fb7348d",
+      "tree": "4501c8b8887e1e63145105ff41a6ed798916f1d6"
     }
   ],
   "tracked_heads": {
