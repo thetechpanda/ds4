@@ -17,6 +17,7 @@
  * threads while preserving per-session KV ownership. */
 
 #include <arpa/inet.h>
+#include <assert.h>
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -7659,6 +7660,7 @@ static bool http_response(int fd, bool enable_cors, int code, const char *type, 
                          code == 400 ? "Bad Request" :
                          code == 404 ? "Not Found" :
                          code == 409 ? "Conflict" :
+                         code == 429 ? "Too Many Requests" :
                          code == 503 ? "Service Unavailable" :
                          code == 500 ? "Internal Server Error" : "Error";
     const size_t body_len = body ? strlen(body) : 0;
@@ -7733,6 +7735,42 @@ static bool http_error_context_length_exceeded(int fd, bool enable_cors,
         buf_puts(&b, "}}\n");
     }
     bool ok = http_response(fd, enable_cors, 400, "application/json", b.ptr);
+    buf_free(&b);
+    return ok;
+}
+
+/* 429 for a request the admission gate rejected.  There is no dynamic-header
+ * helper (http_response takes none), so the whole header block is built here,
+ * mirroring sse_headers; the body mirrors the API_ANTHROPIC split in
+ * http_error_context_length_exceeded.  The message names the bound and the
+ * retry window, with no client identifiers or prompt content. */
+static bool http_rate_limit(int fd, bool enable_cors, const request *r, int retry_after) {
+    char msg[96];
+    snprintf(msg, sizeof(msg), "request gate is full; retry in %d seconds", retry_after);
+
+    buf b = {0};
+    if (r && r->api == API_ANTHROPIC) {
+        buf_puts(&b, "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":");
+        json_escape(&b, msg);
+        buf_puts(&b, "}}\n");
+    } else {
+        buf_puts(&b, "{\"error\":{\"message\":");
+        json_escape(&b, msg);
+        buf_puts(&b, ",\"type\":\"rate_limit_error\",\"code\":\"request_gate_full\"}}\n");
+    }
+
+    buf h = {0};
+    buf_printf(&h,
+        "HTTP/1.1 429 Too Many Requests\r\n"
+        "Retry-After: %d\r\n"
+        "Content-Type: application/json\r\n"
+        "Content-Length: %zu\r\n",
+        retry_after, b.len);
+    if (enable_cors) append_cors_headers(&h);
+    buf_puts(&h, "Connection: close\r\n\r\n");
+    bool ok = send_all(fd, h.ptr, h.len);
+    if (ok) ok = send_all(fd, b.ptr, b.len);
+    buf_free(&h);
     buf_free(&b);
     return ok;
 }
@@ -10968,6 +11006,21 @@ typedef enum {
     SERVER_SCHEDULER_POLITE,
 } server_scheduler;
 
+/* Admission policy for a request that finds every resident session busy. */
+typedef enum {
+    GATE_REJECT,
+    GATE_DELAY,
+    GATE_SILENT,
+} server_gate_policy;
+
+/* Outcome of gate_admit for one request. */
+typedef enum {
+    GATE_ADMITTED,
+    GATE_REJECTED,
+    GATE_CLIENT_GONE,
+    GATE_SHUTTING_DOWN,
+} gate_admission;
+
 struct server {
     /* Dashboard throughput and completed requests are protected by model_mu. */
     dashboard_rate_bin dashboard_rate[DASHBOARD_RATE_BINS];
@@ -11044,6 +11097,16 @@ struct server {
     pthread_mutex_t mu;
     pthread_cond_t cv;
     pthread_cond_t clients_cv;
+    /* Request-admission gate (DS4_MAX_REQUEST_GATE[_POLICY]): caps in-flight
+     * sessions; gate_cv wakes a waiter when a session frees. */
+    bool gate_enabled;
+    int gate_limit;
+    int gate_in_flight;
+    server_gate_policy gate_policy;
+    pthread_cond_t gate_cv;
+    int gate_rejected;
+    int gate_waiting;
+    int gate_max_wait_ms;
     job *head;
     job *tail;
     bool stopping;
@@ -11196,6 +11259,14 @@ struct job {
     bool prefill_wait_logged;
     bool done;
     bool cancelled;
+    /* Request-gate occupancy: true while this job holds one unit of
+     * gate_in_flight.  job_complete claims (clears) it to release exactly
+     * once.  Zeroed with the job, so a never-admitted job releases nothing. */
+    bool admitted;
+    /* Set by the client thread when the gate wait loop already sent the SSE
+     * headers for a streaming delay request (task 4), so the worker does not
+     * send a second status line. */
+    bool gate_headers_sent;
     pthread_mutex_t mu;
     pthread_cond_t cv;
     job *next;
@@ -11217,11 +11288,29 @@ static void job_mark_cancelled(job *j) {
     pthread_mutex_unlock(&j->mu);
 }
 
-static void job_complete(job *j) {
+/* Release one unit of request-gate occupancy and wake a parked waiter.
+ * Called exactly once per admitted job (job_complete claims j->admitted).
+ * s->mu is the only lock taken here; never call it with j->mu held. */
+static void gate_release(server *s) {
+    pthread_mutex_lock(&s->mu);
+    assert(s->gate_in_flight > 0); /* Impossible by construction; last-resort guard. */
+    s->gate_in_flight--;
+    pthread_cond_broadcast(&s->gate_cv);
+    pthread_mutex_unlock(&s->mu);
+}
+
+static void job_complete(server *s, job *j) {
     pthread_mutex_lock(&j->mu);
+    /* Claim the gate release under j->mu: the true->false flip is the
+     * exactly-once ticket, so a second job_complete is a no-op. */
+    bool claimed = j->admitted;
+    if (claimed) j->admitted = false;
     j->done = true;
     pthread_cond_signal(&j->cv);
     pthread_mutex_unlock(&j->mu);
+    /* Release after unlocking j->mu: keeps the lock order j->mu never
+     * nested under s->mu (gate_release takes s->mu on its own). */
+    if (claimed) gate_release(s);
 }
 
 static bool slot_job_cancelled(const server_slot *slot) {
@@ -15933,6 +16022,12 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
         .stream = j->req.stream,
         .enable_cors = s->enable_cors,
         .request_job = j,
+        /* The gate wait loop already sent the SSE status line for a
+         * streaming delay request (j->gate_headers_sent); seeding
+         * headers_sent keeps the worker's `!progress.headers_sent` guard
+         * below from sending a second status line.  The tool-rebuild init
+         * needs no seed: it pre-arms headers_sent to true. */
+        .headers_sent = j->gate_headers_sent,
     };
     snprintf(progress.ctx, sizeof(progress.ctx), "%s", ctx_span);
     char req_flags[64];
@@ -17601,7 +17696,7 @@ static void *worker_main(void *arg) {
         if (!j) break;
         const bool embedding = j->req.kind == REQ_EMBEDDING;
         generate_job(s, &s->slots[0], j);
-        job_complete(j);
+        job_complete(s, j);
         /* Mirror slot_worker_main: the checkpoint may have changed in any way
          * during the job, and the memory-text probe tier plus the staleness
          * tiers read the slot's rendered-text cache and activity stamp. */
@@ -17631,7 +17726,7 @@ static void *slot_worker_main(void *arg) {
 
         const bool embedding = j->req.kind == REQ_EMBEDDING;
         generate_job(s, slot, j);
-        job_complete(j);
+        job_complete(s, j);
         /* The checkpoint may have changed in any way during the job (sync,
          * rewind, generation, disk load, reset); refresh the rendered-text
          * cache the memory-text probe relies on before the slot becomes
@@ -17933,7 +18028,7 @@ static void server_cancel_job(server *s, job *j) {
     pthread_cond_broadcast(&s->model_cv);
     pthread_mutex_unlock(&s->model_mu);
 
-    if (detached) job_complete(j);
+    if (detached) job_complete(s, j);
 }
 
 static void wait_for_job_or_disconnect(server *s, job *j) {
@@ -17951,6 +18046,182 @@ static void wait_for_job_or_disconnect(server *s, job *j) {
         pthread_mutex_lock(&j->mu);
     }
     pthread_mutex_unlock(&j->mu);
+}
+
+/* Admit a generation request through the request-admission gate.
+ *
+ * Disabled: returns GATE_ADMITTED without touching gate_in_flight, so the off
+ * path costs one flag check.  Enabled and under the bound: takes one unit of
+ * occupancy (gate_in_flight++) and records it on the job (j->admitted) so
+ * job_complete can release it exactly once.  At the bound, reject answers
+ * immediately with zero occupancy; delay and silent share ONE park loop on
+ * gate_cv in a 100ms cadence (mirroring wait_for_job_or_disconnect), bailing
+ * out if the client leaves or the server stops.
+ *
+ * talk is the single boolean that switches the delay "say something while you
+ * wait" bytes on: a STREAMING request under policy delay gets the SSE status
+ * line from the client thread before parking, plus comment lines while
+ * parked.  Silent and non-streaming delay run the identical loop emitting
+ * zero bytes.
+ *
+ * No socket write ever happens under s->mu: the loop drops it for the
+ * disconnect check and for every comment/status write, then relocks.
+ *
+ * Lock order: s->mu is held while j->mu is taken briefly to set j->admitted;
+ * no path takes j->mu and then s->mu, so this cannot deadlock.
+ */
+static gate_admission gate_admit(server *s, job *j, int fd, const request *req) {
+    if (!s->gate_enabled) return GATE_ADMITTED;
+
+    pthread_mutex_lock(&s->mu);
+    if (s->gate_in_flight < s->gate_limit) {
+        s->gate_in_flight++;
+        pthread_mutex_lock(&j->mu);
+        j->admitted = true;
+        pthread_mutex_unlock(&j->mu);
+        pthread_mutex_unlock(&s->mu);
+        return GATE_ADMITTED;
+    }
+    if (s->gate_policy == GATE_REJECT) {
+        pthread_mutex_unlock(&s->mu);
+        return GATE_REJECTED;
+    }
+
+    /* delay / silent at the bound: park on gate_cv until a slot frees. */
+    const bool talk = s->gate_policy == GATE_DELAY && req->stream;
+    double last_emit = 0.0; /* now_sec of the last gate-emitted comment. */
+    if (talk) {
+        /* Headers-once: the client thread sends the SSE status line and an
+         * entry comment BEFORE parking, so the streaming client sees a live
+         * 200 at once and the worker's `!progress.headers_sent` guard (seeded
+         * from j->gate_headers_sent) skips a second status line.  j->gate_
+         * headers_sent is a client-thread-only store: the worker reads it
+         * later, after the enqueue/dequeue mutex pair.  Sent before
+         * gate_waiting++ so a failed write needs no counter unwind; s->mu is
+         * dropped for the writes (never write under the lock).  A failed
+         * write is a disconnect. */
+        pthread_mutex_unlock(&s->mu);
+        const bool ok = sse_headers(fd, s->enable_cors) &&
+            send_all(fd, ": queued\n\n", sizeof(": queued\n\n") - 1);
+        if (!ok) return GATE_CLIENT_GONE;
+        j->gate_headers_sent = true;
+        last_emit = now_sec();
+        pthread_mutex_lock(&s->mu);
+    }
+
+    const double wait_started = now_sec();
+    s->gate_waiting++;
+    int last_pos = s->gate_waiting - 1; /* Other waiters; an estimate. */
+    for (;;) {
+        struct timespec deadline;
+        clock_gettime(CLOCK_REALTIME, &deadline);
+        timespec_add_us(&deadline, 100000);
+        (void)pthread_cond_timedwait(&s->gate_cv, &s->mu, &deadline);
+        /* The disconnect check does a blocking poll/recv; drop s->mu for it,
+         * mirroring wait_for_job_or_disconnect. */
+        pthread_mutex_unlock(&s->mu);
+        const bool gone = client_socket_disconnected(fd);
+        pthread_mutex_lock(&s->mu);
+        gate_admission result;
+        bool write_failed = false;
+        if (gone) {
+            result = GATE_CLIENT_GONE;
+        } else if (s->stopping) {
+            result = GATE_SHUTTING_DOWN;
+        } else if (s->gate_in_flight < s->gate_limit) {
+            s->gate_in_flight++;
+            pthread_mutex_lock(&j->mu);
+            j->admitted = true;
+            pthread_mutex_unlock(&j->mu);
+            result = GATE_ADMITTED;
+        } else {
+            /* Still at the bound.  talk: at most one comment line of any
+             * kind per second, and at least one keepalive every five
+             * seconds (the now_sec cadence of server_progress_cb).  The
+             * position is read under s->mu; the write happens with it
+             * dropped.  A failed write is a disconnect. */
+            const double now = now_sec();
+            if (talk) {
+                const int pos = s->gate_waiting - 1;
+                if (now - last_emit >= 5.0 ||
+                    (pos < last_pos && now - last_emit >= 1.0)) {
+                    char line[48];
+                    int n;
+                    if (pos < last_pos)
+                        n = snprintf(line, sizeof(line),
+                                     ": queue position %d\n\n", pos);
+                    else
+                        n = snprintf(line, sizeof(line), ": queued\n\n");
+                    pthread_mutex_unlock(&s->mu);
+                    const bool ok = n > 0 && n < (int)sizeof(line) &&
+                        send_all(fd, line, (size_t)n);
+                    pthread_mutex_lock(&s->mu);
+                    write_failed = !ok;
+                    if (ok) {
+                        last_emit = now;
+                        last_pos = pos;
+                    }
+                }
+            }
+            if (!write_failed) continue; /* Wait another 100ms. */
+            result = GATE_CLIENT_GONE;
+        }
+        /* Every exit path: undo the waiter count and record the wait time. */
+        s->gate_waiting--;
+        const long waited_ms = (long)((now_sec() - wait_started) * 1000.0);
+        if (waited_ms > s->gate_max_wait_ms) s->gate_max_wait_ms = waited_ms;
+        pthread_mutex_unlock(&s->mu);
+        if (result == GATE_ADMITTED && waited_ms > 0)
+            server_log(DS4_LOG_DEFAULT, "ds4-server: request gate: admitted after %ld ms (limit=%d)",
+                       waited_ms, s->gate_limit);
+        if (result == GATE_ADMITTED && talk) {
+            /* The client has heard us since entry; tell it the wait is over.
+             * A failed write gives back the slot just taken (and wakes the
+             * next waiter) and bails out as a disconnect. */
+            static const char running[] = ": running\n\n";
+            if (!send_all(fd, running, sizeof(running) - 1)) {
+                pthread_mutex_lock(&s->mu);
+                s->gate_in_flight--;
+                pthread_cond_broadcast(&s->gate_cv);
+                pthread_mutex_unlock(&s->mu);
+                result = GATE_CLIENT_GONE;
+            }
+        }
+        return result;
+    }
+}
+
+/* Retry-After for a gate-rejected request: how long the admitted load is
+ * expected to take, derived from real completed-request durations, never a
+ * fabricated constant.
+ *
+ * queue_depth is gate_in_flight alone.  Admission precedes enqueue, so every
+ * queued job (s->head) is already counted in gate_in_flight; adding the queue
+ * length would double-count queued jobs.
+ *
+ * The two locks are taken sequentially, never nested: s->mu for
+ * gate_in_flight, released, then model_mu for the completed-request ring.
+ */
+static int gate_retry_after_seconds(server *s) {
+    int queue_depth;
+    pthread_mutex_lock(&s->mu);
+    queue_depth = s->gate_in_flight;
+    pthread_mutex_unlock(&s->mu);
+
+    double duration_sum = 0.0;
+    unsigned n = 0;
+    pthread_mutex_lock(&s->model_mu);
+    for (unsigned i = 0; i < s->dashboard_history_count; i++) {
+        duration_sum += s->dashboard_history[i].duration;
+        n++;
+    }
+    pthread_mutex_unlock(&s->model_mu);
+
+    if (n == 0) return 5; /* No history yet: documented fallback. */
+    int seconds = (int)ceil((double)queue_depth * (duration_sum / (double)n));
+    if (seconds < 1) return 1;
+    if (seconds > 60) return 60;
+    return seconds;
 }
 
 static void *client_main(void *arg) {
@@ -18058,7 +18329,42 @@ static void *client_main(void *arg) {
     pthread_mutex_init(&j.mu, NULL);
     pthread_cond_init(&j.cv, NULL);
 
+    /* Generation requests are admitted through the request gate (embeddings
+     * are exempt); with the gate disabled this is one flag check.  The
+     * context-length check above runs first, so an over-length request never
+     * reaches the gate and takes no occupancy. */
+    if (req.kind != REQ_EMBEDDING) {
+        const gate_admission admission = gate_admit(s, &j, fd, &req);
+        if (admission != GATE_ADMITTED) {
+            if (admission == GATE_SHUTTING_DOWN) {
+                http_error(fd, s->enable_cors, 503, "server shutting down");
+            } else if (admission == GATE_REJECTED) {
+                /* A rejection takes no occupancy: count it, warn once naming
+                 * the bound, and answer 429 with a derived Retry-After. */
+                int limit, in_flight;
+                pthread_mutex_lock(&s->mu);
+                s->gate_rejected++;
+                limit = s->gate_limit;
+                in_flight = s->gate_in_flight;
+                pthread_mutex_unlock(&s->mu);
+                server_log(DS4_LOG_WARNING,
+                           "ds4-server: request gate full (limit=%d, in_flight=%d); rejecting with 429",
+                           limit, in_flight);
+                http_rate_limit(fd, s->enable_cors, &req, gate_retry_after_seconds(s));
+            }
+            /* GATE_CLIENT_GONE sends nothing.  Either way the job is torn down
+             * below. */
+            pthread_cond_destroy(&j.cv);
+            pthread_mutex_destroy(&j.mu);
+            request_free(&j.req);
+            goto done;
+        }
+    }
+
     if (!enqueue(s, &j)) {
+        /* Admission took occupancy that enqueue no longer needs; release it
+         * (j.admitted is true only when the gate actually took a slot). */
+        if (j.admitted) gate_release(s);
         http_error(fd, s->enable_cors, 503, "server shutting down");
         pthread_cond_destroy(&j.cv);
         pthread_mutex_destroy(&j.mu);
@@ -18262,6 +18568,7 @@ static void server_close_resources(server *s) {
     pthread_mutex_destroy(&s->model_mu);
     pthread_mutex_destroy(&s->trace_mu);
     pthread_cond_destroy(&s->model_cv);
+    pthread_cond_destroy(&s->gate_cv);
     pthread_cond_destroy(&s->clients_cv);
     pthread_cond_destroy(&s->cv);
     pthread_mutex_destroy(&s->mu);
@@ -18567,12 +18874,44 @@ static server_config parse_options(int argc, char **argv) {
     return c;
 }
 
+/* Request-admission gate config (DS4_MAX_REQUEST_GATE[_POLICY]).
+ * server_bounded_env silently falls back on garbage, so these parsers
+ * validate first and only then clamp; an invalid value fails startup. */
+static bool parse_gate_limit(const char *value, int maximum, int *limit) {
+    if (!value || !value[0]) return false;
+    errno = 0;
+    char *end = NULL;
+    long n = strtol(value, &end, 10);
+    if (errno == ERANGE || *end) return false;
+    *limit = server_bounded_env(value, (int)n, maximum);
+    return true;
+}
+
+static bool parse_gate_policy(const char *value, server_gate_policy *policy) {
+    *policy = GATE_REJECT; /* Default when the policy variable is unset. */
+    if (!value) return true;
+    if (!value[0]) return false;
+    if (!strcmp(value, "reject")) { *policy = GATE_REJECT; return true; }
+    if (!strcmp(value, "delay")) { *policy = GATE_DELAY; return true; }
+    if (!strcmp(value, "silent")) { *policy = GATE_SILENT; return true; }
+    return false;
+}
+
+static const char *server_gate_policy_name(server_gate_policy policy) {
+    switch (policy) {
+    case GATE_DELAY: return "delay";
+    case GATE_SILENT: return "silent";
+    default: return "reject";
+    }
+}
+
 #ifndef DS4_SERVER_TEST
 static void server_request_worker_stop(server *s) {
     pthread_mutex_lock(&s->mu);
     s->stopping = true;
     dispatch_jobs_locked(s);
     pthread_cond_broadcast(&s->cv);
+    pthread_cond_broadcast(&s->gate_cv); /* Wake gate waiters so they see s->stopping. */
     pthread_mutex_unlock(&s->mu);
     if (server_uses_prefill_phases(s)) {
         pthread_mutex_lock(&s->model_mu);
@@ -18610,6 +18949,23 @@ int main(int argc, char **argv) {
         getenv("DS4_CONCURRENT_TG"), SERVER_CONCURRENT_DEFAULT, cfg.batched_sessions);
     const int max_prefill_sessions = server_bounded_env(
         getenv("DS4_CONCURRENT_PP"), SERVER_CONCURRENT_DEFAULT, cfg.batched_sessions);
+    const int gate_slot_cap = cfg.batched_sessions > 0 ? cfg.batched_sessions : 1;
+    const char *gate_limit_env = getenv("DS4_MAX_REQUEST_GATE");
+    /* Present-and-non-empty, not the parsed value: server_bounded_env floors 0 to 1. */
+    const bool gate_enabled = gate_limit_env && gate_limit_env[0];
+    int gate_limit = 0;
+    if (gate_enabled && !parse_gate_limit(gate_limit_env, gate_slot_cap, &gate_limit)) {
+        server_log(DS4_LOG_ERROR,
+                   "ds4-server: DS4_MAX_REQUEST_GATE must be an integer in 1..%d",
+                   gate_slot_cap);
+        return 2;
+    }
+    server_gate_policy gate_policy = GATE_REJECT;
+    if (!parse_gate_policy(getenv("DS4_MAX_REQUEST_GATE_POLICY"), &gate_policy)) {
+        server_log(DS4_LOG_ERROR,
+                   "ds4-server: DS4_MAX_REQUEST_GATE_POLICY must be reject, delay, or silent");
+        return 2;
+    }
     const int decode_chunk_steps = server_bounded_env(
         getenv("DS4_TG_CHUNK_STEPS"), SERVER_CHUNK_DEFAULT_STEPS, cfg.batched_sessions - 1);
     const int prefill_chunk_steps = server_bounded_env(
@@ -18721,6 +19077,9 @@ int main(int argc, char **argv) {
     s.exclusive_wait_ms = exclusive_wait_ms;
     s.max_decode_sessions = max_decode_sessions;
     s.max_prefill_sessions = max_prefill_sessions;
+    s.gate_enabled = gate_enabled;
+    s.gate_limit = gate_limit;
+    s.gate_policy = gate_policy;
     s.decode_chunk_steps = decode_chunk_steps;
     s.prefill_chunk_steps = prefill_chunk_steps;
     if (ds4_engine_is_qwen4(engine)) s.qwen_prefill_chunk = (int)graph_prefill_chunk;
@@ -18756,6 +19115,7 @@ int main(int argc, char **argv) {
     pthread_mutexattr_destroy(&inference_attr);
     pthread_mutex_init(&s.model_mu, NULL);
     pthread_cond_init(&s.model_cv, NULL);
+    pthread_cond_init(&s.gate_cv, NULL);
     pthread_mutex_init(&s.trace_mu, NULL);
 
     for (int i = 0; i < slot_count; i++) {
@@ -18798,6 +19158,11 @@ int main(int argc, char **argv) {
             server_log(DS4_LOG_DEFAULT,
                        "ds4-server: MTP speculative decoding is disabled while native session batching is active");
         }
+    }
+    if (s.gate_enabled) {
+        server_log(DS4_LOG_DEFAULT,
+                   "ds4-server: request gate limit=%d policy=%s resident_sessions=%d",
+                   s.gate_limit, server_gate_policy_name(s.gate_policy), s.slot_count);
     }
     if (cfg.trace_path) {
         s.trace = fopen(cfg.trace_path, "w");
@@ -26471,11 +26836,13 @@ static void test_cancel_server_init(server *s) {
     pthread_cond_init(&s->cv, NULL);
     pthread_mutex_init(&s->model_mu, NULL);
     pthread_cond_init(&s->model_cv, NULL);
+    pthread_cond_init(&s->gate_cv, NULL);
     pthread_mutex_init(&s->tool_mu, NULL);
 }
 
 static void test_cancel_server_destroy(server *s) {
     pthread_mutex_destroy(&s->tool_mu);
+    pthread_cond_destroy(&s->gate_cv);
     pthread_cond_destroy(&s->model_cv);
     pthread_mutex_destroy(&s->model_mu);
     pthread_cond_destroy(&s->cv);
@@ -26603,7 +26970,7 @@ static void test_cancel_running_job_keeps_worker_ownership(void) {
     TEST_ASSERT(slot.running == &j);
 
     slot.running = NULL;
-    job_complete(&j);
+    job_complete(&s, &j);
     TEST_ASSERT(j.done);
     test_cancel_job_destroy(&j);
     test_cancel_server_destroy(&s);
@@ -29591,6 +29958,535 @@ static void test_embedding_mode_suffix(void) {
     TEST_ASSERT(!strcmp(suffix, "spark_spec4_vision"));
 }
 
+static void test_gate_limit_parser(void) {
+    int limit = -1;
+    TEST_ASSERT(parse_gate_limit("0", 4, &limit) && limit == 1);
+    TEST_ASSERT(parse_gate_limit("-3", 4, &limit) && limit == 1);
+    TEST_ASSERT(parse_gate_limit("2", 4, &limit) && limit == 2);
+    TEST_ASSERT(parse_gate_limit("4", 4, &limit) && limit == 4);
+    TEST_ASSERT(parse_gate_limit("1000000", 4, &limit) && limit == 4);
+    TEST_ASSERT(!parse_gate_limit("abc", 4, &limit));
+    TEST_ASSERT(!parse_gate_limit("2x", 4, &limit));
+    TEST_ASSERT(!parse_gate_limit("", 4, &limit));
+    TEST_ASSERT(!parse_gate_limit(NULL, 4, &limit));
+}
+
+static void test_gate_policy_parser(void) {
+    server_gate_policy policy = GATE_DELAY;
+    TEST_ASSERT(parse_gate_policy("reject", &policy) && policy == GATE_REJECT);
+    TEST_ASSERT(parse_gate_policy("delay", &policy) && policy == GATE_DELAY);
+    TEST_ASSERT(parse_gate_policy("silent", &policy) && policy == GATE_SILENT);
+    TEST_ASSERT(!parse_gate_policy("hungry", &policy));
+    TEST_ASSERT(!parse_gate_policy("", &policy));
+    TEST_ASSERT(parse_gate_policy(NULL, &policy) && policy == GATE_REJECT);
+}
+
+/* The under-bound admit takes one unit of occupancy and records it on the
+ * job; gate_release returns it.  fd and req are inert here: the under-bound
+ * path returns before either is read (req is only read on the park path). */
+static void test_gate_admit_under_limit(void) {
+    server s;
+    job j;
+    test_cancel_server_init(&s);
+    test_cancel_job_init(&j);
+    s.gate_enabled = true;
+    s.gate_limit = 2;
+    s.gate_policy = GATE_REJECT;
+    TEST_ASSERT(gate_admit(&s, &j, -1, NULL) == GATE_ADMITTED);
+    TEST_ASSERT(s.gate_in_flight == 1);
+    TEST_ASSERT(j.admitted);
+    gate_release(&s);
+    TEST_ASSERT(s.gate_in_flight == 0);
+    test_cancel_job_destroy(&j);
+    test_cancel_server_destroy(&s);
+}
+
+static void test_gate_admit_reject_at_bound(void) {
+    server s;
+    job j;
+    test_cancel_server_init(&s);
+    test_cancel_job_init(&j);
+    s.gate_enabled = true;
+    s.gate_limit = 1;
+    s.gate_policy = GATE_REJECT;
+    s.gate_in_flight = 1; /* At the bound. */
+    TEST_ASSERT(gate_admit(&s, &j, -1, NULL) == GATE_REJECTED);
+    TEST_ASSERT(s.gate_in_flight == 1); /* No occupancy taken. */
+    TEST_ASSERT(!j.admitted);
+    test_cancel_job_destroy(&j);
+    test_cancel_server_destroy(&s);
+}
+
+static void test_gate_job_complete_releases_exactly_once(void) {
+    server s;
+    job j;
+    test_cancel_server_init(&s);
+    test_cancel_job_init(&j);
+    s.gate_enabled = true;
+    s.gate_limit = 2;
+    TEST_ASSERT(gate_admit(&s, &j, -1, NULL) == GATE_ADMITTED);
+    TEST_ASSERT(s.gate_in_flight == 1);
+    job_complete(&s, &j);
+    TEST_ASSERT(j.done);
+    TEST_ASSERT(!j.admitted);
+    TEST_ASSERT(s.gate_in_flight == 0); /* Released exactly once. */
+    job_complete(&s, &j); /* Second completion is a no-op. */
+    TEST_ASSERT(s.gate_in_flight == 0); /* No underflow. */
+    test_cancel_job_destroy(&j);
+    test_cancel_server_destroy(&s);
+}
+
+/* Mirrors the client_main enqueue-failure path: the admission took
+ * occupancy, enqueue fails (stopping), and the release returns it. */
+static void test_gate_enqueue_failure_releases(void) {
+    server s;
+    job j;
+    test_cancel_server_init(&s);
+    test_cancel_job_init(&j);
+    s.gate_enabled = true;
+    s.gate_limit = 2;
+    s.stopping = true; /* Makes enqueue fail, as it does during shutdown. */
+    TEST_ASSERT(gate_admit(&s, &j, -1, NULL) == GATE_ADMITTED);
+    TEST_ASSERT(s.gate_in_flight == 1);
+    TEST_ASSERT(!enqueue(&s, &j));
+    if (j.admitted) gate_release(&s); /* client_main's release, keyed on j.admitted. */
+    TEST_ASSERT(s.gate_in_flight == 0);
+    test_cancel_job_destroy(&j);
+    test_cancel_server_destroy(&s);
+}
+
+/* A gated waiter bails out with GATE_SHUTTING_DOWN when s.stopping is set.
+ * server_request_worker_stop (the production setter) is outside the test
+ * build, so the test sets s.stopping directly.  A live socketpair keeps the
+ * disconnect check from firing first; the ~100ms wait is one timedwait tick. */
+static void test_gate_waiter_shutting_down(void) {
+    server s;
+    job j;
+    request r;
+    int sv[2] = {-1, -1};
+    test_cancel_server_init(&s);
+    test_cancel_job_init(&j);
+    request_init(&r, REQ_CHAT, 128);
+    r.stream = false; /* talk stays off: no SSE writes, pure shutdown path. */
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    s.gate_enabled = true;
+    s.gate_limit = 1;
+    s.gate_policy = GATE_DELAY; /* At the bound, this enters the wait loop. */
+    s.gate_in_flight = 1;
+    s.stopping = true;
+    j.fd = sv[0];
+    TEST_ASSERT(gate_admit(&s, &j, sv[0], &r) == GATE_SHUTTING_DOWN);
+    TEST_ASSERT(s.gate_in_flight == 1); /* No occupancy taken. */
+    TEST_ASSERT(!j.admitted);
+    TEST_ASSERT(s.gate_waiting == 0); /* Waiter count restored on exit. */
+    close(sv[0]);
+    close(sv[1]);
+    request_free(&r);
+    test_cancel_job_destroy(&j);
+    test_cancel_server_destroy(&s);
+}
+
+/* client_main runs the context-length check immediately before the gate, so
+ * an over-length request is rejected (400) before the gate is ever
+ * consulted; a full gate stays untouched. */
+static void test_gate_context_length_never_reaches_gate(void) {
+    server s;
+    request r;
+    test_cancel_server_init(&s);
+    s.gate_enabled = true;
+    s.gate_limit = 1;
+    s.gate_in_flight = 1; /* Gate is full. */
+    request_init(&r, REQ_CHAT, 0);
+    r.prompt.len = 1;
+    const int ctx_size = 1; /* prompt.len >= ctx_size => exceeded. */
+    TEST_ASSERT(request_exceeds_context(&r, ctx_size));
+    TEST_ASSERT(s.gate_in_flight == 1); /* Unchanged: gate never consulted. */
+    request_free(&r);
+    test_cancel_server_destroy(&s);
+}
+
+/* A gate-rejected request gets a complete 429: status line, Retry-After,
+ * JSON content type, and the API-aware body shape (OpenAI
+ * rate_limit_error/request_gate_full; mirrored Anthropic shape).  A reject
+ * takes no occupancy, and Retry-After derives from the completed-request
+ * history (documented fallback of 5 when it is empty). */
+static void test_gate_reject_429_retry_after(void) {
+    server s;
+    job j;
+    request r;
+    test_cancel_server_init(&s);
+    test_cancel_job_init(&j);
+    s.gate_enabled = true;
+    s.gate_limit = 1;
+    s.gate_policy = GATE_REJECT;
+    s.gate_in_flight = 1; /* At the bound. */
+    request_init(&r, REQ_CHAT, 128);
+    r.api = API_OPENAI;
+
+    int sv[2] = {-1, -1};
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    if (sv[0] >= 0 && sv[1] >= 0) {
+        TEST_ASSERT(http_rate_limit(sv[0], false, &r, 7));
+        shutdown(sv[0], SHUT_WR);
+        char *out = read_socket_text(sv[1]);
+        TEST_ASSERT(strstr(out, "HTTP/1.1 429 Too Many Requests") != NULL);
+        TEST_ASSERT(strstr(out, "Retry-After: 7") != NULL);
+        TEST_ASSERT(strstr(out, "Content-Type: application/json") != NULL);
+        TEST_ASSERT(strstr(out, "\"type\":\"rate_limit_error\"") != NULL);
+        TEST_ASSERT(strstr(out, "\"code\":\"request_gate_full\"") != NULL);
+        free(out);
+        close(sv[0]);
+        close(sv[1]);
+    }
+
+    r.api = API_ANTHROPIC;
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    if (sv[0] >= 0 && sv[1] >= 0) {
+        TEST_ASSERT(http_rate_limit(sv[0], false, &r, 3));
+        shutdown(sv[0], SHUT_WR);
+        char *out = read_socket_text(sv[1]);
+        TEST_ASSERT(strstr(out, "HTTP/1.1 429 Too Many Requests") != NULL);
+        TEST_ASSERT(strstr(out, "Retry-After: 3") != NULL);
+        TEST_ASSERT(strstr(out, "{\"type\":\"error\",\"error\"") != NULL);
+        TEST_ASSERT(strstr(out, "\"type\":\"rate_limit_error\"") != NULL);
+        TEST_ASSERT(strstr(out, "request_gate_full") == NULL);
+        free(out);
+        close(sv[0]);
+        close(sv[1]);
+    }
+
+    /* A rejection takes no occupancy. */
+    TEST_ASSERT(gate_admit(&s, &j, -1, &r) == GATE_REJECTED);
+    TEST_ASSERT(s.gate_in_flight == 1); /* Unchanged. */
+    TEST_ASSERT(!j.admitted);
+
+    /* Empty history: documented fallback.  With history:
+     * clamp(ceil(queue_depth * mean_duration), 1, 60). */
+    TEST_ASSERT(gate_retry_after_seconds(&s) == 5);
+    s.dashboard_history[0].duration = 3.0;
+    s.dashboard_history[1].duration = 3.0;
+    s.dashboard_history_count = 2;
+    s.gate_in_flight = 4;
+    TEST_ASSERT(gate_retry_after_seconds(&s) == 12);
+    s.gate_in_flight = 60; /* 60 * 3.0 = 180, clamps to 60. */
+    TEST_ASSERT(gate_retry_after_seconds(&s) == 60);
+
+    request_free(&r);
+    test_cancel_job_destroy(&j);
+    test_cancel_server_destroy(&s);
+}
+
+/* Task 4: delay and silent share one interruptible wait loop (a single talk
+ * boolean).  These drive gate_admit over a socketpair; the worker-side
+ * "no second status line, stream ends with one data: [DONE]" is a live
+ * check, not provable here (it lives in generate_job_inner, which needs a
+ * model). */
+
+typedef struct {
+    server *srv;
+    job *job;
+    int fd;
+    const request *req;
+    gate_admission result;
+} test_gate_admit_arg;
+
+static void *test_gate_admit_thread(void *ud) {
+    test_gate_admit_arg *a = ud;
+    a->result = gate_admit(a->srv, a->job, a->fd, a->req);
+    return NULL;
+}
+
+/* Read from fd until `needle` appears in the accumulated text, the peer
+ * EOFs, or timeout_ms passes.  Returns the accumulated bytes (an empty
+ * string if none arrived). */
+static char *read_socket_until(int fd, const char *needle, long timeout_ms) {
+    buf b = {0};
+    char tmp[512];
+    struct timespec deadline;
+    clock_gettime(CLOCK_MONOTONIC, &deadline);
+    timespec_add_us(&deadline, timeout_ms * 1000);
+    for (;;) {
+        if (b.ptr && strstr(b.ptr, needle)) return buf_take(&b);
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        const long remain_ms = (deadline.tv_sec - now.tv_sec) * 1000 +
+                               (deadline.tv_nsec - now.tv_nsec) / 1000000;
+        if (remain_ms <= 0) return buf_take(&b);
+        struct pollfd pfd = {.fd = fd, .events = POLLIN};
+        const int rc = poll(&pfd, 1, (int)remain_ms);
+        if (rc <= 0) {
+            if (rc == 0 || errno != EINTR) return buf_take(&b);
+            continue; /* Interrupted: recheck the deadline. */
+        }
+        const ssize_t n = read(fd, tmp, sizeof(tmp));
+        if (n <= 0) return buf_take(&b); /* EOF or error: no more bytes. */
+        buf_append(&b, tmp, (size_t)n);
+    }
+}
+
+static int count_substring(const char *haystack, const char *needle) {
+    const size_t nl = strlen(needle);
+    int n = 0;
+    const char *p = haystack;
+    while ((p = strstr(p, needle)) != NULL) {
+        n++;
+        p += nl;
+    }
+    return n;
+}
+
+/* Spin (1ms ticks) until `want` waiters are parked or a 2s deadline hits. */
+static bool wait_gate_parked(server *s, int want) {
+    struct timespec deadline;
+    clock_gettime(CLOCK_MONOTONIC, &deadline);
+    timespec_add_us(&deadline, 2000000);
+    for (;;) {
+        pthread_mutex_lock(&s->mu);
+        const bool parked = s->gate_waiting >= want;
+        pthread_mutex_unlock(&s->mu);
+        if (parked) return true;
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if (now.tv_sec > deadline.tv_sec ||
+            (now.tv_sec == deadline.tv_sec && now.tv_nsec >= deadline.tv_nsec))
+            return false;
+        struct timespec pause = {0, 1000000};
+        nanosleep(&pause, &pause);
+    }
+}
+
+/* Spin (1ms ticks) until gate_in_flight reaches `want` or a 2s deadline hits. */
+static bool wait_gate_in_flight(server *s, int want) {
+    struct timespec deadline;
+    clock_gettime(CLOCK_MONOTONIC, &deadline);
+    timespec_add_us(&deadline, 2000000);
+    for (;;) {
+        pthread_mutex_lock(&s->mu);
+        const bool ok = s->gate_in_flight == want;
+        pthread_mutex_unlock(&s->mu);
+        if (ok) return true;
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if (now.tv_sec > deadline.tv_sec ||
+            (now.tv_sec == deadline.tv_sec && now.tv_nsec >= deadline.tv_nsec))
+            return false;
+        struct timespec pause = {0, 1000000};
+        nanosleep(&pause, &pause);
+    }
+}
+
+/* A gated STREAMING delay request: the client thread sends exactly one
+ * 200 status line and an entry comment at queue entry, the request is
+ * admitted on release with the admission comment, and j.gate_headers_sent
+ * is armed so the worker's guard skips a second status line. */
+static void test_gate_delay_streaming_sse_handshake(void) {
+    server s;
+    job j;
+    request r;
+    int sv[2] = {-1, -1};
+    test_cancel_server_init(&s);
+    test_cancel_job_init(&j);
+    request_init(&r, REQ_CHAT, 128);
+    r.stream = true;
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    if (sv[0] < 0 || sv[1] < 0) {
+        request_free(&r);
+        test_cancel_job_destroy(&j);
+        test_cancel_server_destroy(&s);
+        return;
+    }
+    s.gate_enabled = true;
+    s.gate_limit = 1;
+    s.gate_policy = GATE_DELAY;
+    s.gate_in_flight = 1; /* At the bound: gate_admit parks. */
+    j.fd = sv[0];
+
+    test_gate_admit_arg arg = {&s, &j, sv[0], &r, GATE_ADMITTED};
+    pthread_t t;
+    TEST_ASSERT(pthread_create(&t, NULL, test_gate_admit_thread, &arg) == 0);
+    /* Entry: status line + queued comment, written before the first tick. */
+    char *entry = read_socket_until(sv[1], "queued", 2000);
+    TEST_ASSERT(strstr(entry, "HTTP/1.1 200 OK") != NULL);
+    TEST_ASSERT(strstr(entry, ": queued") != NULL);
+    /* Release a slot: the parked waiter must wake and be admitted. */
+    gate_release(&s);
+    TEST_ASSERT(pthread_join(t, NULL) == 0);
+    TEST_ASSERT(arg.result == GATE_ADMITTED);
+    TEST_ASSERT(j.admitted);
+    TEST_ASSERT(j.gate_headers_sent); /* The worker guard will skip headers. */
+    char *rest = read_socket_until(sv[1], "running", 2000);
+    TEST_ASSERT(strstr(rest, ": running") != NULL);
+    buf all = {0};
+    buf_append(&all, entry, strlen(entry));
+    buf_append(&all, rest, strlen(rest));
+    TEST_ASSERT(count_substring(all.ptr, "HTTP/1.1 200 OK") == 1); /* Exactly one. */
+    TEST_ASSERT(count_substring(all.ptr, "\n: ") >= 2); /* Entry + admission comment. */
+    buf_free(&all);
+    free(entry);
+    free(rest);
+    gate_release(&s); /* The admitted job's release (job_complete's role). */
+    TEST_ASSERT(s.gate_in_flight == 0);
+    TEST_ASSERT(s.gate_waiting == 0);
+    close(sv[0]);
+    close(sv[1]);
+    request_free(&r);
+    test_cancel_job_destroy(&j);
+    test_cancel_server_destroy(&s);
+}
+
+/* A gated SILENT request (streaming, so talk would be on for delay) sends
+ * zero bytes while parked and on admission, then is admitted on release:
+ * the silent-hangs-then-answers contract. */
+static void test_gate_silent_parked_sends_nothing(void) {
+    server s;
+    job j;
+    request r;
+    int sv[2] = {-1, -1};
+    test_cancel_server_init(&s);
+    test_cancel_job_init(&j);
+    request_init(&r, REQ_CHAT, 128);
+    r.stream = true;
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    if (sv[0] < 0 || sv[1] < 0) {
+        request_free(&r);
+        test_cancel_job_destroy(&j);
+        test_cancel_server_destroy(&s);
+        return;
+    }
+    s.gate_enabled = true;
+    s.gate_limit = 1;
+    s.gate_policy = GATE_SILENT;
+    s.gate_in_flight = 1;
+    j.fd = sv[0];
+
+    test_gate_admit_arg arg = {&s, &j, sv[0], &r, GATE_ADMITTED};
+    pthread_t t;
+    TEST_ASSERT(pthread_create(&t, NULL, test_gate_admit_thread, &arg) == 0);
+    TEST_ASSERT(wait_gate_parked(&s, 1));
+    /* While parked: the socket must be empty. */
+    struct pollfd pfd = {.fd = sv[1], .events = POLLIN};
+    TEST_ASSERT(poll(&pfd, 1, 300) == 0);
+    /* Release: admitted, and silent still sends nothing. */
+    gate_release(&s);
+    TEST_ASSERT(pthread_join(t, NULL) == 0);
+    TEST_ASSERT(arg.result == GATE_ADMITTED);
+    TEST_ASSERT(j.admitted);
+    TEST_ASSERT(!j.gate_headers_sent);
+    TEST_ASSERT(poll(&pfd, 1, 200) == 0); /* No bytes at all. */
+    gate_release(&s);
+    TEST_ASSERT(s.gate_in_flight == 0);
+    TEST_ASSERT(s.gate_waiting == 0);
+    close(sv[0]);
+    close(sv[1]);
+    request_free(&r);
+    test_cancel_job_destroy(&j);
+    test_cancel_server_destroy(&s);
+}
+
+/* Two parked waiters and two releases: every release is consumed by exactly
+ * one waiter (no lost wakeup, no double-take).  The releases follow real
+ * completions: the resident job completes (release 1), a waiter takes the
+ * slot, that job completes (release 2), the other waiter takes the slot.
+ * A missed broadcast cannot wedge a waiter: the 100ms timedwait rechecks
+ * the bound. */
+static void test_gate_two_releases_wake_two_waiters(void) {
+    server s;
+    job a, b;
+    int sa[2] = {-1, -1}, sb[2] = {-1, -1};
+    test_cancel_server_init(&s);
+    test_cancel_job_init(&a);
+    test_cancel_job_init(&b);
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sa) == 0);
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sb) == 0);
+    if (sa[0] < 0 || sa[1] < 0 || sb[0] < 0 || sb[1] < 0) {
+        if (sa[0] >= 0) close(sa[0]);
+        if (sa[1] >= 0) close(sa[1]);
+        if (sb[0] >= 0) close(sb[0]);
+        if (sb[1] >= 0) close(sb[1]);
+        test_cancel_job_destroy(&a);
+        test_cancel_job_destroy(&b);
+        test_cancel_server_destroy(&s);
+        return;
+    }
+    s.gate_enabled = true;
+    s.gate_limit = 1;
+    s.gate_policy = GATE_SILENT; /* No writes: pure wakeup mechanics. */
+    s.gate_in_flight = 1;
+    a.fd = sa[0];
+    b.fd = sb[0];
+
+    test_gate_admit_arg aa = {&s, &a, sa[0], NULL, GATE_ADMITTED};
+    test_gate_admit_arg bb = {&s, &b, sb[0], NULL, GATE_ADMITTED};
+    pthread_t ta, tb;
+    TEST_ASSERT(pthread_create(&ta, NULL, test_gate_admit_thread, &aa) == 0);
+    TEST_ASSERT(pthread_create(&tb, NULL, test_gate_admit_thread, &bb) == 0);
+    TEST_ASSERT(wait_gate_parked(&s, 2));
+    gate_release(&s); /* The resident job completes. */
+    TEST_ASSERT(wait_gate_in_flight(&s, 1)); /* A waiter took the slot. */
+    gate_release(&s); /* That admitted job completes: the second release. */
+    TEST_ASSERT(wait_gate_in_flight(&s, 1)); /* The other waiter took it. */
+    TEST_ASSERT(pthread_join(ta, NULL) == 0);
+    TEST_ASSERT(pthread_join(tb, NULL) == 0);
+    TEST_ASSERT(aa.result == GATE_ADMITTED);
+    TEST_ASSERT(bb.result == GATE_ADMITTED);
+    TEST_ASSERT(a.admitted && b.admitted);
+    TEST_ASSERT(s.gate_in_flight == 1); /* One slot per release; no double-take. */
+    TEST_ASSERT(s.gate_waiting == 0);
+    gate_release(&s); /* The last admitted job completes. */
+    TEST_ASSERT(s.gate_in_flight == 0);
+    close(sa[0]);
+    close(sa[1]);
+    close(sb[0]);
+    close(sb[1]);
+    test_cancel_job_destroy(&a);
+    test_cancel_job_destroy(&b);
+    test_cancel_server_destroy(&s);
+}
+
+/* A client that disconnects while gated bails out with GATE_CLIENT_GONE and
+ * leaves the counters at their pre-request values (no occupancy leaked):
+ * the waiter never took a slot, so gate_in_flight is unchanged and
+ * gate_waiting returns to 0. */
+static void test_gate_disconnect_while_parked(void) {
+    server s;
+    job j;
+    request r;
+    int sv[2] = {-1, -1};
+    test_cancel_server_init(&s);
+    test_cancel_job_init(&j);
+    request_init(&r, REQ_CHAT, 128);
+    r.stream = true;
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    if (sv[0] < 0 || sv[1] < 0) {
+        request_free(&r);
+        test_cancel_job_destroy(&j);
+        test_cancel_server_destroy(&s);
+        return;
+    }
+    s.gate_enabled = true;
+    s.gate_limit = 1;
+    s.gate_policy = GATE_DELAY;
+    s.gate_in_flight = 1;
+    j.fd = sv[0];
+
+    test_gate_admit_arg arg = {&s, &j, sv[0], &r, GATE_ADMITTED};
+    pthread_t t;
+    TEST_ASSERT(pthread_create(&t, NULL, test_gate_admit_thread, &arg) == 0);
+    char *entry = read_socket_until(sv[1], "queued", 2000);
+    TEST_ASSERT(strstr(entry, "HTTP/1.1 200 OK") != NULL); /* Parked and talking. */
+    free(entry);
+    close(sv[1]); /* The client leaves. */
+    TEST_ASSERT(pthread_join(t, NULL) == 0);
+    TEST_ASSERT(arg.result == GATE_CLIENT_GONE);
+    TEST_ASSERT(!j.admitted);
+    TEST_ASSERT(s.gate_in_flight == 1); /* Unchanged: pre-request value. */
+    TEST_ASSERT(s.gate_waiting == 0);
+    close(sv[0]);
+    request_free(&r);
+    test_cancel_job_destroy(&j);
+    test_cancel_server_destroy(&s);
+}
+
 /* The driver is defined just below (it is shared with the gate-fields test);
  * the KV test reuses it, so it needs a forward declaration here. */
 static char *test_dashboard_stats_response(server *s);
@@ -29750,6 +30646,19 @@ static void ds4_server_unit_tests_run(void) {
     TEST_ASSERT(server_scheduler_from_env(NULL) == SERVER_SCHEDULER_DEFAULT);
     TEST_ASSERT(server_scheduler_from_env("exclusive") == SERVER_SCHEDULER_EXCLUSIVE);
     TEST_ASSERT(server_scheduler_from_env("polite") == SERVER_SCHEDULER_POLITE);
+    test_gate_limit_parser();
+    test_gate_policy_parser();
+    test_gate_admit_under_limit();
+    test_gate_admit_reject_at_bound();
+    test_gate_job_complete_releases_exactly_once();
+    test_gate_enqueue_failure_releases();
+    test_gate_waiter_shutting_down();
+    test_gate_context_length_never_reaches_gate();
+    test_gate_reject_429_retry_after();
+    test_gate_delay_streaming_sse_handshake();
+    test_gate_silent_parked_sends_nothing();
+    test_gate_two_releases_wake_two_waiters();
+    test_gate_disconnect_while_parked();
     test_decode_batch_limit(1);
     test_decode_batch_limit(4);
     test_decode_chunk_yields_when_unready();

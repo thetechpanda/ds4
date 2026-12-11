@@ -172,6 +172,23 @@ slot count. Both chunk sizes are silently clamped from one through one
 less than the resident slot count, with a minimum of one. Resident KV
 memory is sized by `--batched-session` and `--ctx`.
 
+`DS4_MAX_REQUEST_GATE=N` caps concurrent in-flight generation requests
+(chat, responses, completions, and messages; `/v1/embeddings` is exempt)
+and is clamped from one to the resident slot count. An invalid value
+fails startup with exit code 2. `DS4_MAX_REQUEST_GATE_POLICY` selects
+what a request at the cap does: `reject` (the default), `delay`, or
+`silent`. With `reject` the request gets `429 Too Many Requests` with a
+`Retry-After` derived from recent completed-request durations and an
+API-aware JSON body (`rate_limit_error`, code `request_gate_full` for
+OpenAI and the mirrored shape for Anthropic). With `delay`, a streaming
+request is answered with the SSE `200` headers and `:` comment
+keepalives, including an estimated queue position, while it waits, and
+a non-streaming request waits server-side; the wait shows in the server
+log and the dashboard only, with no queue-wait response header. With
+`silent`, the request sends no client-visible bytes until a slot frees.
+`/dashboard/stats` reports the gate counters while the gate is enabled
+and omits them when it is not.
+
 Batched server logs use `req=N` for the request and `slot=N` for its
 resident session. The request ID also identifies the request in `--trace`.
 Queue messages show whether it is waiting for a slot or a prefill turn.
