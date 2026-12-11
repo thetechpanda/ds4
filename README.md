@@ -21,11 +21,98 @@ We test things in integration: model loading, prompt rendering,
 tool calls, KV state, the HTTP server, and the coding agent are built and tested together.
 The repository also includes tools and data for GGUF, imatrix, quality, and speed.
 
+## Panda Curated
+
+<p align="center">
+  <img src="tp-patches/panda-modding-logo.png" alt="PANDA!" width="400">
+</p>
+
+Panda Curated is the project's experimental build track. `tp-patches/` holds a
+dated, reproducible recipe that rebuilds the Edge code tree from upstream
+`main` and layers the local changes on top, step by step. Every step is
+pinned by hash, so anyone can re-derive the exact tree, and the maintenance
+check (`python3 tp-patches/maintain.py`) proves the recipe still applies
+after upstream moves. The chain applies to upstream `main` checked out at
+that base head — the 21 local patches apply in numeric order with `git apply`,
+step 2 is the pinned upstream PR #1328 range (`b3f50180ec2c7324892be1f50bc83555ccb8d5e7`
+to `2d48e3b7e1655d3787e099577d907a154f15fd88`), and `python3 tp-patches/maintain.py
+--offline` re-applies the whole chain from `main`, enforcing every pin while
+`main` is at that head.
+
+### Current recipe, audited 9 December 2026
+
+|                     |                                                                                                                                                                                                                                                               |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Base head           | upstream `main` at `807d81acad0eef16bf07fd2b15bc2c502b68e5e3` (fetched 9 December 2026)                                                                                                                                                                       |
+| Steps               | 22: 21 local patches + 1 remote PR step                                                                                                                                                                                                                       |
+| Patch volume        | 1.6 MB, roughly +20,700 / −3,200 lines                                                                                                                                                                                                                        |
+| Tracked PRs         | [#1312](https://github.com/antirez/ds4/pull/1312), [#1322](https://github.com/antirez/ds4/pull/1322), [#1323](https://github.com/antirez/ds4/pull/1323), [#1328](https://github.com/antirez/ds4/pull/1328), [#1343](https://github.com/antirez/ds4/pull/1343) |
+| Local fixes carried | 26, each recorded with its commit in `series.json`                                                                                                                                                                                                            |
+| Final tree pin      | `710c503a`                                                                                                                                                                                                                                                    |
+| Archived recipes    | 31 October and 9 November 2026, in `tp-patches/archive/`                                                                                                                                                                                                      |
+
+This round carries the Qwen Metal streaming overlap (#1328), image disk KV
+reuse (#1322, #1343), the cold KV anchor (#1323), the model-free CI gate
+(#1312), native embeddings, the vision batch client, the batched server
+schedulers, the performance dashboard, and Qwen's premature tool-call stop
+recovery. The newest steps are the **request admission gate** (patch 0021:
+4 files, +910/−5, 14 new unit tests) and its dashboard counters (patch 0022:
+2 files, +84, exposing the gate's live state on `/dashboard/stats`).
+
+### What each patch does
+
+- `0001` rebase-on-main — Reconcile the experimental bundle with Qwen4-35B, preserving upstream tokenizer and n-gram staging
+- `PR #1328` — Integrate full Qwen Metal streaming overlap PR, including expert reservation and completion fixes
+- `0003` integrate-pr1322-image-disk-kv — Adapt image disk KV reuse to retained cache and snapshot behavior
+- `0004` integrate-pr1323-cold-anchor — Adapt last-user cold KV anchor to retained cache and prompt handling
+- `0005` restore-v41-decode-paths — Restore queued V4.1 decode paths after the main rebase
+- `0006` integrate-pr1312-ci-gate — Keep the model-free CI gate and add portable coverage from the last PR revision and Edge regressions
+- `0007` repair-merged-metal-shaders — Restore the merged Metal Q8, rotated GLM attention, and upstream IQ2_XXS shader paths
+- `0008` add-native-embeddings — Add native concurrent embeddings, nonblocking full-GGUF-hash IDs, and per-second aggregate metrics
+- `0009` add-vision-batch-client — Add an image-only batch client for higher vision request throughput
+- `0010` add-server-scheduler — Add experimental server scheduling, fair shared turns, configurable waits and session limits
+- `0011` integrate-pr1343-image-disk-kv — Adapt PR #1343 to persist and restore image-conditioned KV before the shallow text fallback
+- `0012` prefer-deeper-text-disk-checkpoints — Prefer compatible deeper text disk checkpoints before the slot prefix snapshot
+- `0013` stable-tool-sorting — Canonicalize tool definition order so tool-list permutations preserve the cached prompt prefix
+- `0014` preserve-system-turn-order — Preserve system-turn order and literal content across full rendering and live continuation
+- `0015` rotate-prefill-turns — Rotate prefill slices across ready sessions and cap the prompt turn-budget divisor
+- `0016` prefill-chunk-defaults — Add bounded prefill groups and explicit scheduler defaults
+- `0017` exclusive-prefill-and-request-logging — Yield idle exclusive prefill turns and trace batched requests through the scheduler
+- `0018` add-server-performance-dashboard — Serve an embedded dashboard for DS4 session and scheduler metrics
+- `0019` sync-edge-tree — Include Edge research notes, local ignore entries, and executable vision batch client
+- `0020` recover-qwen-tool-call-stop — Retry a bounded number of premature Qwen model stop tokens in an open tool call while honoring client stops
+- `0021` request-admission-gate — Cap concurrent in-flight generation requests with a request admission gate (reject/delay/silent policies)
+- `0022` dashboard-request-gate-fields — Expose the request admission gate counters on /dashboard/stats
+
+### Request admission gate
+
+The gate caps how many generation requests (chat, responses, completions,
+messages) may be in flight at once, so a burst of clients cannot queue
+unboundedly behind a handful of slow generations. `/v1/embeddings` is
+exempt. Two environment variables, read once at startup; an invalid value
+fails startup with exit code 2:
+
+| Variable                      | Values                          | Default          | Meaning                                                                                                                          |
+| ----------------------------- | ------------------------------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `DS4_MAX_REQUEST_GATE`        | integer                         | unset = gate off | Max concurrent in-flight generation requests, clamped to 1 through the resident slot count                                       |
+| `DS4_MAX_REQUEST_GATE_POLICY` | `reject` \| `delay` \| `silent` | `reject`         | What a request at the cap does: `429` with `Retry-After`, SSE keepalives while parked, or no client-visible bytes until admitted |
+
+```sh
+DS4_MAX_REQUEST_GATE=4 DS4_MAX_REQUEST_GATE_POLICY=reject ./ds4-server --batched-session 8
+```
+
+Patch-by-patch detail: [tp-patches/README.md](tp-patches/README.md). Full
+policy semantics and dashboard counters:
+[docs/SERVER.md](docs/SERVER.md#multiple-sessions). Design brief with edge
+cases and decisions:
+[docs/research/request-gate/REQUEST-GATE.md](docs/research/request-gate/REQUEST-GATE.md).
+Live-server QA checks: [QA_BEFORE_RELEASES.md](QA_BEFORE_RELEASES.md#request-admission-gate).
+
 ## Supported hardware
 
-* **Metal**, the primary target, on Macs with 64 GB (for Qwen Flash next) and 96 GB or more (for DeepSeek and GLM). Smaller machines can use SSD streaming. SSD streaming is also needed in order to run very large models such as full GLM 5.x (not Flash) on 128GB systems.
-* **NVIDIA CUDA**, the DGX Spark is our main gaol. DwarfStar also supports multi-GPU systems that are not supported by other backends, for instance it can run DeepSeek v4 Flash on Ada Lovelace cards.
-* **ROCm** on Strix Halo systems such as the Framework Desktop.
+- **Metal**, the primary target, on Macs with 64 GB (for Qwen Flash next) and 96 GB or more (for DeepSeek and GLM). Smaller machines can use SSD streaming. SSD streaming is also needed in order to run very large models such as full GLM 5.x (not Flash) on 128GB systems.
+- **NVIDIA CUDA**, the DGX Spark is our main gaol. DwarfStar also supports multi-GPU systems that are not supported by other backends, for instance it can run DeepSeek v4 Flash on Ada Lovelace cards.
+- **ROCm** on Strix Halo systems such as the Framework Desktop.
 
 This project would not exist without **llama.cpp and GGML**, make sure to read
 the acknowledgements section, a big thank you to Georgi Gerganov and all the
@@ -37,21 +124,21 @@ workstations. A model may be removed when a better replacement arrives.
 
 # So, what can I do with this software?
 
-* You can run a very capable models in your consumer hardware, a MacBook, a DGX Spark, or a Strix Halo for example. Even if you have not enough RAM, with SSD streaming, you can run it at a decent speed.
-* You can use multiple CUDA cards as a multi-user LLM server. Ada Lovelace, including L40S, is supported: newer models can run here even when their other inference implementations require newer GPUs. Our eight-L40S Flash setup has reached about 126 t/s aggregate generation with 16 sessions.
-* Using two 128 GB Macs connected with RDMA, you can run 4-bit DeepSeek Flash or GLM 5.3 Flash with tensor parallelism. Larger GLM 5.2 quants need larger machines, such as Mac Studios.
-* You can also use pipeline paralellism to glue together multiple systems to sum their RAM and run larger models.
+- You can run a very capable models in your consumer hardware, a MacBook, a DGX Spark, or a Strix Halo for example. Even if you have not enough RAM, with SSD streaming, you can run it at a decent speed.
+- You can use multiple CUDA cards as a multi-user LLM server. Ada Lovelace, including L40S, is supported: newer models can run here even when their other inference implementations require newer GPUs. Our eight-L40S Flash setup has reached about 126 t/s aggregate generation with 16 sessions.
+- Using two 128 GB Macs connected with RDMA, you can run 4-bit DeepSeek Flash or GLM 5.3 Flash with tensor parallelism. Larger GLM 5.2 quants need larger machines, such as Mac Studios.
+- You can also use pipeline paralellism to glue together multiple systems to sum their RAM and run larger models.
 
 ## Motivations
 
-* Capable open-weight models now fit on high-end personal machines.
-* DeepSeek V4 Flash and PRO, GLM 5.2, tolerate aggressive routed-expert quantization.
-* Compressed KV caches and fast local SSDs make long contexts practical.
-* The idea of an inference system specialized for a few models.
+- Capable open-weight models now fit on high-end personal machines.
+- DeepSeek V4 Flash and PRO, GLM 5.2, tolerate aggressive routed-expert quantization.
+- Compressed KV caches and fast local SSDs make long contexts practical.
+- The idea of an inference system specialized for a few models.
 
 # AI full disclosure
 
-* This software is developed with **strong assistance from AI coding agents** and with humans leading the ideas, testing, and debugging. We say this openly because it shaped how the project was built. If you are not happy with AI-developed code, this software is not for you. The acknowledgement below is equally important: this would not exist without `llama.cpp` and GGML, largely written by hand.
+- This software is developed with **strong assistance from AI coding agents** and with humans leading the ideas, testing, and debugging. We say this openly because it shaped how the project was built. If you are not happy with AI-developed code, this software is not for you. The acknowledgement below is equally important: this would not exist without `llama.cpp` and GGML, largely written by hand.
 
 ## Acknowledgements to llama.cpp and GGML
 
@@ -91,11 +178,11 @@ cd ds4
 Choose your build. The platform guides cover prerequisites, memory sizing,
 and hardware-specific setups:
 
-| Platform guide | Build |
-| --- | --- |
-| [Metal on Apple Silicon](docs/METAL.md) | `make` |
-| [DGX Spark](docs/DGX_SPARK.md) | `make cuda-spark` |
-| [Strix Halo / Framework Desktop](docs/STRIX_HALO.md) | `make strix-halo` |
+| Platform guide                                                       | Build               |
+| -------------------------------------------------------------------- | ------------------- |
+| [Metal on Apple Silicon](docs/METAL.md)                              | `make`              |
+| [DGX Spark](docs/DGX_SPARK.md)                                       | `make cuda-spark`   |
+| [Strix Halo / Framework Desktop](docs/STRIX_HALO.md)                 | `make strix-halo`   |
 | [One or more CUDA cards, including Ada/L40S](docs/CUDA_MULTI_GPU.md) | `make cuda-generic` |
 
 For a first run on a 96 or 128 GB machine, download DeepSeek V4 Flash Q2:
@@ -156,13 +243,13 @@ stay on disk after exit and are readable only by your user by default.
 
 Sessions are stored in `~/.ds4/kvcache`:
 
-| Command | Action |
-| --- | --- |
-| `/save` | Save the current session |
-| `/list` | List saved sessions |
-| `/switch <sha>` | Resume a session |
-| `/del <sha>` | Delete a saved session |
-| `/strip <sha>` | Keep text and title, removing the large KV payload |
+| Command         | Action                                             |
+| --------------- | -------------------------------------------------- |
+| `/save`         | Save the current session                           |
+| `/list`         | List saved sessions                                |
+| `/switch <sha>` | Resume a session                                   |
+| `/del <sha>`    | Delete a saved session                             |
+| `/strip <sha>`  | Keep text and title, removing the large KV payload |
 
 Compatible local KV snapshots avoid rebuilding the prompt. Stripped sessions
 and network TP restores require prefill. Sessions containing images cannot yet
@@ -208,14 +295,14 @@ See [Qwen setup](docs/QWEN38_FLASH_NEXT.md) for details.
 With **Qwen4-35B-A3B** we keep just the routed experts at 4 bits. The n-gram
 table takes up 38 GiB of the 61 GiB GGUF, but you can leave it on the SSD.
 That's how we ran it on the three machines we used for development. We fed
-it the first 8,192 tokens of *I promessi sposi* and let it write another 96.
+it the first 8,192 tokens of _I promessi sposi_ and let it write another 96.
 We used greedy decoding and a warm disk cache. Speeds are in tokens/s.
 
-| Machine | Read the prompt | Generate | Generate with `--mtp` |
-| --- | ---: | ---: | ---: |
-| M5 Max (40 GPU cores, Metal) | 1,832 | 69.2 | 79.3 |
-| DGX Spark (CUDA) | 2,300 | 35.7 | 40.5 |
-| Gorgon Halo (Radeon 8065S, ROCm) | 1,445 | 25.5 | 30.1 |
+| Machine                          | Read the prompt | Generate | Generate with `--mtp` |
+| -------------------------------- | --------------: | -------: | --------------------: |
+| M5 Max (40 GPU cores, Metal)     |           1,832 |     69.2 |                  79.3 |
+| DGX Spark (CUDA)                 |           2,300 |     35.7 |                  40.5 |
+| Gorgon Halo (Radeon 8065S, ROCm) |           1,445 |     25.5 |                  30.1 |
 
 ```sh
 ./download_model.sh qwen4-35b-q4k
