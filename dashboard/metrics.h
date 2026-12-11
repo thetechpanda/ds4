@@ -32,6 +32,7 @@ typedef struct {
     dashboard_summary tg;
     double ttft_ms;
     bool has_ttft;
+    double duration; /* Queue-to-finish wall time in seconds; measured, not derived. */
 } dashboard_completed;
 
 typedef struct {

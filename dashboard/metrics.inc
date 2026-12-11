@@ -49,6 +49,10 @@ static void dashboard_finish(server *s, server_slot *slot, const job *j) {
         .request = j->id, .slot = slot->id, .finished = time(NULL),
         .pp = m->pp_rate.summary, .tg = m->tg_rate.summary,
         .ttft_ms = m->ttft * 1000, .has_ttft = m->tg_tokens > 0,
+        /* Real queue-to-finish wall time (now_sec is monotonic); the gate's
+         * Retry-After mean is computed over these, so it must be a
+         * measurement, not a fabricated constant. */
+        .duration = now_sec() - j->dashboard_queued,
     };
     s->dashboard_history_next = (s->dashboard_history_next + 1) % DASHBOARD_COMPLETED_LIMIT;
     if (s->dashboard_history_count < DASHBOARD_COMPLETED_LIMIT)

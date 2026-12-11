@@ -1,6 +1,6 @@
 diff --git a/dashboard/README.md b/dashboard/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..c288f4c7d9fbe2c04ea9dd13d7220d15f6bd1c9e
+index 00000000..c288f4c7
 --- /dev/null
 +++ b/dashboard/README.md
 @@ -0,0 +1,38 @@
@@ -44,10 +44,10 @@ index 0000000000000000000000000000000000000000..c288f4c7d9fbe2c04ea9dd13d7220d15
 +corresponding measurements.
 diff --git a/dashboard/metrics.h b/dashboard/metrics.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..bf459e865132141fd826571265296ec3b07e3aca
+index 00000000..05a79b27
 --- /dev/null
 +++ b/dashboard/metrics.h
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,54 @@
 +#ifndef DS4_DASHBOARD_METRICS_H
 +#define DS4_DASHBOARD_METRICS_H
 +
@@ -82,6 +82,7 @@ index 0000000000000000000000000000000000000000..bf459e865132141fd826571265296ec3
 +    dashboard_summary tg;
 +    double ttft_ms;
 +    bool has_ttft;
++    double duration; /* Queue-to-finish wall time in seconds; measured, not derived. */
 +} dashboard_completed;
 +
 +typedef struct {
@@ -103,10 +104,10 @@ index 0000000000000000000000000000000000000000..bf459e865132141fd826571265296ec3
 +#endif
 diff --git a/dashboard/metrics.inc b/dashboard/metrics.inc
 new file mode 100644
-index 0000000000000000000000000000000000000000..bb0eebc5f188317d9447682ee491be7a2f572c59
+index 00000000..6838760f
 --- /dev/null
 +++ b/dashboard/metrics.inc
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,112 @@
 +// These functions run with model_mu held.
 +static uint64_t dashboard_rate_tick(double now) {
 +    return (uint64_t)(now * DASHBOARD_RATE_BINS);
@@ -158,6 +159,10 @@ index 0000000000000000000000000000000000000000..bb0eebc5f188317d9447682ee491be7a
 +        .request = j->id, .slot = slot->id, .finished = time(NULL),
 +        .pp = m->pp_rate.summary, .tg = m->tg_rate.summary,
 +        .ttft_ms = m->ttft * 1000, .has_ttft = m->tg_tokens > 0,
++        /* Real queue-to-finish wall time (now_sec is monotonic); the gate's
++         * Retry-After mean is computed over these, so it must be a
++         * measurement, not a fabricated constant. */
++        .duration = now_sec() - j->dashboard_queued,
 +    };
 +    s->dashboard_history_next = (s->dashboard_history_next + 1) % DASHBOARD_COMPLETED_LIMIT;
 +    if (s->dashboard_history_count < DASHBOARD_COMPLETED_LIMIT)
@@ -217,10 +222,10 @@ index 0000000000000000000000000000000000000000..bb0eebc5f188317d9447682ee491be7a
 +}
 diff --git a/dashboard/performance.inc b/dashboard/performance.inc
 new file mode 100644
-index 0000000000000000000000000000000000000000..481a2f47ff951d4d9cd617afe3c662c1936bf120
+index 00000000..a6756ce4
 --- /dev/null
 +++ b/dashboard/performance.inc
-@@ -0,0 +1,380 @@
+@@ -0,0 +1,411 @@
 +"<!doctype html>\n"
 +"<html lang=\"en\">\n"
 +"<head>\n"
@@ -244,6 +249,7 @@ index 0000000000000000000000000000000000000000..481a2f47ff951d4d9cd617afe3c662c1
 +".tile[aria-pressed=true]{border-bottom-color:#6de0bd}\n"
 +".tile span,.tile strong{display:block}\n"
 +".tile strong{margin-top:6px;font-size:25px;font-variant-numeric:tabular-nums}\n"
++".kv-info{padding:10px 14px;font-size:12px;color:#aab6c8;border-top:1px solid #313949}\n"
 +".chart{padding:18px}\n"
 +"select{font:inherit;background:#222c39;color:inherit;border:1px solid #465166;border-radius:6px;padding:5px}\n"
 +"canvas{display:block;width:100%;height:270px;margin-top:12px}\n"
@@ -270,6 +276,7 @@ index 0000000000000000000000000000000000000000..481a2f47ff951d4d9cd617afe3c662c1
 +"</section>\n"
 +"<section class=\"panel\" aria-label=\"Server metrics\">\n"
 +"<div id=\"tiles\"></div>\n"
++"<div id=\"kv-info\" class=\"kv-info\" role=\"status\"></div>\n"
 +"<div class=\"chart\">\n"
 +"<div class=\"chart-head\">\n"
 +"<h2 id=\"chart-title\">Active sessions</h2>\n"
@@ -306,6 +313,12 @@ index 0000000000000000000000000000000000000000..481a2f47ff951d4d9cd617afe3c662c1
 +"  waiting: 'Queued requests',\n"
 +"  decoding: 'Decoding sessions',\n"
 +"  submitted: 'Submitted requests',\n"
++"  kv_stores: 'KV stores',\n"
++"  kv_hits: 'KV hits',\n"
++"  kv_misses: 'KV misses',\n"
++"  kv_evictions: 'KV evictions',\n"
++"  kv_bytes_written: 'KV bytes written',\n"
++"  kv_bytes_read: 'KV bytes read',\n"
 +"};\n"
 +"const tiles = document.querySelector('#tiles');\n"
 +"const model = document.querySelector('#model');\n"
@@ -318,6 +331,7 @@ index 0000000000000000000000000000000000000000..481a2f47ff951d4d9cd617afe3c662c1
 +"const throughput = document.querySelector('#throughput');\n"
 +"const slots = document.querySelector('#slots');\n"
 +"const completed = document.querySelector('#completed');\n"
++"const kvInfo = document.querySelector('#kv-info');\n"
 +"const finishTime = new Intl.DateTimeFormat(undefined, {dateStyle: 'short', timeStyle: 'medium'});\n"
 +"let lastCompleted;\n"
 +"const throughputRows = {};\n"
@@ -325,7 +339,6 @@ index 0000000000000000000000000000000000000000..481a2f47ff951d4d9cd617afe3c662c1
 +"const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');\n"
 +"const rateFormat = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1});\n"
 +"const buttons = {};\n"
-+"const format = new Intl.NumberFormat();\n"
 +"let selected = 'running';\n"
 +"let live = false;\n"
 +"\n"
@@ -365,6 +378,25 @@ index 0000000000000000000000000000000000000000..481a2f47ff951d4d9cd617afe3c662c1
 +"\n"
 +"function rate(value) {\n"
 +"  return Number.isFinite(value) ? rateFormat.format(value) : '—';\n"
++"}\n"
++"\n"
++"// Compact magnitude ladder (1, 10, 100, 10k, 100k, 1.1m, 1.2m): the display\n"
++"// convention the maintainer specified for tile and axis values. A tier that\n"
++"// rounds to 1000.0 promotes to the next tier, so 999999 shows 1m, not 1000k.\n"
++"function compact(value) {\n"
++"  if (!Number.isFinite(value)) return '—';\n"
++"  const tier = (base, suffix, next) => {\n"
++"    const rounded = Number((value / base).toFixed(1));\n"
++"    if (rounded === 1000) return next ? next() : '1000' + suffix;\n"
++"    return String(rounded) + suffix;\n"
++"  };\n"
++"  const b = () => tier(1e9, 'b');\n"
++"  const m = () => tier(1e6, 'm', b);\n"
++"  const absolute = Math.abs(value);\n"
++"  if (absolute < 1000) return rateFormat.format(value);\n"
++"  if (absolute < 1e6) return tier(1e3, 'k', m);\n"
++"  if (absolute < 1e9) return m();\n"
++"  return b();\n"
 +"}\n"
 +"\n"
 +"// Interpolate the counter at the window boundary between adjacent samples.\n"
@@ -507,12 +539,12 @@ index 0000000000000000000000000000000000000000..481a2f47ff951d4d9cd617afe3c662c1
 +"  const max = Math.max(min + 1, ...values);\n"
 +"  const step = Math.ceil((max - min) / 4);\n"
 +"  const top = min + Math.ceil((max - min) / step) * step;\n"
-+"  const left = ctx.measureText(format.format(top)).width + 13;\n"
++"  const left = ctx.measureText(compact(top)).width + 13;\n"
 +"  const bottom = height - 27;\n"
 +"  const span = Math.max(1, width - left - 10);\n"
 +"  const y = value => bottom - (value - min) / (top - min) * (bottom - 13);\n"
 +"  for (let value = min; value <= top; value += step) {\n"
-+"    ctx.fillText(format.format(value), 0, y(value) + 4);\n"
++"    ctx.fillText(compact(value), 0, y(value) + 4);\n"
 +"    ctx.strokeStyle = '#313949';\n"
 +"    ctx.beginPath();\n"
 +"    ctx.moveTo(left, y(value));\n"
@@ -573,8 +605,12 @@ index 0000000000000000000000000000000000000000..481a2f47ff951d4d9cd617afe3c662c1
 +"    model.textContent = sample.model;\n"
 +"    for (const [key, {value}] of Object.entries(buttons)) {\n"
 +"      if (key === 'pp' || key === 'tg') value.textContent = throughputRows[key].cells[1].textContent;\n"
-+"      else value.textContent = rate(sample[key]);\n"
++"      else value.textContent = compact(sample[key]);\n"
 +"    }\n"
++"    kvInfo.textContent = sample.kv_enabled ?\n"
++"      'KV ' + sample.kv_dir + ' · ' + (sample.kv_budget_bytes / 1048576).toFixed(0) + ' MiB budget · ' +\n"
++"      sample.kv_files + ' files · ' + (sample.kv_bytes_used / 1048576).toFixed(0) + ' MiB used · ' +\n"
++"      sample.kv_errors + ' errors' : 'KV off';\n"
 +"    buttons.decoding.button.hidden = !sample.batched;\n"
 +"    if (!sample.batched && selected === 'decoding') buttons.running.button.click();\n"
 +"    if (!live) status.textContent = 'Live';\n"
@@ -603,10 +639,10 @@ index 0000000000000000000000000000000000000000..481a2f47ff951d4d9cd617afe3c662c1
 +"</html>\n"
 diff --git a/dashboard/routes.inc b/dashboard/routes.inc
 new file mode 100644
-index 0000000000000000000000000000000000000000..3eb71e4b46997207dc270d3cc35ee7e4da7128c2
+index 00000000..8992e450
 --- /dev/null
 +++ b/dashboard/routes.inc
-@@ -0,0 +1,96 @@
+@@ -0,0 +1,151 @@
 +// Included in client_main after parsing the request.
 +    if (!strcmp(hr.method, "GET") && !strcmp(hr.path, "/dashboard")) {
 +        static const char page[] =
@@ -673,17 +709,72 @@ index 0000000000000000000000000000000000000000..3eb71e4b46997207dc270d3cc35ee7e4
 +        }
 +        pthread_mutex_unlock(&s->model_mu);
 +
++        bool kv_enabled = false;
++        const char *kv_dir = NULL;
++        uint64_t kv_budget = 0, kv_files = 0, kv_bytes_used = 0;
++        uint64_t kv_stores = 0, kv_bytes_written = 0, kv_hits = 0, kv_bytes_read = 0;
++        uint64_t kv_misses = 0, kv_evictions = 0, kv_errors = 0;
++        /* Third sequential lock section. kv_mu is a leaf lock, never nested
++         * with s->mu, s->model_mu, or the gate: it is taken only after both
++         * sections above have released. The snapshot copies plain scalars; the
++         * in-memory index is rebuilt only on lookup/eviction, so kv_files and
++         * kv_bytes_used reflect the last refresh scan. kv_dir points into the
++         * store's stable allocation, safe to read after unlock. */
++        pthread_mutex_lock(&s->kv_mu);
++        kv_enabled = s->kv.enabled;
++        if (kv_enabled) {
++            kv_dir = s->kv.dir;
++            kv_budget = s->kv.budget_bytes;
++            kv_files = (uint64_t)s->kv.len;
++            for (int i = 0; i < s->kv.len; i++)
++                kv_bytes_used += s->kv.entry[i].file_size;
++            kv_stores = s->kv.stores;
++            kv_bytes_written = s->kv.bytes_written;
++            kv_hits = s->kv.hits;
++            kv_bytes_read = s->kv.bytes_read;
++            kv_misses = s->kv.misses;
++            kv_evictions = s->kv.evictions;
++            kv_errors = s->kv.errors;
++        }
++        pthread_mutex_unlock(&s->kv_mu);
++
 +        buf_puts(&stats, "{\"model\":");
 +        json_escape(&stats, server_model_id_from_engine(s->engine));
 +        buf_printf(&stats,
 +                   ",\"sessions\":%d,\"running\":%d,\"available\":%d,"
 +                   "\"waiting\":%llu,\"submitted\":%llu,\"decoding\":%d,"
 +                   "\"batched\":%s,\"sampled_at\":%.6f,\"pp_tokens\":%llu,"
-+                   "\"tg_tokens\":%llu,\"pp_now\":%llu,\"tg_now\":%llu,\"slots\":[",
++                   "\"tg_tokens\":%llu,\"pp_now\":%llu,\"tg_now\":%llu",
 +                   s->slot_count, running, s->slot_count - running,
 +                   waiting, submitted, decoding, s->batched_mode ? "true" : "false",
 +                   sampled_at, (unsigned long long)pp_total, (unsigned long long)tg_total,
 +                   (unsigned long long)now.pp, (unsigned long long)now.tg);
++        /* KV storage: the store path, budget, in-memory index snapshot, and
++         * cumulative activity counters. When the store is unconfigured only
++         * kv_enabled:false is emitted (the other keys are absent, not zero,
++         * matching the gate-fields convention). The client derives rates from
++         * the cumulative counters; there is no server-side rate math. */
++        if (kv_enabled) {
++            buf_puts(&stats, ",\"kv_enabled\":true");
++            buf_puts(&stats, ",\"kv_dir\":");
++            json_escape(&stats, kv_dir);
++            dashboard_number(&stats, "kv_budget_bytes", (double)kv_budget, true);
++            dashboard_number(&stats, "kv_files", (double)kv_files, true);
++            dashboard_number(&stats, "kv_bytes_used", (double)kv_bytes_used, true);
++            dashboard_number(&stats, "kv_stores", (double)kv_stores, true);
++            dashboard_number(&stats, "kv_bytes_written", (double)kv_bytes_written, true);
++            dashboard_number(&stats, "kv_hits", (double)kv_hits, true);
++            dashboard_number(&stats, "kv_bytes_read", (double)kv_bytes_read, true);
++            dashboard_number(&stats, "kv_misses", (double)kv_misses, true);
++            dashboard_number(&stats, "kv_evictions", (double)kv_evictions, true);
++            dashboard_number(&stats, "kv_errors", (double)kv_errors, true);
++        } else {
++            buf_puts(&stats, ",\"kv_enabled\":false");
++        }
++        /* The opener carries its own leading comma: every field above (KV,
++         * gate, or none) emits one, so the preceding field (kv_errors, or
++         * gate_max_wait_ms / tg_now when KV is off) never does. */
++        buf_puts(&stats, ",\"slots\":[");
 +        if (slots.ptr) buf_append(&stats, slots.ptr, slots.len);
 +        buf_puts(&stats, "],\"completed\":[");
 +        for (unsigned i = 0; i < count; i++) {
@@ -703,8 +794,119 @@ index 0000000000000000000000000000000000000000..3eb71e4b46997207dc270d3cc35ee7e4
 +        http_request_free(&hr);
 +        goto done;
 +    }
+diff --git a/docs/SERVER.md b/docs/SERVER.md
+index 77e3a638..25a72115 100644
+--- a/docs/SERVER.md
++++ b/docs/SERVER.md
+@@ -253,6 +253,16 @@ Quantization variants may share compatible prefixes. Add
+ Cache files contain prompt text and model state: treat the directory as
+ private. It is disposable; stop the server before clearing it.
+ 
++The dashboard's `/dashboard/stats` exposes the disk store's live state when
++`--kv-disk-dir` is set: `kv_enabled`, the store path (`kv_dir`), the budget
++(`kv_budget_bytes`), the in-memory index snapshot (`kv_files`, `kv_bytes_used`),
++and seven cumulative activity counters (`kv_stores`, `kv_bytes_written`,
++`kv_hits`, `kv_bytes_read`, `kv_misses`, `kv_evictions`, `kv_errors`). With no
++store configured, only `kv_enabled:false` is emitted and the other keys are
++absent, not zero. The counters are cumulative, so the client derives activity
++rates from them; `kv_files` and `kv_bytes_used` reflect the last index refresh,
++which happens on lookup and eviction, not on every request.
++
+ ## Tool history and debugging
+ 
+ For DeepSeek, the server preserves sampled DSML tool blocks and assigns
+diff --git a/ds4_kvstore.c b/ds4_kvstore.c
+index ecf369e5..0abaf9e4 100644
+--- a/ds4_kvstore.c
++++ b/ds4_kvstore.c
+@@ -688,6 +688,7 @@ bool ds4_kvstore_evict(ds4_kvstore *kc, const ds4_tokens *live,
+         if (victim < 0) return false;
+         ds4_kvstore_entry e = kc->entry[victim];
+         if (unlink(e.path) == 0) {
++            kc->evictions++;
+             kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
+                     "%s: kv cache evicted reason=disk-cache-full tokens=%u hits=%u size=%.2f MiB file=%s",
+                     kv_log_name(kc),
+@@ -1183,6 +1184,7 @@ static bool kv_cache_tail_prune(ds4_kvstore *kc, const char *keep) {
+         if (victim < 0) return false;
+         ds4_kvstore_entry *e = &kc->entry[victim];
+         if (unlink(e->path) != 0) return false;
++        kc->evictions++;
+         kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
+                 "%s: kv cache evicted reason=near-tail-bound tokens=%u size=%.2f MiB file=%s",
+                 kv_log_name(kc), e->tokens, (double)e->file_size / (1024.0 * 1024.0), e->path);
+@@ -1511,6 +1513,12 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
+         }
+         unlink(tmp);
+     } else {
++        /* The publish site is the only bytes-written point: the file is
++         * renamed into place here.  The in-place header rewrites (touch,
++         * promote, trailer) bypass this site by design, so they never inflate
++         * the cumulative store counters the dashboard reads. */
++        kc->stores++;
++        kc->bytes_written += final_file_bytes;
+         kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
+                 "%s: kv cache stored tokens=%d trimmed=%d reason=%s key=%s size=%.2f MiB save=%.1f ms",
+                 kv_log_name(kc),
+@@ -1706,6 +1714,7 @@ static int kv_cache_try_load(ds4_kvstore *kc, ds4_engine *engine,
+     int idx = kv_cache_find_prefix(kc, prompt_text, model_id, quant_bits,
+                                     ds4_session_ctx(session), vision, deeper_than);
+     if (idx < 0) {
++        kc->misses++;
+         kv_logf(kc, DS4_KVSTORE_LOG_DEBUG,
+                 "%s: kv cache text lookup miss prompt_bytes=%zu entries=%d",
+                 kv_log_name(kc), prompt_bytes, kc->len);
+@@ -1797,6 +1806,7 @@ static int kv_cache_try_load(ds4_kvstore *kc, ds4_engine *engine,
+         } else {
+             ds4_session_invalidate(session);
+             unlink(path);
++            kc->errors++;
+             kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
+                     "%s: kv cache discarded corrupt text-prefix payload%s%s %s",
+                     kv_log_name(kc),
+@@ -1806,6 +1816,7 @@ static int kv_cache_try_load(ds4_kvstore *kc, ds4_engine *engine,
+         }
+     } else {
+         if (header_ok) ds4_session_invalidate(session);
++        kc->errors++;
+         kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
+                 "%s: kv cache load failed%s%s %s: %s load=%.1f ms",
+                 kv_log_name(kc),
+@@ -1820,6 +1831,10 @@ static int kv_cache_try_load(ds4_kvstore *kc, ds4_engine *engine,
+     if (loaded > 0) {
+         const double load_ms = (kv_now_sec() - load_t0) * 1000.0;
+         kc->continued_last_store_tokens = loaded;
++        /* The whole on-disk checkpoint is re-read on a hit; e.file_size is the
++         * entry's index size, so this is the bytes pulled from the store. */
++        kc->hits++;
++        kc->bytes_read += e.file_size;
+         const char *key_kind = ds4_kvstore_key_kind(hdr.ext_flags);
+         ds4_kvstore_touch_file(path, hdr.hits + 1);
+         kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
+diff --git a/ds4_kvstore.h b/ds4_kvstore.h
+index a1b828a6..4f7e9ac0 100644
+--- a/ds4_kvstore.h
++++ b/ds4_kvstore.h
+@@ -89,6 +89,17 @@ typedef struct {
+     ds4_kvstore_entry *entry;
+     int len;
+     int cap;
++    /* Cumulative activity counters, read by the dashboard (/dashboard/stats).
++     * Incremented only at cold per-request KV points under kv_mu; the small
++     * in-place header rewrites (touch, promote, trailer) bypass the publish
++     * site by design, so bytes_written is published-file size, not header churn. */
++    uint64_t stores;
++    uint64_t bytes_written;
++    uint64_t hits;
++    uint64_t bytes_read;
++    uint64_t misses;
++    uint64_t evictions;
++    uint64_t errors;
+     const char *log_name;
+     void *log_ud;
+     void (*log)(void *ud, ds4_kvstore_log_type type, const char *msg);
 diff --git a/ds4_server.c b/ds4_server.c
-index bdaa974c6c7b3d073c930b3ce804c7dca85e8d1d..ed044f69e4d9ab26a6c2a30955f95ae15ac1cc8d 100644
+index bdaa974c..50cbdcdb 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
 @@ -10774,7 +10774,10 @@ typedef struct {
@@ -828,3 +1030,153 @@ index bdaa974c6c7b3d073c930b3ce804c7dca85e8d1d..ed044f69e4d9ab26a6c2a30955f95ae1
      if (!strcmp(hr.method, "OPTIONS")) {
          http_response(fd, s->enable_cors, 204, NULL, "");
          http_request_free(&hr);
+@@ -29481,6 +29509,141 @@ static void test_embedding_mode_suffix(void) {
+     TEST_ASSERT(!strcmp(suffix, "spark_spec4_vision"));
+ }
+ 
++/* The driver is defined just below (it is shared with the gate-fields test);
++ * the KV test reuses it, so it needs a forward declaration here. */
++static char *test_dashboard_stats_response(server *s);
++
++/* /dashboard/stats exposes the KV disk store: kv_enabled plus, when the store
++ * is configured, its path, budget, in-memory index snapshot, and the 7
++ * cumulative activity counters. When unconfigured only kv_enabled:false is
++ * emitted (the other keys are absent, not zero). Model-free: the store is
++ * opened in a temp dir via the same open path the server uses for
++ * --kv-disk-dir; kv_mu is initialized here because the stats route locks it. */
++static void test_dashboard_stats_kv_fields(void) {
++    server s;
++    server_slot slot = {0};
++
++    /* Store unconfigured: kv_enabled:false and no other kv_ field appears. */
++    test_cancel_server_init(&s);
++    test_server_bind_slot(&s, &slot);
++    pthread_cond_init(&s.clients_cv, NULL);
++    pthread_mutex_init(&s.kv_mu, NULL);
++    char *out = test_dashboard_stats_response(&s);
++    TEST_ASSERT(out != NULL);
++    if (out) {
++        TEST_ASSERT(strstr(out, "HTTP/1.1 200 OK") != NULL);
++        TEST_ASSERT(strstr(out, "\"kv_enabled\":false") != NULL);
++        /* Disabled convention: kv_enabled is the only kv_ key present. */
++        TEST_ASSERT(strstr(out, "\"kv_dir\"") == NULL);
++        TEST_ASSERT(strstr(out, "\"kv_budget_bytes\"") == NULL);
++        TEST_ASSERT(strstr(out, "\"kv_files\"") == NULL);
++        TEST_ASSERT(strstr(out, "\"kv_bytes_used\"") == NULL);
++        TEST_ASSERT(strstr(out, "\"kv_stores\"") == NULL);
++        TEST_ASSERT(strstr(out, "\"kv_bytes_written\"") == NULL);
++        TEST_ASSERT(strstr(out, "\"kv_hits\"") == NULL);
++        TEST_ASSERT(strstr(out, "\"kv_bytes_read\"") == NULL);
++        TEST_ASSERT(strstr(out, "\"kv_misses\"") == NULL);
++        TEST_ASSERT(strstr(out, "\"kv_evictions\"") == NULL);
++        TEST_ASSERT(strstr(out, "\"kv_errors\"") == NULL);
++        /* Whole-body well-formedness: one JSON value, nothing trailing. */
++        char *body = strstr(out, "\r\n\r\n");
++        TEST_ASSERT(body != NULL);
++        if (body) {
++            const char *p = body + 4;
++            json_ws(&p);
++            TEST_ASSERT(json_skip_value(&p));
++            json_ws(&p);
++            TEST_ASSERT(*p == '\0');
++        }
++        free(out);
++    }
++    pthread_mutex_destroy(&s.kv_mu);
++    pthread_cond_destroy(&s.clients_cv);
++    test_cancel_server_destroy(&s);
++
++    /* Store configured: kv_enabled:true, kv_dir, and all 7 counter keys. */
++    test_cancel_server_init(&s);
++    test_server_bind_slot(&s, &slot);
++    pthread_cond_init(&s.clients_cv, NULL);
++    pthread_mutex_init(&s.kv_mu, NULL);
++    char tmpl[] = "/tmp/ds4-kv-dashboard-test.XXXXXX";
++    char *dir = mkdtemp(tmpl);
++    TEST_ASSERT(dir != NULL);
++    if (dir) {
++        TEST_ASSERT(kv_cache_open(&s.kv, dir, 16, false, kv_cache_default_options()));
++        out = test_dashboard_stats_response(&s);
++        TEST_ASSERT(out != NULL);
++        if (out) {
++            TEST_ASSERT(strstr(out, "HTTP/1.1 200 OK") != NULL);
++            TEST_ASSERT(strstr(out, "\"kv_enabled\":true") != NULL);
++            TEST_ASSERT(strstr(out, "\"kv_dir\":\"") != NULL);
++            TEST_ASSERT(strstr(out, "\"kv_budget_bytes\":") != NULL);
++            TEST_ASSERT(strstr(out, "\"kv_files\":") != NULL);
++            TEST_ASSERT(strstr(out, "\"kv_bytes_used\":") != NULL);
++            TEST_ASSERT(strstr(out, "\"kv_stores\":") != NULL);
++            TEST_ASSERT(strstr(out, "\"kv_bytes_written\":") != NULL);
++            TEST_ASSERT(strstr(out, "\"kv_hits\":") != NULL);
++            TEST_ASSERT(strstr(out, "\"kv_bytes_read\":") != NULL);
++            TEST_ASSERT(strstr(out, "\"kv_misses\":") != NULL);
++            TEST_ASSERT(strstr(out, "\"kv_evictions\":") != NULL);
++            TEST_ASSERT(strstr(out, "\"kv_errors\":") != NULL);
++            /* Whole-body well-formedness in the enabled state too. */
++            char *body = strstr(out, "\r\n\r\n");
++            TEST_ASSERT(body != NULL);
++            if (body) {
++                const char *p = body + 4;
++                json_ws(&p);
++                TEST_ASSERT(json_skip_value(&p));
++                json_ws(&p);
++                TEST_ASSERT(*p == '\0');
++            }
++            free(out);
++        }
++        kv_cache_close(&s.kv);
++        rmdir(dir);
++    }
++    pthread_mutex_destroy(&s.kv_mu);
++    pthread_cond_destroy(&s.clients_cv);
++    test_cancel_server_destroy(&s);
++}
++
++/* /dashboard/stats reports the gate's live counters while the gate is
++ * enabled and omits every gate field when it is disabled.  client_main is
++ * driven over a socketpair: the stats route runs before any model use, and
++ * clients_cv is initialized here because the done path broadcasts it. */
++static char *test_dashboard_stats_response(server *s) {
++    int sv[2] = {-1, -1};
++    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0 || sv[0] < 0 || sv[1] < 0)
++        return NULL;
++    static const char req[] = "GET /dashboard/stats HTTP/1.1\r\nHost: localhost\r\n\r\n";
++    size_t off = 0;
++    while (off < sizeof(req) - 1) {
++        ssize_t n = write(sv[1], req + off, sizeof(req) - 1 - off);
++        if (n <= 0) break;
++        off += (size_t)n;
++    }
++    client_arg *ca = xmalloc(sizeof *ca);
++    ca->srv = s;
++    ca->fd = sv[0];
++    client_main(ca); /* Closes sv[0] on its done path. */
++    char *out = read_socket_text(sv[1]);
++    close(sv[1]);
++    /* Well-formedness, NULL-guarded (a setup failure returns NULL and the
++     * call site reports it): the body must be exactly one JSON value. */
++    if (out) {
++        char *body = strstr(out, "\r\n\r\n");
++        TEST_ASSERT(body != NULL);
++        if (body) {
++            const char *p = body + 4;
++            json_ws(&p);
++            TEST_ASSERT(json_skip_value(&p));
++            json_ws(&p);
++            TEST_ASSERT(*p == '\0');
++        }
++    }
++    return out;
++}
++
+ static void ds4_server_unit_tests_run(void) {
+     test_embedding_input_limit();
+     test_embedding_request_parse();
+@@ -29719,6 +29882,7 @@ static void ds4_server_unit_tests_run(void) {
+     test_kv_cache_eviction_protects_checkpoint_about_to_load();
+     test_kv_cache_eviction_protects_after_earlier_victims();
+     test_kv_cache_eviction_keeps_protected_checkpoint_when_full();
++    test_dashboard_stats_kv_fields();
+ }
+ 
+ #ifndef DS4_SERVER_TEST_NO_MAIN

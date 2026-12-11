@@ -688,6 +688,7 @@ bool ds4_kvstore_evict(ds4_kvstore *kc, const ds4_tokens *live,
         if (victim < 0) return false;
         ds4_kvstore_entry e = kc->entry[victim];
         if (unlink(e.path) == 0) {
+            kc->evictions++;
             kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
                     "%s: kv cache evicted reason=disk-cache-full tokens=%u hits=%u size=%.2f MiB file=%s",
                     kv_log_name(kc),
@@ -1183,6 +1184,7 @@ static bool kv_cache_tail_prune(ds4_kvstore *kc, const char *keep) {
         if (victim < 0) return false;
         ds4_kvstore_entry *e = &kc->entry[victim];
         if (unlink(e->path) != 0) return false;
+        kc->evictions++;
         kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
                 "%s: kv cache evicted reason=near-tail-bound tokens=%u size=%.2f MiB file=%s",
                 kv_log_name(kc), e->tokens, (double)e->file_size / (1024.0 * 1024.0), e->path);
@@ -1511,6 +1513,12 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
         }
         unlink(tmp);
     } else {
+        /* The publish site is the only bytes-written point: the file is
+         * renamed into place here.  The in-place header rewrites (touch,
+         * promote, trailer) bypass this site by design, so they never inflate
+         * the cumulative store counters the dashboard reads. */
+        kc->stores++;
+        kc->bytes_written += final_file_bytes;
         kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
                 "%s: kv cache stored tokens=%d trimmed=%d reason=%s key=%s size=%.2f MiB save=%.1f ms",
                 kv_log_name(kc),
@@ -1706,6 +1714,7 @@ static int kv_cache_try_load(ds4_kvstore *kc, ds4_engine *engine,
     int idx = kv_cache_find_prefix(kc, prompt_text, model_id, quant_bits,
                                     ds4_session_ctx(session), vision, deeper_than);
     if (idx < 0) {
+        kc->misses++;
         kv_logf(kc, DS4_KVSTORE_LOG_DEBUG,
                 "%s: kv cache text lookup miss prompt_bytes=%zu entries=%d",
                 kv_log_name(kc), prompt_bytes, kc->len);
@@ -1797,6 +1806,7 @@ static int kv_cache_try_load(ds4_kvstore *kc, ds4_engine *engine,
         } else {
             ds4_session_invalidate(session);
             unlink(path);
+            kc->errors++;
             kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
                     "%s: kv cache discarded corrupt text-prefix payload%s%s %s",
                     kv_log_name(kc),
@@ -1806,6 +1816,7 @@ static int kv_cache_try_load(ds4_kvstore *kc, ds4_engine *engine,
         }
     } else {
         if (header_ok) ds4_session_invalidate(session);
+        kc->errors++;
         kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
                 "%s: kv cache load failed%s%s %s: %s load=%.1f ms",
                 kv_log_name(kc),
@@ -1820,6 +1831,10 @@ static int kv_cache_try_load(ds4_kvstore *kc, ds4_engine *engine,
     if (loaded > 0) {
         const double load_ms = (kv_now_sec() - load_t0) * 1000.0;
         kc->continued_last_store_tokens = loaded;
+        /* The whole on-disk checkpoint is re-read on a hit; e.file_size is the
+         * entry's index size, so this is the bytes pulled from the store. */
+        kc->hits++;
+        kc->bytes_read += e.file_size;
         const char *key_kind = ds4_kvstore_key_kind(hdr.ext_flags);
         ds4_kvstore_touch_file(path, hdr.hits + 1);
         kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,

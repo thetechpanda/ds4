@@ -64,17 +64,72 @@
         }
         pthread_mutex_unlock(&s->model_mu);
 
+        bool kv_enabled = false;
+        const char *kv_dir = NULL;
+        uint64_t kv_budget = 0, kv_files = 0, kv_bytes_used = 0;
+        uint64_t kv_stores = 0, kv_bytes_written = 0, kv_hits = 0, kv_bytes_read = 0;
+        uint64_t kv_misses = 0, kv_evictions = 0, kv_errors = 0;
+        /* Third sequential lock section. kv_mu is a leaf lock, never nested
+         * with s->mu, s->model_mu, or the gate: it is taken only after both
+         * sections above have released. The snapshot copies plain scalars; the
+         * in-memory index is rebuilt only on lookup/eviction, so kv_files and
+         * kv_bytes_used reflect the last refresh scan. kv_dir points into the
+         * store's stable allocation, safe to read after unlock. */
+        pthread_mutex_lock(&s->kv_mu);
+        kv_enabled = s->kv.enabled;
+        if (kv_enabled) {
+            kv_dir = s->kv.dir;
+            kv_budget = s->kv.budget_bytes;
+            kv_files = (uint64_t)s->kv.len;
+            for (int i = 0; i < s->kv.len; i++)
+                kv_bytes_used += s->kv.entry[i].file_size;
+            kv_stores = s->kv.stores;
+            kv_bytes_written = s->kv.bytes_written;
+            kv_hits = s->kv.hits;
+            kv_bytes_read = s->kv.bytes_read;
+            kv_misses = s->kv.misses;
+            kv_evictions = s->kv.evictions;
+            kv_errors = s->kv.errors;
+        }
+        pthread_mutex_unlock(&s->kv_mu);
+
         buf_puts(&stats, "{\"model\":");
         json_escape(&stats, server_model_id_from_engine(s->engine));
         buf_printf(&stats,
                    ",\"sessions\":%d,\"running\":%d,\"available\":%d,"
                    "\"waiting\":%llu,\"submitted\":%llu,\"decoding\":%d,"
                    "\"batched\":%s,\"sampled_at\":%.6f,\"pp_tokens\":%llu,"
-                   "\"tg_tokens\":%llu,\"pp_now\":%llu,\"tg_now\":%llu,\"slots\":[",
+                   "\"tg_tokens\":%llu,\"pp_now\":%llu,\"tg_now\":%llu",
                    s->slot_count, running, s->slot_count - running,
                    waiting, submitted, decoding, s->batched_mode ? "true" : "false",
                    sampled_at, (unsigned long long)pp_total, (unsigned long long)tg_total,
                    (unsigned long long)now.pp, (unsigned long long)now.tg);
+        /* KV storage: the store path, budget, in-memory index snapshot, and
+         * cumulative activity counters. When the store is unconfigured only
+         * kv_enabled:false is emitted (the other keys are absent, not zero,
+         * matching the gate-fields convention). The client derives rates from
+         * the cumulative counters; there is no server-side rate math. */
+        if (kv_enabled) {
+            buf_puts(&stats, ",\"kv_enabled\":true");
+            buf_puts(&stats, ",\"kv_dir\":");
+            json_escape(&stats, kv_dir);
+            dashboard_number(&stats, "kv_budget_bytes", (double)kv_budget, true);
+            dashboard_number(&stats, "kv_files", (double)kv_files, true);
+            dashboard_number(&stats, "kv_bytes_used", (double)kv_bytes_used, true);
+            dashboard_number(&stats, "kv_stores", (double)kv_stores, true);
+            dashboard_number(&stats, "kv_bytes_written", (double)kv_bytes_written, true);
+            dashboard_number(&stats, "kv_hits", (double)kv_hits, true);
+            dashboard_number(&stats, "kv_bytes_read", (double)kv_bytes_read, true);
+            dashboard_number(&stats, "kv_misses", (double)kv_misses, true);
+            dashboard_number(&stats, "kv_evictions", (double)kv_evictions, true);
+            dashboard_number(&stats, "kv_errors", (double)kv_errors, true);
+        } else {
+            buf_puts(&stats, ",\"kv_enabled\":false");
+        }
+        /* The opener carries its own leading comma: every field above (KV,
+         * gate, or none) emits one, so the preceding field (kv_errors, or
+         * gate_max_wait_ms / tg_now when KV is off) never does. */
+        buf_puts(&stats, ",\"slots\":[");
         if (slots.ptr) buf_append(&stats, slots.ptr, slots.len);
         buf_puts(&stats, "],\"completed\":[");
         for (unsigned i = 0; i < count; i++) {

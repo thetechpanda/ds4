@@ -253,6 +253,16 @@ Quantization variants may share compatible prefixes. Add
 Cache files contain prompt text and model state: treat the directory as
 private. It is disposable; stop the server before clearing it.
 
+The dashboard's `/dashboard/stats` exposes the disk store's live state when
+`--kv-disk-dir` is set: `kv_enabled`, the store path (`kv_dir`), the budget
+(`kv_budget_bytes`), the in-memory index snapshot (`kv_files`, `kv_bytes_used`),
+and seven cumulative activity counters (`kv_stores`, `kv_bytes_written`,
+`kv_hits`, `kv_bytes_read`, `kv_misses`, `kv_evictions`, `kv_errors`). With no
+store configured, only `kv_enabled:false` is emitted and the other keys are
+absent, not zero. The counters are cumulative, so the client derives activity
+rates from them; `kv_files` and `kv_bytes_used` reflect the last index refresh,
+which happens on lookup and eviction, not on every request.
+
 ## Tool history and debugging
 
 For DeepSeek, the server preserves sampled DSML tool blocks and assigns

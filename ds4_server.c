@@ -29591,6 +29591,141 @@ static void test_embedding_mode_suffix(void) {
     TEST_ASSERT(!strcmp(suffix, "spark_spec4_vision"));
 }
 
+/* The driver is defined just below (it is shared with the gate-fields test);
+ * the KV test reuses it, so it needs a forward declaration here. */
+static char *test_dashboard_stats_response(server *s);
+
+/* /dashboard/stats exposes the KV disk store: kv_enabled plus, when the store
+ * is configured, its path, budget, in-memory index snapshot, and the 7
+ * cumulative activity counters. When unconfigured only kv_enabled:false is
+ * emitted (the other keys are absent, not zero). Model-free: the store is
+ * opened in a temp dir via the same open path the server uses for
+ * --kv-disk-dir; kv_mu is initialized here because the stats route locks it. */
+static void test_dashboard_stats_kv_fields(void) {
+    server s;
+    server_slot slot = {0};
+
+    /* Store unconfigured: kv_enabled:false and no other kv_ field appears. */
+    test_cancel_server_init(&s);
+    test_server_bind_slot(&s, &slot);
+    pthread_cond_init(&s.clients_cv, NULL);
+    pthread_mutex_init(&s.kv_mu, NULL);
+    char *out = test_dashboard_stats_response(&s);
+    TEST_ASSERT(out != NULL);
+    if (out) {
+        TEST_ASSERT(strstr(out, "HTTP/1.1 200 OK") != NULL);
+        TEST_ASSERT(strstr(out, "\"kv_enabled\":false") != NULL);
+        /* Disabled convention: kv_enabled is the only kv_ key present. */
+        TEST_ASSERT(strstr(out, "\"kv_dir\"") == NULL);
+        TEST_ASSERT(strstr(out, "\"kv_budget_bytes\"") == NULL);
+        TEST_ASSERT(strstr(out, "\"kv_files\"") == NULL);
+        TEST_ASSERT(strstr(out, "\"kv_bytes_used\"") == NULL);
+        TEST_ASSERT(strstr(out, "\"kv_stores\"") == NULL);
+        TEST_ASSERT(strstr(out, "\"kv_bytes_written\"") == NULL);
+        TEST_ASSERT(strstr(out, "\"kv_hits\"") == NULL);
+        TEST_ASSERT(strstr(out, "\"kv_bytes_read\"") == NULL);
+        TEST_ASSERT(strstr(out, "\"kv_misses\"") == NULL);
+        TEST_ASSERT(strstr(out, "\"kv_evictions\"") == NULL);
+        TEST_ASSERT(strstr(out, "\"kv_errors\"") == NULL);
+        /* Whole-body well-formedness: one JSON value, nothing trailing. */
+        char *body = strstr(out, "\r\n\r\n");
+        TEST_ASSERT(body != NULL);
+        if (body) {
+            const char *p = body + 4;
+            json_ws(&p);
+            TEST_ASSERT(json_skip_value(&p));
+            json_ws(&p);
+            TEST_ASSERT(*p == '\0');
+        }
+        free(out);
+    }
+    pthread_mutex_destroy(&s.kv_mu);
+    pthread_cond_destroy(&s.clients_cv);
+    test_cancel_server_destroy(&s);
+
+    /* Store configured: kv_enabled:true, kv_dir, and all 7 counter keys. */
+    test_cancel_server_init(&s);
+    test_server_bind_slot(&s, &slot);
+    pthread_cond_init(&s.clients_cv, NULL);
+    pthread_mutex_init(&s.kv_mu, NULL);
+    char tmpl[] = "/tmp/ds4-kv-dashboard-test.XXXXXX";
+    char *dir = mkdtemp(tmpl);
+    TEST_ASSERT(dir != NULL);
+    if (dir) {
+        TEST_ASSERT(kv_cache_open(&s.kv, dir, 16, false, kv_cache_default_options()));
+        out = test_dashboard_stats_response(&s);
+        TEST_ASSERT(out != NULL);
+        if (out) {
+            TEST_ASSERT(strstr(out, "HTTP/1.1 200 OK") != NULL);
+            TEST_ASSERT(strstr(out, "\"kv_enabled\":true") != NULL);
+            TEST_ASSERT(strstr(out, "\"kv_dir\":\"") != NULL);
+            TEST_ASSERT(strstr(out, "\"kv_budget_bytes\":") != NULL);
+            TEST_ASSERT(strstr(out, "\"kv_files\":") != NULL);
+            TEST_ASSERT(strstr(out, "\"kv_bytes_used\":") != NULL);
+            TEST_ASSERT(strstr(out, "\"kv_stores\":") != NULL);
+            TEST_ASSERT(strstr(out, "\"kv_bytes_written\":") != NULL);
+            TEST_ASSERT(strstr(out, "\"kv_hits\":") != NULL);
+            TEST_ASSERT(strstr(out, "\"kv_bytes_read\":") != NULL);
+            TEST_ASSERT(strstr(out, "\"kv_misses\":") != NULL);
+            TEST_ASSERT(strstr(out, "\"kv_evictions\":") != NULL);
+            TEST_ASSERT(strstr(out, "\"kv_errors\":") != NULL);
+            /* Whole-body well-formedness in the enabled state too. */
+            char *body = strstr(out, "\r\n\r\n");
+            TEST_ASSERT(body != NULL);
+            if (body) {
+                const char *p = body + 4;
+                json_ws(&p);
+                TEST_ASSERT(json_skip_value(&p));
+                json_ws(&p);
+                TEST_ASSERT(*p == '\0');
+            }
+            free(out);
+        }
+        kv_cache_close(&s.kv);
+        rmdir(dir);
+    }
+    pthread_mutex_destroy(&s.kv_mu);
+    pthread_cond_destroy(&s.clients_cv);
+    test_cancel_server_destroy(&s);
+}
+
+/* /dashboard/stats reports the gate's live counters while the gate is
+ * enabled and omits every gate field when it is disabled.  client_main is
+ * driven over a socketpair: the stats route runs before any model use, and
+ * clients_cv is initialized here because the done path broadcasts it. */
+static char *test_dashboard_stats_response(server *s) {
+    int sv[2] = {-1, -1};
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0 || sv[0] < 0 || sv[1] < 0)
+        return NULL;
+    static const char req[] = "GET /dashboard/stats HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    size_t off = 0;
+    while (off < sizeof(req) - 1) {
+        ssize_t n = write(sv[1], req + off, sizeof(req) - 1 - off);
+        if (n <= 0) break;
+        off += (size_t)n;
+    }
+    client_arg *ca = xmalloc(sizeof *ca);
+    ca->srv = s;
+    ca->fd = sv[0];
+    client_main(ca); /* Closes sv[0] on its done path. */
+    char *out = read_socket_text(sv[1]);
+    close(sv[1]);
+    /* Well-formedness, NULL-guarded (a setup failure returns NULL and the
+     * call site reports it): the body must be exactly one JSON value. */
+    if (out) {
+        char *body = strstr(out, "\r\n\r\n");
+        TEST_ASSERT(body != NULL);
+        if (body) {
+            const char *p = body + 4;
+            json_ws(&p);
+            TEST_ASSERT(json_skip_value(&p));
+            json_ws(&p);
+            TEST_ASSERT(*p == '\0');
+        }
+    }
+    return out;
+}
+
 static void ds4_server_unit_tests_run(void) {
     test_embedding_input_limit();
     test_embedding_request_parse();
@@ -29830,6 +29965,7 @@ static void ds4_server_unit_tests_run(void) {
     test_kv_cache_eviction_protects_checkpoint_about_to_load();
     test_kv_cache_eviction_protects_after_earlier_victims();
     test_kv_cache_eviction_keeps_protected_checkpoint_when_full();
+    test_dashboard_stats_kv_fields();
 }
 
 #ifndef DS4_SERVER_TEST_NO_MAIN
