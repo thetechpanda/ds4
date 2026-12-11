@@ -30622,6 +30622,74 @@ static char *test_dashboard_stats_response(server *s) {
     return out;
 }
 
+static void test_dashboard_stats_gate_fields(void) {
+    server s;
+    server_slot slot = {0};
+
+    /* Gate enabled: the counters are live fields in the stats JSON. */
+    test_cancel_server_init(&s);
+    test_server_bind_slot(&s, &slot); /* The stats route reads slots[0]. */
+    pthread_cond_init(&s.clients_cv, NULL);
+    s.gate_enabled = true;
+    s.gate_limit = 2;
+    s.gate_in_flight = 1;
+    s.gate_waiting = 3;
+    s.gate_rejected = 5;
+    s.gate_max_wait_ms = 1234;
+    char *out = test_dashboard_stats_response(&s);
+    TEST_ASSERT(out != NULL);
+    if (out) {
+        TEST_ASSERT(strstr(out, "HTTP/1.1 200 OK") != NULL);
+        TEST_ASSERT(strstr(out, "\"gate_limit\":2.000") != NULL);
+        TEST_ASSERT(strstr(out, "\"gate_in_flight\":1.000") != NULL);
+        TEST_ASSERT(strstr(out, "\"gate_waiting\":3.000") != NULL);
+        TEST_ASSERT(strstr(out, "\"gate_rejected\":5.000") != NULL);
+        TEST_ASSERT(strstr(out, "\"gate_max_wait_ms\":1234.000") != NULL);
+        /* The last gate field must sit before the slots opener; the KV block
+         * (kv_enabled:false here, the store is unconfigured) is emitted
+         * between the gate fields and the slots opener. The archived bug
+         * emitted the gate fields inside the slots array. */
+        TEST_ASSERT(strstr(out, "gate_max_wait_ms\":1234.000,\"kv_enabled\":false,\"slots\":[") != NULL);
+        /* Whole-body well-formedness: one JSON value, nothing trailing. */
+        char *body = strstr(out, "\r\n\r\n");
+        TEST_ASSERT(body != NULL);
+        if (body) {
+            const char *p = body + 4;
+            json_ws(&p);
+            TEST_ASSERT(json_skip_value(&p));
+            json_ws(&p);
+            TEST_ASSERT(*p == '\0');
+        }
+        free(out);
+    }
+    pthread_cond_destroy(&s.clients_cv);
+    test_cancel_server_destroy(&s);
+
+    /* Gate disabled: no gate field appears at all. */
+    test_cancel_server_init(&s);
+    test_server_bind_slot(&s, &slot);
+    pthread_cond_init(&s.clients_cv, NULL);
+    out = test_dashboard_stats_response(&s);
+    TEST_ASSERT(out != NULL);
+    if (out) {
+        TEST_ASSERT(strstr(out, "HTTP/1.1 200 OK") != NULL);
+        TEST_ASSERT(strstr(out, "\"gate_") == NULL);
+        /* Same well-formedness check as the enabled state above. */
+        char *body = strstr(out, "\r\n\r\n");
+        TEST_ASSERT(body != NULL);
+        if (body) {
+            const char *p = body + 4;
+            json_ws(&p);
+            TEST_ASSERT(json_skip_value(&p));
+            json_ws(&p);
+            TEST_ASSERT(*p == '\0');
+        }
+        free(out);
+    }
+    pthread_cond_destroy(&s.clients_cv);
+    test_cancel_server_destroy(&s);
+}
+
 static void ds4_server_unit_tests_run(void) {
     test_embedding_input_limit();
     test_embedding_request_parse();
@@ -30659,6 +30727,7 @@ static void ds4_server_unit_tests_run(void) {
     test_gate_silent_parked_sends_nothing();
     test_gate_two_releases_wake_two_waiters();
     test_gate_disconnect_while_parked();
+    test_dashboard_stats_gate_fields();
     test_decode_batch_limit(1);
     test_decode_batch_limit(4);
     test_decode_chunk_yields_when_unready();
