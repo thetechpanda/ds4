@@ -1,7 +1,7 @@
 {
   "version": 1,
   "base": "807d81acad0eef16bf07fd2b15bc2c502b68e5e3",
-  "target_tree": "4501c8b8887e1e63145105ff41a6ed798916f1d6",
+  "target_tree": "796daacb66eac354920598fa3be704d19e74a39a",
   "steps": [
     {
       "kind": "local",
@@ -154,8 +154,8 @@
       "role": "feature",
       "reason": "Serve an embedded dashboard for DS4 session and scheduler metrics",
       "file": "0018-add-server-performance-dashboard.patch",
-      "sha256": "66790ea0cd0c0cf6d96466cdfef5821078f294399b395b2882e9ccdc77d53228",
-      "tree": "b252c08a2019679999801cb0e83657274336fb1f"
+      "sha256": "63ab801774783a4ef73d4fde63738596b3554bad683dd7f314bb69cd01f384d2",
+      "tree": "c6eab0c5e3de0b284589157f9d7bed521d9faad0"
     },
     {
       "kind": "local",
@@ -163,7 +163,7 @@
       "reason": "Include Edge research notes, local ignore entries, and executable vision batch client",
       "file": "0019-sync-edge-tree.patch",
       "sha256": "3ad429b6d14208b2900672f9117cbe2713756f18a88460b0546936cd3296271b",
-      "tree": "8292744aa310b9834f3787ce8fba7747b3d5d427"
+      "tree": "634900f76a35fea0e5dd44d13c16b1c4b1338d37"
     },
     {
       "kind": "local",
@@ -171,7 +171,39 @@
       "reason": "Retry a bounded number of premature Qwen model stop tokens in an open tool call while honoring client stops",
       "file": "0020-recover-qwen-tool-call-stop.patch",
       "sha256": "cdb8129f9b1fb5bf6ffd6bd4d147d7bec123353021e599d54d0b3df13fb7348d",
-      "tree": "4501c8b8887e1e63145105ff41a6ed798916f1d6"
+      "tree": "143046212734c762de700b9fdfbefb0122410d8e"
+    },
+    {
+      "kind": "local",
+      "role": "feature",
+      "reason": "Cap concurrent in-flight generation requests with a request admission gate (reject/delay/silent policies)",
+      "file": "0021-request-admission-gate.patch",
+      "sha256": "0cd7b40e2ae639fed3bc693cdef522896a7354c2495e5c9741cb16aed38e2d01",
+      "tree": "e99f99eaaaf78287dae5e6dfa864dbf6bf33f972"
+    },
+    {
+      "kind": "local",
+      "role": "feature",
+      "reason": "Expose the request admission gate counters on /dashboard/stats",
+      "file": "0022-dashboard-request-gate-fields.patch",
+      "sha256": "9fc151d0b1a2768c2a12f225f91ee3497545069bbb335f6ba71b73094c8df997",
+      "tree": "710c503a32234e313e09381bbc637229994d7b14"
+    },
+    {
+      "kind": "local",
+      "role": "feature",
+      "reason": "Report real decode numbers: wall-clock decode t/s, pause-visible batch lines (paused_s, zero-batch parked lines), mid-chunk prefill progress, no log I/O under model_mu",
+      "file": "0023-report-real-decode-numbers.patch",
+      "sha256": "f814ae3712351540025c4bea20000b37db17fa161c93eeef15d672d5d7af852c",
+      "tree": "b446ef8ea8128a85c7a0f0e7d4e3661805a8c8c0"
+    },
+    {
+      "kind": "local",
+      "role": "feature",
+      "reason": "Bound the decode gap during prefill: active-decode prefill quantum cap (DS4_ACTIVE_DECODE_PREFILL_QUANTUM) and bounded decode grace between prefill chunks (DS4_PREFILL_DECODE_GRACE_MS)",
+      "file": "0024-bounded-decode-gaps.patch",
+      "sha256": "b73028dd28eadc161e008b227e857be4b439c2debb549fccb7321be2857cffbc",
+      "tree": "796daacb66eac354920598fa3be704d19e74a39a"
     }
   ],
   "tracked_heads": {

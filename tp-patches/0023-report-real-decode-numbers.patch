@@ -1,0 +1,521 @@
+From d4d5ef52e073f7fb55adc8ff642cd66d8b56054d Mon Sep 17 00:00:00 2001
+From: ds4 <ds4@local>
+Date: Thu, 10 Dec 2026 19:18:53 +1100
+Subject: [PATCH] feat: report real decode numbers and visible prefill pauses
+
+Decode progress and batch-summary tokens-per-second are wall-clock: they
+include prefill pauses instead of excluding them. Every decode batches
+line reports the in-window prefill-pause seconds (paused_s), and a parked
+decode emits a zero-batch line for the parked interval at most once per
+second. Long prefill chunks log progress lines mid-chunk (at most one per
+512 tokens) instead of only at completion. The prefill-yield and batch
+summary lines are written to stderr only after model_mu is released.
+---
+ docs/SERVER.md |  13 ++-
+ ds4_server.c   | 290 ++++++++++++++++++++++++++++++++++++++++---------
+ 2 files changed, 248 insertions(+), 55 deletions(-)
+
+diff --git a/docs/SERVER.md b/docs/SERVER.md
+index fc4750c7..283aa6e9 100644
+--- a/docs/SERVER.md
++++ b/docs/SERVER.md
+@@ -148,8 +148,14 @@ when no prefill is ready, and the next ready slice keeps its priority.
+ Set `DS4_SCHEDULER=polite` to give a waiting
+ prefill priority as soon as the current decode batch finishes. Decode
+ resumes once the prefill group drains. Long prefills can create gaps in
+-a token stream. Decode progress logs exclude these pauses from their
+-tokens-per-second figures and elapsed decode time.
++a token stream. Decode progress and batch-summary tokens-per-second
++figures are wall-clock: they include prefill pauses. Every `decode batches`
++line reports the in-window prefill-pause seconds as `paused_s`; while
++decode is parked for a prefill phase the summary emits a zero-batch line
++(`decode batches requests=[] batches=0 paused_s=X.XXX`) at most once per
++second covering the parked interval. Prefill progress lines are emitted
++during long chunks at regular intervals, at most one per 512 tokens, not
++only at chunk completion.
+ 
+ With `--batched-session`, `DS4_CONCURRENT_TG` defaults to four sessions
+ per decode batch. When the cap is below the resident slot count,
+@@ -193,7 +199,8 @@ Batched server logs use `req=N` for the request and `slot=N` for its
+ resident session. The request ID also identifies the request in `--trace`.
+ Queue messages show whether it is waiting for a slot or a prefill turn.
+ Set `DS4_SERVER_BATCH_LOG=1` for a once-per-second decode summary with
+-request IDs, batch count, maximum batch size, and average batch time.
++request IDs, batch count, maximum batch size, average batch time, and the
++in-window prefill-pause seconds (`paused_s`).
+ An unset or empty value disables batch logging. When enabled, failed
+ batches are logged immediately.
+ 
+diff --git a/ds4_server.c b/ds4_server.c
+index 96fc800f..04449b37 100644
+--- a/ds4_server.c
++++ b/ds4_server.c
+@@ -13748,6 +13748,10 @@ typedef struct {
+     bool stream_failed;
+     double last_keepalive;
+     job *request_job;
++    /* Last prompt position a mid-chunk prefill_display progress line was
++     * logged at; display lines fire only after >=512 tokens of progress
++     * past this position (0 before the first line). */
++    int last_display_logged;
+ } server_prefill_progress;
+ 
+ static void request_ctx_span(char *buf, size_t len, int cached, int prompt) {
+@@ -13773,13 +13777,12 @@ static void log_flags(char *buf, size_t len, bool responses_protocol,
+ #undef ADD_FLAG
+ }
+ 
++/* Per-request decode progress is wall clock: excluding prefill pauses here
++ * would understate the t/s the user actually sees. Pause time is kept in
++ * prefill_pause_total for the batch report. */
+ static double server_decode_now(server *s) {
+-    if (!s->batched_mode) return now_sec();
+-    pthread_mutex_lock(&s->model_mu);
+-    const double now = s->prefill_pause_started ? s->prefill_pause_started : now_sec();
+-    const double decode_now = now - s->prefill_pause_total;
+-    pthread_mutex_unlock(&s->model_mu);
+-    return decode_now;
++    (void)s;
++    return now_sec();
+ }
+ 
+ static void log_decode_progress(server *s, req_kind kind, int prompt_tokens, int completion,
+@@ -14106,9 +14109,12 @@ static void server_prefill_pause_end_locked(server *s) {
+     s->prefill_yield_logged = false;
+ }
+ 
+-static void server_log_prefill_yield_locked(server *s) {
++/* Build the yield line while model_mu is held; the caller emits it after the
++ * unlock so the stderr write never runs under the model lock. The flag is set
++ * under the lock so the line is built at most once per pause. */
++static bool server_log_prefill_yield_locked(server *s, buf *line) {
+     if (!s->prefill_phase_active || s->prefill_yield_logged ||
+-        (s->active_generations == 0 && s->decode_pending == 0)) return;
++        (s->active_generations == 0 && s->decode_pending == 0)) return false;
+     s->prefill_yield_logged = true;
+     buf requests = {0};
+     for (int i = 0; i < s->slot_count; i++) {
+@@ -14117,10 +14123,10 @@ static void server_log_prefill_yield_locked(server *s) {
+             buf_printf(&requests, "%s%llu", requests.len ? "," : "",
+                        (unsigned long long)slot->running->id);
+     }
+-    server_log(DS4_LOG_PREFILL,
+-               "ds4-server: %s scheduler yielded decode to waiting prefill requests=[%s]",
++    buf_printf(line, "ds4-server: %s scheduler yielded decode to waiting prefill requests=[%s]",
+                server_scheduler_name(s), requests.ptr ? requests.ptr : "");
+     buf_free(&requests);
++    return true;
+ }
+ 
+ static void server_prefill_release_locked(server *s, server_slot *slot) {
+@@ -14229,10 +14235,13 @@ static bool server_prefill_enter(server *s, server_slot *slot, int *quantum) {
+         s->admitted_prefills++;
+     }
+     if (server_uses_prefill_phases(s)) s->prefill_phase_active = true;
+-    server_log_prefill_yield_locked(s);
++    buf yield_line = {0};
++    const bool yield_log = server_log_prefill_yield_locked(s, &yield_line);
+     s->last_prefill_slot = slot->id;
+     s->model_busy = true;
+     pthread_mutex_unlock(&s->model_mu);
++    if (yield_log) server_log(DS4_LOG_PREFILL, "%s", yield_line.ptr);
++    buf_free(&yield_line);
+     pthread_mutex_lock(&s->inference_mu);
+     return true;
+ }
+@@ -14566,6 +14575,15 @@ static void log_tool_calls_summary(const char *ctx, const tool_calls *calls,
+ 
+ #include "dashboard/metrics.inc"
+ 
++/* Mid-chunk display progress cadence: the Flash Metal path emits a
++ * prefill_display event per layer, so at most one log line per 512 tokens
++ * of progress since the last logged display position. */
++#define SERVER_PREFILL_DISPLAY_INTERVAL 512
++
++static bool prefill_display_due(int current, int last_display_logged) {
++    return current - last_display_logged >= SERVER_PREFILL_DISPLAY_INTERVAL;
++}
++
+ static void server_progress_cb(void *ud, const char *event, int current, int total) {
+     server_prefill_progress *p = ud;
+     if (!p || !event || job_cancelled(p->request_job)) return;
+@@ -14605,14 +14623,7 @@ static void server_progress_cb(void *ud, const char *event, int current, int tot
+         dashboard_prefill(p->srv, p->slot, position - p->cached_tokens,
+                           p->prompt_tokens - p->cached_tokens, p->t0, now, false);
+     }
+-    if (is_display) return;
+     double elapsed = now - p->t0;
+-    if (p->seen && current == p->last_current) {
+-        if (p->srv && p->slot && current > p->cached_tokens) {
+-            kv_cache_maybe_store_continued(p->srv, p->slot);
+-        }
+-        return;
+-    }
+     int display_start = p->cached_tokens;
+     if (display_start < 0 || display_start > p->prompt_tokens) display_start = 0;
+     int display_total = p->prompt_tokens - display_start;
+@@ -14625,6 +14636,43 @@ static void server_progress_cb(void *ud, const char *event, int current, int tot
+     if (display_current > display_total) display_current = display_total;
+     double pct = display_total > 0 ? 100.0 * (double)display_current / (double)display_total : 100.0;
+     double avg_tps = elapsed > 0.0 ? (double)display_current / elapsed : 0.0;
++    char flags[64];
++    log_flags(flags, sizeof(flags), p->responses_protocol,
++              p->has_tools, false, false, false);
++    const char *phase = p->phase ? p->phase : "prefill";
++    if (is_display) {
++        /* The prefill_chunk event at the same position fires immediately
++         * before the final display event and its path already logged
++         * completion, so skip it (read-only check: display events never
++         * touch seen/last_current/last_t).  Display progress is not a
++         * durable KV checkpoint boundary, so no
++         * kv_cache_maybe_store_continued here either.  chunk t/s is not
++         * measurable from positions alone, so only the average rate is
++         * reported. */
++        if (p->seen && current == p->last_current) return;
++        if (!prefill_display_due(current, p->last_display_logged)) return;
++        server_log(DS4_LOG_PREFILL,
++                   "ds4-server: %s ctx=%s%s%s %s chunk %d/%d (%.1f%%) chunk=%.2f t/s avg=%.2f t/s %.3fs",
++                   p->kind == REQ_CHAT ? "chat" : "completion",
++                   p->ctx,
++                   flags[0] ? " " : "",
++                   flags,
++                   phase,
++                   display_current,
++                   display_total,
++                   pct,
++                   0.0,
++                   avg_tps,
++                   elapsed);
++        p->last_display_logged = current;
++        return;
++    }
++    if (p->seen && current == p->last_current) {
++        if (p->srv && p->slot && current > p->cached_tokens) {
++            kv_cache_maybe_store_continued(p->srv, p->slot);
++        }
++        return;
++    }
+     int interval_tokens = p->seen ? current - p->last_current : 0;
+     if (interval_tokens < 0) interval_tokens = 0;
+     double interval_s = p->seen ? now - p->last_t : 0.0;
+@@ -14632,10 +14680,6 @@ static void server_progress_cb(void *ud, const char *event, int current, int tot
+     p->last_current = current;
+     p->last_t = now;
+     p->seen = true;
+-    char flags[64];
+-    log_flags(flags, sizeof(flags), p->responses_protocol,
+-              p->has_tools, false, false, false);
+-    const char *phase = p->phase ? p->phase : "prefill";
+     server_log(DS4_LOG_PREFILL,
+                "ds4-server: %s ctx=%s%s%s %s chunk %d/%d (%.1f%%) chunk=%.2f t/s avg=%.2f t/s %.3fs",
+                p->kind == REQ_CHAT ? "chat" : "completion",
+@@ -15401,36 +15445,98 @@ typedef struct {
+     double elapsed_ms;
+     int batches;
+     int max_size;
++    double window_start;
++    double park_start;
++    double parked_ms;
+ } server_decode_report;
+ 
+-static void server_decode_report_flush(server_decode_report *report, double now) {
+-    if (!report->batches || now < report->deadline) return;
+-    buf requests = {0};
+-    for (int i = 0; i < report->requests.len; i++)
+-        buf_printf(&requests, "%s%s", i ? "," : "", report->requests.v[i]);
+-    server_log(DS4_LOG_DEFAULT,
+-               "ds4-server: decode batches requests=[%s] batches=%d max_size=%d avg_ms=%.3f",
+-               requests.ptr ? requests.ptr : "", report->batches,
+-               report->max_size, report->elapsed_ms / report->batches);
+-    buf_free(&requests);
++/* Park bookkeeping spans the prefill-phase block. start fires only on
++ * park-loop entry so idle waits never count as pause; it also seeds
++ * window_start because now_sec() is CLOCK_MONOTONIC uptime and an unset 0
++ * would make the first zero-batch gate fire immediately. end is idempotent
++ * and runs on every park exit, batch take or not, so park_start never goes
++ * stale. */
++static void server_decode_report_park_start(server_decode_report *report, double now) {
++    if (report->park_start > 0) return;
++    report->park_start = now;
++    if (report->window_start == 0) report->window_start = now;
++}
++
++static void server_decode_report_park_end(server_decode_report *report, double now) {
++    if (report->park_start == 0) return;
++    report->parked_ms += (now - report->park_start) * 1000.0;
++    report->park_start = 0;
++}
++
++/* Build the window line while model_mu is held (when it is) and reset the
++ * window under the same lock; the caller emits the line after the unlock so
++ * the stderr write never runs under the model lock. */
++static bool server_decode_report_flush(bool log_batches, server_decode_report *report,
++                                       double now, buf *line) {
++    const double in_park_ms = report->park_start > 0 ? (now - report->park_start) * 1000.0 : 0;
++    const double paused_s = (report->parked_ms + in_park_ms) / 1000.0;
++    if (report->batches > 0) {
++        if (!log_batches || now < report->deadline) return false;
++        buf requests = {0};
++        for (int i = 0; i < report->requests.len; i++)
++            buf_printf(&requests, "%s%s", i ? "," : "", report->requests.v[i]);
++        buf_printf(line,
++                   "ds4-server: decode batches requests=[%s] batches=%d max_size=%d avg_ms=%.3f paused_s=%.3f",
++                   requests.ptr ? requests.ptr : "", report->batches,
++                   report->max_size, report->elapsed_ms / report->batches, paused_s);
++        buf_free(&requests);
++    } else {
++        /* A parked interval with no batches still reports, on the same 1s
++         * cadence the batch line's deadline uses. */
++        if (!log_batches || paused_s <= 0.0 || now - report->window_start < 1.0) return false;
++        buf_printf(line,
++                   "ds4-server: decode batches requests=[] batches=0 paused_s=%.3f",
++                   paused_s);
++    }
+     stop_list_clear(&report->requests);
+     report->batches = 0;
+     report->max_size = 0;
+     report->elapsed_ms = 0;
++    report->parked_ms = 0;
++    report->window_start = now;
++    /* A park spanning the boundary keeps counting: advancing park_start
++     * makes consecutive windows report disjoint intervals that sum to the
++     * full park time. */
++    if (report->park_start > 0) report->park_start = now;
++    return true;
+ }
+ 
+-/* Flush the last active window even if decode goes idle or yields to prefill. */
+-static void server_decode_report_wait_locked(server *s, server_decode_report *report) {
++/* Flush the last active window even if decode goes idle or yields to prefill.
++ * The line is built under model_mu and emitted in the unlocked window so the
++ * stderr write never holds the model lock. State is snapshotted before the
++ * unlock: if a producer changed it in the gap its broadcast was lost, so the
++ * sleep is skipped and the caller's loop predicate re-decides (one extra,
++ * log-free iteration). */
++static void server_decode_report_wait_locked(server *s, server_decode_report *report,
++                                             bool log_batches, const char *yield_line) {
+     double now = now_sec();
+-    server_decode_report_flush(report, now);
++    buf line = {0};
++    const bool due = server_decode_report_flush(log_batches, report, now, &line);
++    const int pending_before = s->decode_pending;
++    const bool busy_before = s->model_busy;
++    const bool stopping_before = s->model_stopping;
++    pthread_mutex_unlock(&s->model_mu);
++    if (yield_line) server_log(DS4_LOG_PREFILL, "%s", yield_line);
++    if (due) server_log(DS4_LOG_DEFAULT, "%s", line.ptr);
++    buf_free(&line);
++    pthread_mutex_lock(&s->model_mu);
++    const bool quiescent = s->decode_pending == pending_before &&
++                           s->model_busy == busy_before &&
++                           s->model_stopping == stopping_before;
+     if (!report->batches) {
+-        pthread_cond_wait(&s->model_cv, &s->model_mu);
++        if (quiescent) pthread_cond_wait(&s->model_cv, &s->model_mu);
+         return;
+     }
+     struct timespec deadline;
+     clock_gettime(CLOCK_REALTIME, &deadline);
+     timespec_add_us(&deadline, (long)((report->deadline - now) * 1000000) + 1);
+-    pthread_cond_timedwait(&s->model_cv, &s->model_mu, &deadline);
++    if (quiescent)
++        pthread_cond_timedwait(&s->model_cv, &s->model_mu, &deadline);
+ }
+ 
+ static void *decode_worker_main(void *arg) {
+@@ -15449,7 +15555,7 @@ static void *decode_worker_main(void *arg) {
+     pthread_mutex_lock(&s->model_mu);
+     for (;;) {
+         while (s->decode_pending == 0 && !s->model_stopping) {
+-            server_decode_report_wait_locked(s, &report);
++            server_decode_report_wait_locked(s, &report, log_batches, NULL);
+         }
+         if (s->decode_pending == 0 && s->model_stopping) break;
+ 
+@@ -15470,9 +15576,14 @@ static void *decode_worker_main(void *arg) {
+         }
+ 
+         while (server_decode_blocked_locked(s, s->scheduler == SERVER_SCHEDULER_EXCLUSIVE ? now_sec() : 0)) {
+-            server_log_prefill_yield_locked(s);
+-            server_decode_report_wait_locked(s, &report);
+-        }
++            server_decode_report_park_start(&report, now_sec());
++            buf yield_line = {0};
++            const bool yield_due = server_log_prefill_yield_locked(s, &yield_line);
++            server_decode_report_wait_locked(s, &report, log_batches,
++                                             yield_due ? yield_line.ptr : NULL);
++            buf_free(&yield_line);
++        }
++        server_decode_report_park_end(&report, now_sec());
+         if (s->model_stopping && s->decode_pending == 0) break;
+ 
+         int plain_count;
+@@ -15525,7 +15636,10 @@ static void *decode_worker_main(void *arg) {
+                            failed_requests.ptr ? failed_requests.ptr : "", elapsed_ms,
+                            batch_err[0] ? batch_err : "batched decode failed");
+             buf_free(&failed_requests);
+-            server_decode_report_flush(&report, now);
++            buf flush_line = {0};
++            if (server_decode_report_flush(log_batches, &report, now, &flush_line))
++                server_log(DS4_LOG_DEFAULT, "%s", flush_line.ptr);
++            buf_free(&flush_line);
+         }
+ 
+         pthread_mutex_lock(&s->model_mu);
+@@ -20871,26 +20985,35 @@ static void test_scheduler_prefill_phases(server_scheduler mode, int exclusive_w
+             TEST_ASSERT(!s.model_busy);
+             TEST_ASSERT(server_decode_blocked_locked(&s, now_sec()) ==
+                         (mode == SERVER_SCHEDULER_POLITE));
++            /* Fast-math can round differences from the same clock differently. */
++            const double tolerance = 1e-6;
++            TEST_ASSERT(s.prefill_pause_started > 0);
++            const double before_pause = now_sec();
+             const double paused_at = server_decode_now(&s);
+-            TEST_ASSERT(s.prefill_pause_started > 0 && paused_at == s.prefill_pause_started);
++            /* Decode progress is wall clock: it does not freeze while prefill
++             * pauses, it keeps tracking the monotonic clock. */
++            TEST_ASSERT(paused_at + tolerance >= before_pause);
++            TEST_ASSERT(paused_at <= now_sec() + tolerance);
+             if (server_prefill_enter(&s, &slots[3], NULL)) server_prefill_leave(&s);
+             TEST_ASSERT(s.admitted_prefills == 2);
+             server_generation_enter(&s, &slots[2]);
+             TEST_ASSERT(s.active_generations == 3);
+             TEST_ASSERT(server_decode_blocked_locked(&s, now_sec()) ==
+                         (mode == SERVER_SCHEDULER_POLITE));
+-            TEST_ASSERT(server_decode_now(&s) == paused_at);
++            const double during = server_decode_now(&s);
++            TEST_ASSERT(during + tolerance >= paused_at);
++            TEST_ASSERT(during <= now_sec() + tolerance);
+             const double resume_before = now_sec();
+             server_generation_enter(&s, &slots[3]);
+             TEST_ASSERT(s.active_generations == 4);
+             TEST_ASSERT(!server_decode_blocked_locked(&s, now_sec()));
+             TEST_ASSERT(s.prefill_pause_started == 0);
+-            /* Fast-math can round differences from the same clock differently. */
+-            const double tolerance = 1e-6;
+             TEST_ASSERT(s.prefill_pause_total + tolerance >= resume_before - paused_at);
+             const double resumed = server_decode_now(&s);
++            /* Pause accounting is retained for the batch report; t/s ignores it. */
++            TEST_ASSERT(s.prefill_pause_total > 0);
+             TEST_ASSERT(resumed + tolerance >= paused_at);
+-            TEST_ASSERT(resumed <= now_sec() - s.prefill_pause_total + tolerance);
++            TEST_ASSERT(resumed <= now_sec() + tolerance);
+         }
+     } else {
+         pthread_mutex_unlock(&s.model_mu);
+@@ -20950,16 +21073,27 @@ static void test_exclusive_prefill_wait_expires(void) {
+ 
+ static void test_polite_yield_when_decode_arrives_during_prefill(void) {
+     server s = {.scheduler = SERVER_SCHEDULER_POLITE, .prefill_phase_active = true};
+-    server_log_prefill_yield_locked(&s);
++    buf line = {0};
++    if (server_log_prefill_yield_locked(&s, &line)) server_log(DS4_LOG_PREFILL, "%s", line.ptr);
++    buf_free(&line);
+     TEST_ASSERT(!s.prefill_yield_logged);
+     s.decode_pending = 1;
+     TEST_ASSERT(server_decode_blocked_locked(&s, 0));
+-    server_log_prefill_yield_locked(&s);
++    if (server_log_prefill_yield_locked(&s, &line)) server_log(DS4_LOG_PREFILL, "%s", line.ptr);
++    buf_free(&line);
+     TEST_ASSERT(s.prefill_yield_logged);
+     server_prefill_pause_end_locked(&s);
+     TEST_ASSERT(!s.prefill_yield_logged);
+ }
+ 
++/* Mirror the worker's two-phase flush: build, then emit outside the lock. */
++static void test_flush_emit(bool log_batches, server_decode_report *report, double now) {
++    buf line = {0};
++    if (server_decode_report_flush(log_batches, report, now, &line))
++        server_log(DS4_LOG_DEFAULT, "%s", line.ptr);
++    buf_free(&line);
++}
++
+ static void test_decode_report_flushes_once_per_window(void) {
+     server_decode_report report = {
+         .deadline = 2.0, .elapsed_ms = 42, .batches = 2, .max_size = 2,
+@@ -20967,13 +21101,47 @@ static void test_decode_report_flushes_once_per_window(void) {
+     id_list_push_unique(&report.requests, "2");
+     id_list_push_unique(&report.requests, "2");
+     id_list_push_unique(&report.requests, "3");
+-    server_decode_report_flush(&report, 1.99);
++    test_flush_emit(true, &report, 1.99);
+     TEST_ASSERT(report.batches == 2 && report.requests.len == 2);
+-    server_decode_report_flush(&report, 2.0);
++    test_flush_emit(true, &report, 2.0);
+     TEST_ASSERT(report.batches == 0 && report.requests.len == 0);
+-    server_decode_report_flush(&report, 3.0);
++    test_flush_emit(true, &report, 3.0);
+     TEST_ASSERT(report.elapsed_ms == 0 && report.max_size == 0);
++    /* The no-op flush leaves the reset window untouched. */
++    TEST_ASSERT(report.window_start == 2.0 && report.park_start == 0 && report.parked_ms == 0);
+     id_list_free(&report.requests);
++
++    /* An idle server (no batches, no park) stays silent. */
++    server_decode_report idle = {0};
++    test_flush_emit(true, &idle, 5.0);
++    TEST_ASSERT(idle.window_start == 0 && idle.park_start == 0 && idle.parked_ms == 0);
++
++    /* The park-start helper seeds window_start so the first zero-batch gate
++     * does not fire at t=0. */
++    server_decode_report parked = {0};
++    server_decode_report_park_start(&parked, 20.0);
++    TEST_ASSERT(parked.park_start == 20.0 && parked.window_start == 20.0);
++    test_flush_emit(true, &parked, 20.9);
++    TEST_ASSERT(parked.window_start == 20.0 && parked.park_start == 20.0);
++    /* Mid-park emits report the in-flight interval and restart the window,
++     * advancing park_start so consecutive windows are disjoint: [20, 21.5)
++     * then [21.5, 23) sum to the elapsed park time. */
++    test_flush_emit(true, &parked, 21.5);
++    TEST_ASSERT(parked.window_start == 21.5 && parked.park_start == 21.5 && parked.parked_ms == 0);
++    test_flush_emit(true, &parked, 23.0);
++    TEST_ASSERT(parked.window_start == 23.0 && parked.park_start == 23.0 && parked.parked_ms == 0);
++    /* log_batches off: no emit, no reset. */
++    test_flush_emit(false, &parked, 30.0);
++    TEST_ASSERT(parked.window_start == 23.0 && parked.park_start == 23.0);
++    /* Park end without a batch take folds the interval into parked_ms. */
++    server_decode_report_park_end(&parked, 30.0);
++    TEST_ASSERT(parked.park_start == 0 && parked.parked_ms == 7000.0);
++    /* The idle path then emits one line for the completed park time, then
++     * stays silent. */
++    test_flush_emit(true, &parked, 31.5);
++    TEST_ASSERT(parked.window_start == 31.5 && parked.parked_ms == 0 && parked.park_start == 0);
++    test_flush_emit(true, &parked, 33.0);
++    TEST_ASSERT(parked.window_start == 31.5 && parked.parked_ms == 0);
+ }
+ 
+ static void test_multimodal_disk_cache_prefix(void) {
+@@ -26830,6 +26998,23 @@ static void test_cancelled_progress_callback_is_inert(void) {
+     test_cancel_job_destroy(&j);
+ }
+ 
++static void test_prefill_display_cadence(void) {
++    /* First display line needs 512 tokens past the initial (zero) logged
++     * position; the gate then restarts from the last logged position, not
++     * from zero. */
++    TEST_ASSERT(!prefill_display_due(511, 0));
++    TEST_ASSERT(prefill_display_due(512, 0));
++    TEST_ASSERT(!prefill_display_due(1000, 512));
++    TEST_ASSERT(prefill_display_due(1024, 512));
++    /* Synthetic per-layer display sequence for a 2944-token chunk (events
++     * every 64 tokens): exactly one line per 512-token interval. */
++    int last = 0;
++    for (int pos = 64; pos <= 2944; pos += 64) {
++        if (prefill_display_due(pos, last)) last = pos;
++    }
++    TEST_ASSERT(last == 2560);
++}
++
+ static void test_cancel_server_init(server *s) {
+     memset(s, 0, sizeof(*s));
+     pthread_mutex_init(&s->mu, NULL);
+@@ -30905,6 +31090,7 @@ static void ds4_server_unit_tests_run(void) {
+     test_client_socket_nonblocking_flag();
+     test_client_disconnect_probe();
+     test_cancelled_progress_callback_is_inert();
++    test_prefill_display_cadence();
+     test_waiting_job_cancels_on_client_close();
+     test_cancel_unlinks_queued_jobs();
+     test_cancel_detaches_assigned_job();
+-- 
+2.54.0 (Apple Git-157)
+

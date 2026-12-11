@@ -1,0 +1,280 @@
+From b217ab2122887a78a80f974657a7069c817a3fe7 Mon Sep 17 00:00:00 2001
+From: ds4 <ds4@local>
+Date: Thu, 10 Dec 2026 19:20:25 +1100
+Subject: [PATCH] feat: bound the decode gap during prefill
+
+In phase schedulers with active decodes, cap the prefill quantum at
+DS4_ACTIVE_DECODE_PREFILL_QUANTUM (default 1024, accepted 256-4096) so a
+prefill does not hold the executor for a full engine-sized chunk, and give
+the decode worker a bounded grace (DS4_PREFILL_DECODE_GRACE_MS, default
+250, accepted 0-1000, 0 disables) after each prefill chunk before the next
+chunk enters. The grace releases early when every active decode finishes.
+With no active decodes the engine-cap behavior is preserved.
+---
+ docs/SERVER.md |  16 ++++---
+ ds4_server.c   | 120 ++++++++++++++++++++++++++++++++++++++++++++++---
+ 2 files changed, 124 insertions(+), 12 deletions(-)
+
+diff --git a/docs/SERVER.md b/docs/SERVER.md
+index 283aa6e9b..667190fe2 100644
+--- a/docs/SERVER.md
++++ b/docs/SERVER.md
+@@ -147,11 +147,17 @@ batch and lets prefill take over. Exclusive lets decode run during gaps
+ when no prefill is ready, and the next ready slice keeps its priority.
+ Set `DS4_SCHEDULER=polite` to give a waiting
+ prefill priority as soon as the current decode batch finishes. Decode
+-resumes once the prefill group drains. Long prefills can create gaps in
+-a token stream. Decode progress and batch-summary tokens-per-second
+-figures are wall-clock: they include prefill pauses. Every `decode batches`
+-line reports the in-window prefill-pause seconds as `paused_s`; while
+-decode is parked for a prefill phase the summary emits a zero-batch line
++resumes once the prefill group drains. While decodes are active, the
++prefill quantum is capped by `DS4_ACTIVE_DECODE_PREFILL_QUANTUM`
++(default 1024, accepted 256-4096), and each prefill chunk yields the
++model to the decode worker for `DS4_PREFILL_DECODE_GRACE_MS` (default
++250, accepted 0-1000; 0 disables the yield), released early if every
++active decode finishes. With no active decodes the engine's own prefill
++cap applies. Long prefills can create bounded gaps in a token stream.
++Decode progress and batch-summary tokens-per-second figures are
++wall-clock: they include prefill pauses. Every `decode batches` line
++reports the in-window prefill-pause seconds as `paused_s`; while decode
++is parked for a prefill phase the summary emits a zero-batch line
+ (`decode batches requests=[] batches=0 paused_s=X.XXX`) at most once per
+ second covering the parked interval. Prefill progress lines are emitted
+ during long chunks at regular intervals, at most one per 512 tokens, not
+diff --git a/ds4_server.c b/ds4_server.c
+index 04449b373..9ff0fe931 100644
+--- a/ds4_server.c
++++ b/ds4_server.c
+@@ -11082,6 +11082,10 @@ struct server {
+     /* Decode progress excludes prefill ownership periods. Protected by model_mu. */
+     double prefill_pause_started;
+     double prefill_pause_total;
++    /* Real-time end of the decode grace between prefill chunks: while it is
++     * in the future and generations run, the phase stays off the model so the
++     * decode worker gets the turn. Set in server_prefill_leave. model_mu. */
++    double decode_grace_until;
+     /* A bounded prefill quantum must hand the next model turn to an already
+      * active generator. Without an explicit handoff, the prefill worker can
+      * repeatedly reacquire model_mu before decode workers enqueue their next
+@@ -11090,6 +11094,8 @@ struct server {
+     int decode_pending;
+     int active_generations;
+     int mixed_prefill_quantum;
++    int active_decode_prefill_quantum; /* Cap on prefill quantum while decodes run. */
++    int prefill_decode_grace_ms; /* Decode grace between prefill chunks; 0 = none. */
+     int qwen_prefill_chunk;    /* Actual Qwen graph chunk, including its environment override. */
+     int last_prefill_slot;
+     int prefill_chunk_end;
+@@ -14058,6 +14064,11 @@ static void server_prepare_prefill_chunk_locked(server *s, const server_slot *sl
+ #define SERVER_EXCLUSIVE_PREFILL_WAIT_DEFAULT_MS 1500
+ #define SERVER_CONCURRENT_DEFAULT 4
+ #define SERVER_CHUNK_DEFAULT_STEPS 4
++#define SERVER_ACTIVE_DECODE_PREFILL_QUANTUM_DEFAULT 1024
++#define SERVER_ACTIVE_DECODE_PREFILL_QUANTUM_MIN 256
++#define SERVER_PREFILL_DECODE_GRACE_DEFAULT_MS 250
++/* A grace is meant to cover a few decode steps, not starve the next chunk. */
++#define SERVER_PREFILL_DECODE_GRACE_MAX_MS 1000
+ 
+ static int server_bounded_env(const char *value, int fallback, int maximum) {
+     maximum = maximum > 0 ? maximum : 1;
+@@ -14090,6 +14101,10 @@ static const char *server_scheduler_name(const server *s) {
+  * use the model while cohort members do disk or client I/O. */
+ static bool server_prefill_phase_ready_locked(const server *s, double now) {
+     if (!server_uses_prefill_phases(s)) return false;
++    /* Bounded decode grace: server_prefill_leave parks the phase here until
++     * the window expires so the decode worker runs between chunks. Every
++     * generation finishing releases the grace early; a zero window is inert. */
++    if (s->active_generations > 0 && now < s->decode_grace_until) return false;
+     if (s->scheduler == SERVER_SCHEDULER_POLITE && s->prefill_phase_active) return true;
+     for (int i = 0; i < s->slot_count; i++) {
+         const server_slot *slot = &s->slots[i];
+@@ -14188,9 +14203,12 @@ static bool server_prefill_enter(server *s, server_slot *slot, int *quantum) {
+ 
+     pthread_mutex_lock(&s->model_mu);
+     slot->prefill_waiting = true;
+-    double now = 0;
++    /* Real clock for both modes: exclusive consumes it for the wait deadline,
++     * and the decode-grace expiry in server_prefill_phase_ready_locked needs
++     * it in polite mode, whose slot loop otherwise short-circuits and whose
++     * wait has no timeout, so a time grace would never expire on a stale now. */
++    double now = now_sec();
+     if (s->scheduler == SERVER_SCHEDULER_EXCLUSIVE) {
+-        now = now_sec();
+         slot->prefill_wait_deadline = now + s->exclusive_wait_ms / 1000.0;
+     }
+     pthread_cond_broadcast(&s->model_cv);
+@@ -14213,7 +14231,7 @@ static bool server_prefill_enter(server *s, server_slot *slot, int *quantum) {
+         } else {
+             pthread_cond_wait(&s->model_cv, &s->model_mu);
+         }
+-        if (s->scheduler == SERVER_SCHEDULER_EXCLUSIVE) now = now_sec();
++        now = now_sec();
+     }
+     if (g_stop_requested || slot_job_cancelled(slot)) {
+         slot->prefill_waiting = false;
+@@ -14253,6 +14271,12 @@ static void server_prefill_leave(server *s) {
+     pthread_mutex_lock(&s->model_mu);
+     s->model_busy = false;
+     if (server_uses_prefill_phases(s)) {
++        /* Bounded decode grace between chunks: park the phase until the
++         * window expires so the decode worker gets the next model turns. A
++         * grace set after the final chunk is harmless: the slot proceeds to
++         * generation and at most one other prefill entry is deferred. */
++        if (s->active_generations > 0 && s->prefill_decode_grace_ms > 0)
++            s->decode_grace_until = now_sec() + s->prefill_decode_grace_ms / 1000.0;
+         pthread_cond_broadcast(&s->model_cv);
+         pthread_mutex_unlock(&s->model_mu);
+         return;
+@@ -14291,11 +14315,20 @@ static int server_prefill_quantum_for(const server *s,
+      * chunks vs 590 t/s in 4096-token chunks, and every partial chunk pays
+      * the same fixed MoE expert scan as a full one. */
+     const int cap = s->engine ? (int)ds4_engine_prefill_quantum(s->engine) : 0;
+-    return cap > 2048 ? cap : 2048;
++    int quantum = cap > 2048 ? cap : 2048;
++    /* While decodes run, phase-mode prefills must not hold the executor for a
++     * full engine-sized chunk. The quantum is later shared by
++     * server_share_prefill_quantum_locked, whose effective quantum is
++     * max(share, floor) with floor 1024 on GLM-5.3 and 256 otherwise,
++     * divided by the ready prefill count; a cap below the GLM-5.3 1024 floor
++     * is therefore ineffective on GLM-5.3. */
++    if (generation_active && server_uses_prefill_phases(s) &&
++        quantum > s->active_decode_prefill_quantum)
++        quantum = s->active_decode_prefill_quantum;
++    return quantum;
+ }
+ 
+ static int server_prefill_quantum(server *s) {
+-    if (server_uses_prefill_phases(s)) return server_prefill_quantum_for(s, false);
+     pthread_mutex_lock(&s->model_mu);
+     bool generation_active = s->active_generations > 0;
+     pthread_mutex_unlock(&s->model_mu);
+@@ -15575,7 +15608,10 @@ static void *decode_worker_main(void *arg) {
+             }
+         }
+ 
+-        while (server_decode_blocked_locked(s, s->scheduler == SERVER_SCHEDULER_EXCLUSIVE ? now_sec() : 0)) {
++        /* Real clock for both modes: the decode-grace window in
++         * server_prefill_phase_ready_locked expires by wall time, so a now=0
++         * polite convention would hold the worker here for the whole phase. */
++        while (server_decode_blocked_locked(s, now_sec())) {
+             server_decode_report_park_start(&report, now_sec());
+             buf yield_line = {0};
+             const bool yield_due = server_log_prefill_yield_locked(s, &yield_line);
+@@ -19084,6 +19120,23 @@ int main(int argc, char **argv) {
+         getenv("DS4_TG_CHUNK_STEPS"), SERVER_CHUNK_DEFAULT_STEPS, cfg.batched_sessions - 1);
+     const int prefill_chunk_steps = server_bounded_env(
+         getenv("DS4_PP_CHUNK_STEPS"), SERVER_CHUNK_DEFAULT_STEPS, cfg.batched_sessions - 1);
++    /* Prefill quantum cap while decodes are active; 256 is the smallest
++     * share server_share_prefill_quantum_locked can hand out, below which a
++     * cap would be a no-op. */
++    int active_decode_prefill_quantum = server_bounded_env(
++        getenv("DS4_ACTIVE_DECODE_PREFILL_QUANTUM"),
++        SERVER_ACTIVE_DECODE_PREFILL_QUANTUM_DEFAULT, 4096);
++    if (active_decode_prefill_quantum < SERVER_ACTIVE_DECODE_PREFILL_QUANTUM_MIN)
++        active_decode_prefill_quantum = SERVER_ACTIVE_DECODE_PREFILL_QUANTUM_MIN;
++    /* Decode grace between prefill chunks; 0 keeps the old no-grace behavior.
++     * server_bounded_env floors 0 to 1, so the disable value is special-cased. */
++    const char *decode_grace_ms_env = getenv("DS4_PREFILL_DECODE_GRACE_MS");
++    int prefill_decode_grace_ms = SERVER_PREFILL_DECODE_GRACE_DEFAULT_MS;
++    if (decode_grace_ms_env && decode_grace_ms_env[0])
++        prefill_decode_grace_ms = strcmp(decode_grace_ms_env, "0") == 0 ? 0
++            : server_bounded_env(decode_grace_ms_env,
++                                 SERVER_PREFILL_DECODE_GRACE_DEFAULT_MS,
++                                 SERVER_PREFILL_DECODE_GRACE_MAX_MS);
+     int embedding_input_cap;
+     if (!parse_embedding_input_cap(getenv("DS4_EMBEDDING_INPUT_CAP"),
+                                    &embedding_input_cap)) {
+@@ -19201,6 +19254,8 @@ int main(int argc, char **argv) {
+     s.qwen4_batch_mtp = cfg.engine.backend == DS4_BACKEND_METAL &&
+                        ds4_engine_is_qwen4(engine) && ds4_engine_mtp_draft_tokens(engine) > 1;
+     s.mixed_prefill_quantum = cfg.mixed_prefill_quantum;
++    s.active_decode_prefill_quantum = active_decode_prefill_quantum;
++    s.prefill_decode_grace_ms = prefill_decode_grace_ms;
+     s.last_prefill_slot = slot_count - 1;
+     s.prefill_chunk_end = slot_count - 1;
+     s.default_tokens = cfg.default_tokens;
+@@ -19524,6 +19579,26 @@ static void test_mixed_prefill_quantum_option(void) {
+     TEST_ASSERT(server_prefill_quantum_for(&s, true) == 2048);
+     s.mixed_prefill_quantum = defaults.mixed_prefill_quantum;
+     TEST_ASSERT(server_prefill_quantum_for(&s, true) == 128);
++
++    /* Phase mode caps the engine quantum (2048 with engine == NULL) at the
++     * active-decode cap only while generations run; idle keeps the engine cap. */
++    server ps = {.scheduler = SERVER_SCHEDULER_EXCLUSIVE,
++                 .active_decode_prefill_quantum = SERVER_ACTIVE_DECODE_PREFILL_QUANTUM_DEFAULT};
++    TEST_ASSERT(server_prefill_quantum_for(&ps, true) ==
++                SERVER_ACTIVE_DECODE_PREFILL_QUANTUM_DEFAULT);
++    TEST_ASSERT(server_prefill_quantum_for(&ps, false) == 2048);
++
++    /* server_prefill_quantum must pass generation_active in phase mode,
++     * reading active_generations under model_mu. */
++    server ws = {0};
++    ws.scheduler = SERVER_SCHEDULER_EXCLUSIVE;
++    ws.active_decode_prefill_quantum = SERVER_ACTIVE_DECODE_PREFILL_QUANTUM_DEFAULT;
++    ws.active_generations = 1;
++    pthread_mutex_init(&ws.model_mu, NULL);
++    TEST_ASSERT(server_prefill_quantum(&ws) == SERVER_ACTIVE_DECODE_PREFILL_QUANTUM_DEFAULT);
++    ws.active_generations = 0;
++    TEST_ASSERT(server_prefill_quantum(&ws) == 2048);
++    pthread_mutex_destroy(&ws.model_mu);
+ }
+ 
+ /* Reuse-aware slot routing: the probe must recognize every way a request
+@@ -20967,6 +21042,19 @@ static void test_scheduler_prefill_phases(server_scheduler mode, int exclusive_w
+             s.model_busy = false;
+             TEST_ASSERT(server_decode_blocked_locked(&s, now));
+             TEST_ASSERT(server_prefill_can_enter_locked(&s, &slots[2], now));
++            /* Bounded decode grace: while generations run, a future window
++             * holds the phase off the model and defers the next entry; past
++             * the window the phase reclaims it. */
++            s.decode_grace_until = now + 1.0;
++            TEST_ASSERT(!server_decode_blocked_locked(&s, now));
++            TEST_ASSERT(!server_prefill_can_enter_locked(&s, &slots[2], now));
++            TEST_ASSERT(server_decode_blocked_locked(&s, now + 1.0));
++            TEST_ASSERT(server_prefill_can_enter_locked(&s, &slots[2], now + 1.0));
++            /* Every decode finishing mid-window releases the grace early. */
++            s.active_generations = 0;
++            TEST_ASSERT(server_decode_blocked_locked(&s, now));
++            s.active_generations = 2;
++            s.decode_grace_until = 0;
+         }
+         pthread_cond_broadcast(&s.model_cv);
+         clock_gettime(CLOCK_REALTIME, &deadline);
+@@ -21072,7 +21160,9 @@ static void test_exclusive_prefill_wait_expires(void) {
+ }
+ 
+ static void test_polite_yield_when_decode_arrives_during_prefill(void) {
+-    server s = {.scheduler = SERVER_SCHEDULER_POLITE, .prefill_phase_active = true};
++    server_slot slot = {.id = 0, .prefill_waiting = true};
++    server s = {.slots = &slot, .slot_count = 1, .last_prefill_slot = 0,
++                .scheduler = SERVER_SCHEDULER_POLITE, .prefill_phase_active = true};
+     buf line = {0};
+     if (server_log_prefill_yield_locked(&s, &line)) server_log(DS4_LOG_PREFILL, "%s", line.ptr);
+     buf_free(&line);
+@@ -21084,6 +21174,22 @@ static void test_polite_yield_when_decode_arrives_during_prefill(void) {
+     TEST_ASSERT(s.prefill_yield_logged);
+     server_prefill_pause_end_locked(&s);
+     TEST_ASSERT(!s.prefill_yield_logged);
++
++    /* Bounded decode grace: with a generation active, a future window blocks
++     * decode and defers prefill entry; past the window the phase reclaims the
++     * model; every decode finishing mid-window releases the grace early. A
++     * zero window keeps the old behavior, including at the polite now=0. */
++    s.active_generations = 1;
++    s.decode_grace_until = 100.0;
++    TEST_ASSERT(!server_decode_blocked_locked(&s, 99.0));
++    TEST_ASSERT(!server_prefill_can_enter_locked(&s, &slot, 99.0));
++    TEST_ASSERT(server_decode_blocked_locked(&s, 100.0));
++    TEST_ASSERT(server_prefill_can_enter_locked(&s, &slot, 100.0));
++    s.active_generations = 0;
++    TEST_ASSERT(server_decode_blocked_locked(&s, 99.0));
++    s.active_generations = 1;
++    s.decode_grace_until = 0;
++    TEST_ASSERT(server_decode_blocked_locked(&s, 0));
+ }
+ 
+ /* Mirror the worker's two-phase flush: build, then emit outside the lock. */
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="panda-modding-logo.png" alt="PANDA!" width="400">
+</p>
+
 # Experimental build recipe
 
 See [AGENTS.md](AGENTS.md) for PR-status, review-document, and patch-maintenance
@@ -5,7 +9,7 @@ rules.
 
 This directory rebuilds the Edge code tree from upstream `main`. The audited
 base is `807d81ac` (see the full SHA in `series.json`), fetched on
-9 December 2026. The 20 steps carry the remaining Edge changes, including the
+9 December 2026. The 21 steps carry the remaining Edge changes, including the
 updated PR #1328, disk cache work from #1322, #1323 and #1343, the adapted
 model-free gate from #1312, native embeddings, the vision batch client, and
 the server schedulers and dashboard. See [the rebase review](ACTIVE_PR_AUDIT.md#9-december-2026-edge-update)
@@ -63,7 +67,15 @@ batched requests in queue, progress, and optional batch timing logs.
 
 Patch 0018 serves a performance dashboard at `/dashboard` on the DS4
 server port. It charts slot occupancy, requests, and PP/TG throughput, and
-shows per-slot PP, TG, and time to first token, including a recent completion history.
+shows per-slot PP, TG, and time to first token, including a recent completion
+history. Tile and axis values render compact: 1, 10, 100, 10k, 100k, 1.1m,
+1.2m. Each request summary records the measured queue-to-finish `duration`,
+and `/dashboard/stats` gains the disk KV store's live state when
+`--kv-disk-dir` is set: `kv_enabled`, the store path and budget, the in-memory
+index snapshot, and cumulative activity counters; with no store configured
+only `kv_enabled:false` is emitted and the other keys are absent, not zero.
+A model-free stats driver renders the `/dashboard/stats` JSON for the unit
+tests.
 
 Patch 0019 carries Edge's tracked rolling-context research notes and local
 ignore entries, and makes the vision batch client executable.
@@ -71,6 +83,39 @@ ignore entries, and makes the vision batch client executable.
 Patch 0020 gives Qwen an open tool call up to 24 retries when it samples a
 model stop token. Explicit stop sequences and output limits still apply.
 The final tree pin matches Edge outside this recipe directory.
+
+Patch 0021 caps concurrent in-flight generation requests (chat, responses,
+completions and messages; `/v1/embeddings` is exempt) with a request
+admission gate. `DS4_MAX_REQUEST_GATE=N` is clamped to the resident slot
+count, and an invalid value exits 2. `DS4_MAX_REQUEST_GATE_POLICY` sets the
+treatment of parked requests: `reject` answers 429 with a `Retry-After`
+derived from completed-request durations and an API-aware body; `delay`
+sends streaming requests the SSE headers and `:` comment keepalives while
+they park, while non-streaming requests wait server-side and show up in the
+log and dashboard only; `silent` sends no client-visible bytes until
+admitted.
+
+Patch 0022 exposes the request admission gate's live counters on
+`/dashboard/stats` while the gate is enabled: `gate_limit`, `gate_in_flight`,
+`gate_waiting`, `gate_rejected`, and `gate_max_wait_ms`. With the gate
+disabled the keys are absent, not zero.
+
+Patch 0023 makes the server logs report real numbers: decode progress and
+batch-summary tokens-per-second are wall-clock and include prefill pauses.
+Every `decode batches` line reports the in-window prefill-pause seconds
+(`paused_s`), and a decode parked by a prefill phase emits a zero-batch line
+for the parked interval at most once per second. Long prefill chunks log
+progress lines mid-chunk (at most one per 512 tokens). The prefill-yield and
+batch-summary lines are written to stderr only after `model_mu` is released.
+
+Patch 0024 bounds the decode gap during prefill: while decodes are active,
+the phase schedulers cap the prefill quantum at
+`DS4_ACTIVE_DECODE_PREFILL_QUANTUM` (default 1024, accepted 256-4096), and a
+bounded decode grace `DS4_PREFILL_DECODE_GRACE_MS` (default 250, accepted
+0-1000; 0 disables it) lets the decode worker run after each prefill chunk,
+before the next chunk enters. The grace releases early when every active
+decode finishes. With no active decodes the engine's own prefill cap is
+preserved.
 
 Run the maintenance check from a checkout containing this directory:
 
