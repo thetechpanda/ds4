@@ -1,22 +1,5 @@
-From d4d5ef52e073f7fb55adc8ff642cd66d8b56054d Mon Sep 17 00:00:00 2001
-From: ds4 <ds4@local>
-Date: Thu, 10 Dec 2026 19:18:53 +1100
-Subject: [PATCH] feat: report real decode numbers and visible prefill pauses
-
-Decode progress and batch-summary tokens-per-second are wall-clock: they
-include prefill pauses instead of excluding them. Every decode batches
-line reports the in-window prefill-pause seconds (paused_s), and a parked
-decode emits a zero-batch line for the parked interval at most once per
-second. Long prefill chunks log progress lines mid-chunk (at most one per
-512 tokens) instead of only at completion. The prefill-yield and batch
-summary lines are written to stderr only after model_mu is released.
----
- docs/SERVER.md |  13 ++-
- ds4_server.c   | 290 ++++++++++++++++++++++++++++++++++++++++---------
- 2 files changed, 248 insertions(+), 55 deletions(-)
-
 diff --git a/docs/SERVER.md b/docs/SERVER.md
-index fc4750c7..283aa6e9 100644
+index f05b13909612d04c9dff44df789c47219039f05a..7f2864620410498f8f1ae21a607c0c10fa2e83c3 100644
 --- a/docs/SERVER.md
 +++ b/docs/SERVER.md
 @@ -148,8 +148,14 @@ when no prefill is ready, and the next ready slice keeps its priority.
@@ -47,7 +30,7 @@ index fc4750c7..283aa6e9 100644
  batches are logged immediately.
  
 diff --git a/ds4_server.c b/ds4_server.c
-index 96fc800f..04449b37 100644
+index 96fc800fd43771c6492d9db42b9c002b8d5c9484..04449b3736d221463bf3128717466f56ebc967e1 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
 @@ -13748,6 +13748,10 @@ typedef struct {
@@ -516,6 +499,3 @@ index 96fc800f..04449b37 100644
      test_waiting_job_cancels_on_client_close();
      test_cancel_unlinks_queued_jobs();
      test_cancel_detaches_assigned_job();
--- 
-2.54.0 (Apple Git-157)
-

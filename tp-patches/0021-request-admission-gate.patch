@@ -1,5 +1,5 @@
 diff --git a/QA_BEFORE_RELEASES.md b/QA_BEFORE_RELEASES.md
-index 94b79a9..a84ad88 100644
+index 94b79a97239090bc3586d877c56191b177cd5267..a84ad880516822a1fca0115943af38d8f228dd33 100644
 --- a/QA_BEFORE_RELEASES.md
 +++ b/QA_BEFORE_RELEASES.md
 @@ -1197,6 +1197,33 @@ output budget and stop reason before blaming inference, parsing or memory.
@@ -37,7 +37,7 @@ index 94b79a9..a84ad88 100644
  
  The agent is the most stateful component.  Test it manually, not only by build.
 diff --git a/docs/SERVER.md b/docs/SERVER.md
-index 25a7211..fc4750c 100644
+index 9e39093daf55176783aee848df0025a933fa3df4..f05b13909612d04c9dff44df789c47219039f05a 100644
 --- a/docs/SERVER.md
 +++ b/docs/SERVER.md
 @@ -172,6 +172,23 @@ slot count. Both chunk sizes are silently clamped from one through one
@@ -65,7 +65,7 @@ index 25a7211..fc4750c 100644
  resident session. The request ID also identifies the request in `--trace`.
  Queue messages show whether it is waiting for a slot or a prefill turn.
 diff --git a/ds4_help.c b/ds4_help.c
-index c6c1187..3bfd96d 100644
+index 9128b9bfbe7b9d77ca9e30bde5fd592a8af76dfe..d3da381177211b3bec050032e66a506865181bc4 100644
 --- a/ds4_help.c
 +++ b/ds4_help.c
 @@ -353,6 +353,8 @@ static void print_server_api(FILE *fp, const help_colors *c) {
@@ -78,7 +78,7 @@ index c6c1187..3bfd96d 100644
      para(fp, c, "Endpoints: /v1/chat/completions, /v1/responses, /v1/completions, and /v1/messages.");
      para(fp, c, "Model endpoint aliases include deepseek-v4-flash and deepseek-v4-pro; both serve the loaded GGUF.");
 diff --git a/ds4_server.c b/ds4_server.c
-index 1ac0511..6a16b7d 100644
+index 1ac0511dd986bb30268060b57bba1ee4a7a3fc41..6a16b7d172e1b19da80c51207fcfc160df106d2a 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
 @@ -17,6 +17,7 @@

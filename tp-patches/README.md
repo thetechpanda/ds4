@@ -8,8 +8,8 @@ See [AGENTS.md](AGENTS.md) for PR-status, review-document, and patch-maintenance
 rules.
 
 This directory rebuilds the Edge code tree from upstream `main`. The audited
-base is `807d81ac` (see the full SHA in `series.json`), fetched on
-9 December 2026. The 21 steps carry the remaining Edge changes, including the
+base is `68112aaa` (see the full SHA in `series.json`), fetched on
+12 December 2026. The 24 steps carry the remaining Edge changes, including the
 updated PR #1328, disk cache work from #1322, #1323 and #1343, the adapted
 model-free gate from #1312, native embeddings, the vision batch client, and
 the server schedulers and dashboard. See [the rebase review](ACTIVE_PR_AUDIT.md#9-december-2026-edge-update)
@@ -82,7 +82,8 @@ ignore entries, and makes the vision batch client executable.
 
 Patch 0020 gives Qwen an open tool call up to 24 retries when it samples a
 model stop token. Explicit stop sequences and output limits still apply.
-The final tree pin matches Edge outside this recipe directory.
+The final tree pin also includes recipe-only patches 0023 and 0024. The
+checked-in Edge server includes steps through 0022.
 
 Patch 0021 caps concurrent in-flight generation requests (chat, responses,
 completions and messages; `/v1/embeddings` is exempt) with a request

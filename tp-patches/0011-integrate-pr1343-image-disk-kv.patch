@@ -1,5 +1,5 @@
 diff --git a/Makefile b/Makefile
-index 40a7ce3ef10dab58e64ca022252b78e3f8d98ce3..611cbc7913ad967169300af6378fd81c411c4704 100644
+index 509f9749eb8d7ea301f0e7d025ca43a83ef75d2b..f6f562af6d068449c1700c34df3090800330889e 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -1393,10 +1393,10 @@ tests/test_sampling.o: tests/test_sampling.c ds4.h
@@ -54,10 +54,10 @@ index 9287e64e94c3db5ecdca31ac6b36df4354ef4d1f..28d614b873f45abf05ed6b172e4d361b
 +storage consumes additional memory per slot and is unsupported for
 +distributed sessions.
 diff --git a/docs/SERVER.md b/docs/SERVER.md
-index c998eeaef9db2bea90e77647f5f7190153ea365a..4b4980e67abad892e802e0868a36c1ad9778123b 100644
+index c1e2a71e307d98971fbdb15066b72b68d2b0b1ef..fd1984da556ace98c2979563d30046c4baac1f0c 100644
 --- a/docs/SERVER.md
 +++ b/docs/SERVER.md
-@@ -205,12 +205,20 @@ Disk caching saves useful prefixes across slot reuse and server restarts:
+@@ -207,12 +207,20 @@ Disk caching saves useful prefixes across slot reuse and server restarts:
  
  Clients can resend complete conversation histories. The server first tries
  the live token prefix, then compatible rendered-text prefixes from disk, and
@@ -82,10 +82,10 @@ index c998eeaef9db2bea90e77647f5f7190153ea365a..4b4980e67abad892e802e0868a36c1ad
  Defaults are intended to avoid saving fragile token boundaries. For unusual
  workloads, the controls are `--kv-cache-min-tokens`,
 diff --git a/ds4.c b/ds4.c
-index dca2a58f38d91ee34219bb1b3db4b7180ec0a3d2..ea629fc2c5bcc7bd306ed160266269219fcc9732 100644
+index e09c299faa01e6991c3c3e8881c681bb606431d4..c046a6a79a452fc909267bf8ac0c22e36b135faa 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -66480,6 +66480,13 @@ void ds4_session_payload_file_free(ds4_session_payload_file *payload) {
+@@ -66499,6 +66499,13 @@ void ds4_session_payload_file_free(ds4_session_payload_file *payload) {
      memset(payload, 0, sizeof(*payload));
  }
  
@@ -99,7 +99,7 @@ index dca2a58f38d91ee34219bb1b3db4b7180ec0a3d2..ea629fc2c5bcc7bd306ed16026626921
  int ds4_session_stage_payload(ds4_session *s, ds4_session_payload_file *out,
                                char *err, size_t errlen) {
      if (!out) {
-@@ -66492,6 +66499,16 @@ int ds4_session_stage_payload(ds4_session *s, ds4_session_payload_file *out,
+@@ -66511,6 +66518,16 @@ int ds4_session_stage_payload(ds4_session *s, ds4_session_payload_file *out,
          return 1;
      }
  
@@ -116,7 +116,7 @@ index dca2a58f38d91ee34219bb1b3db4b7180ec0a3d2..ea629fc2c5bcc7bd306ed16026626921
      char tmpl[] = "/tmp/ds4-session-payload.XXXXXX";
      int fd = mkstemp(tmpl);
      if (fd < 0) {
-@@ -67773,6 +67790,56 @@ int ds4_session_load_payload(ds4_session *s, FILE *fp, uint64_t payload_bytes, c
+@@ -67792,6 +67809,56 @@ int ds4_session_load_payload(ds4_session *s, FILE *fp, uint64_t payload_bytes, c
  #endif
  }
  
@@ -173,7 +173,7 @@ index dca2a58f38d91ee34219bb1b3db4b7180ec0a3d2..ea629fc2c5bcc7bd306ed16026626921
  int ds4_session_save_snapshot(ds4_session *s, ds4_session_snapshot *snap, char *err, size_t errlen) {
      if (!s || !snap) {
          payload_set_err(err, errlen, "invalid session snapshot save");
-@@ -76621,6 +76688,11 @@ static int ds4_prompt_append_deepseek4_vision(
+@@ -76651,6 +76718,11 @@ static int ds4_prompt_append_deepseek4_vision(
  }
  #endif
  
@@ -185,7 +185,7 @@ index dca2a58f38d91ee34219bb1b3db4b7180ec0a3d2..ea629fc2c5bcc7bd306ed16026626921
  int ds4_prompt_append_vision(
          ds4_engine *e,
          ds4_tokens *tokens,
-@@ -79723,6 +79795,45 @@ bool ds4_session_has_vision_state(const ds4_session *s) {
+@@ -79761,6 +79833,45 @@ bool ds4_session_has_vision_state(const ds4_session *s) {
      return s && (s->checkpoint_image_count != 0 || s->sync_image_count != 0);
  }
  
@@ -231,7 +231,7 @@ index dca2a58f38d91ee34219bb1b3db4b7180ec0a3d2..ea629fc2c5bcc7bd306ed16026626921
  size_t ds4_session_checkpoint_image_count(const ds4_session *s) {
      return (s && s->checkpoint_valid) ? s->checkpoint_image_count : 0;
  }
-@@ -80008,6 +80119,9 @@ int ds4_session_sync_multimodal(
+@@ -80046,6 +80157,9 @@ int ds4_session_sync_multimodal(
      s->graph.prefill_vision_spans = NULL;
      s->graph.prefill_vision_span_count = 0;
  #endif

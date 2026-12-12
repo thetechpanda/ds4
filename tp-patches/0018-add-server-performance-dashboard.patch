@@ -1,6 +1,6 @@
 diff --git a/dashboard/README.md b/dashboard/README.md
 new file mode 100644
-index 00000000..c288f4c7
+index 0000000000000000000000000000000000000000..c288f4c7d9fbe2c04ea9dd13d7220d15f6bd1c9e
 --- /dev/null
 +++ b/dashboard/README.md
 @@ -0,0 +1,38 @@
@@ -44,7 +44,7 @@ index 00000000..c288f4c7
 +corresponding measurements.
 diff --git a/dashboard/metrics.h b/dashboard/metrics.h
 new file mode 100644
-index 00000000..05a79b27
+index 0000000000000000000000000000000000000000..05a79b2719ff0eeaf2372d09bb54506340ba9114
 --- /dev/null
 +++ b/dashboard/metrics.h
 @@ -0,0 +1,54 @@
@@ -104,7 +104,7 @@ index 00000000..05a79b27
 +#endif
 diff --git a/dashboard/metrics.inc b/dashboard/metrics.inc
 new file mode 100644
-index 00000000..6838760f
+index 0000000000000000000000000000000000000000..6838760f0b603889b91261bbd21af71d7b90ecd3
 --- /dev/null
 +++ b/dashboard/metrics.inc
 @@ -0,0 +1,112 @@
@@ -222,7 +222,7 @@ index 00000000..6838760f
 +}
 diff --git a/dashboard/performance.inc b/dashboard/performance.inc
 new file mode 100644
-index 00000000..a6756ce4
+index 0000000000000000000000000000000000000000..a6756ce4d1847cce8fc62f8c4fc7e3b96a913551
 --- /dev/null
 +++ b/dashboard/performance.inc
 @@ -0,0 +1,411 @@
@@ -639,7 +639,7 @@ index 00000000..a6756ce4
 +"</html>\n"
 diff --git a/dashboard/routes.inc b/dashboard/routes.inc
 new file mode 100644
-index 00000000..8992e450
+index 0000000000000000000000000000000000000000..8992e450157bcd25458402e3f5cc6a478fd469dc
 --- /dev/null
 +++ b/dashboard/routes.inc
 @@ -0,0 +1,151 @@
@@ -795,10 +795,10 @@ index 00000000..8992e450
 +        goto done;
 +    }
 diff --git a/docs/SERVER.md b/docs/SERVER.md
-index 77e3a638..25a72115 100644
+index 89edbdb2240f52ddb4a151b33609e7a51957117e..9e39093daf55176783aee848df0025a933fa3df4 100644
 --- a/docs/SERVER.md
 +++ b/docs/SERVER.md
-@@ -253,6 +253,16 @@ Quantization variants may share compatible prefixes. Add
+@@ -255,6 +255,16 @@ Quantization variants may share compatible prefixes. Add
  Cache files contain prompt text and model state: treat the directory as
  private. It is disposable; stop the server before clearing it.
  
@@ -816,7 +816,7 @@ index 77e3a638..25a72115 100644
  
  For DeepSeek, the server preserves sampled DSML tool blocks and assigns
 diff --git a/ds4_kvstore.c b/ds4_kvstore.c
-index ecf369e5..0abaf9e4 100644
+index ecf369e5de353b09d594e97de8bb0be616a76487..0abaf9e4a62eab1da93157346906532ff020480f 100644
 --- a/ds4_kvstore.c
 +++ b/ds4_kvstore.c
 @@ -688,6 +688,7 @@ bool ds4_kvstore_evict(ds4_kvstore *kc, const ds4_tokens *live,
@@ -884,7 +884,7 @@ index ecf369e5..0abaf9e4 100644
          ds4_kvstore_touch_file(path, hdr.hits + 1);
          kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
 diff --git a/ds4_kvstore.h b/ds4_kvstore.h
-index a1b828a6..4f7e9ac0 100644
+index a1b828a675d2f2da0b71559f5667a2b22395474c..4f7e9ac03fbdb5318ac8bc3022a8b6937e4a6372 100644
 --- a/ds4_kvstore.h
 +++ b/ds4_kvstore.h
 @@ -89,6 +89,17 @@ typedef struct {
@@ -906,7 +906,7 @@ index a1b828a6..4f7e9ac0 100644
      void *log_ud;
      void (*log)(void *ud, ds4_kvstore_log_type type, const char *msg);
 diff --git a/ds4_server.c b/ds4_server.c
-index bdaa974c..50cbdcdb 100644
+index bdaa974c6c7b3d073c930b3ce804c7dca85e8d1d..50cbdcdbf55c8aadbce3473e028185483c87e792 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
 @@ -10774,7 +10774,10 @@ typedef struct {

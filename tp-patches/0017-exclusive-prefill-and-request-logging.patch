@@ -1,5 +1,5 @@
 diff --git a/docs/SERVER.md b/docs/SERVER.md
-index 17e128fc130641c7b6b4b7ca916de9950d8cc6e5..77e3a638f327379b46eff0f382533fcdf6694bd6 100644
+index 32d3a097a10b62054c209f47c1dbfc5d59fa066c..89edbdb2240f52ddb4a151b33609e7a51957117e 100644
 --- a/docs/SERVER.md
 +++ b/docs/SERVER.md
 @@ -143,9 +143,11 @@ turns, and prefills use the idle prefill quantum. Set

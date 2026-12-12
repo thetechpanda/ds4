@@ -1,5 +1,5 @@
 diff --git a/ds4_help.c b/ds4_help.c
-index bd713a461c9b8b4e4f2993b2ff285a51053d024c..c6c11870aed7651c11e740b8c623dbf6891617d8 100644
+index 2e3cff63dad1f4b46fe3bfb0c1807a747b5008ba..9128b9bfbe7b9d77ca9e30bde5fd592a8af76dfe 100644
 --- a/ds4_help.c
 +++ b/ds4_help.c
 @@ -375,6 +375,7 @@ static void print_kv_cache(FILE *fp, const help_colors *c) {

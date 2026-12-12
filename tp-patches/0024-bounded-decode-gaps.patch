@@ -1,22 +1,5 @@
-From b217ab2122887a78a80f974657a7069c817a3fe7 Mon Sep 17 00:00:00 2001
-From: ds4 <ds4@local>
-Date: Thu, 10 Dec 2026 19:20:25 +1100
-Subject: [PATCH] feat: bound the decode gap during prefill
-
-In phase schedulers with active decodes, cap the prefill quantum at
-DS4_ACTIVE_DECODE_PREFILL_QUANTUM (default 1024, accepted 256-4096) so a
-prefill does not hold the executor for a full engine-sized chunk, and give
-the decode worker a bounded grace (DS4_PREFILL_DECODE_GRACE_MS, default
-250, accepted 0-1000, 0 disables) after each prefill chunk before the next
-chunk enters. The grace releases early when every active decode finishes.
-With no active decodes the engine-cap behavior is preserved.
----
- docs/SERVER.md |  16 ++++---
- ds4_server.c   | 120 ++++++++++++++++++++++++++++++++++++++++++++++---
- 2 files changed, 124 insertions(+), 12 deletions(-)
-
 diff --git a/docs/SERVER.md b/docs/SERVER.md
-index 283aa6e9b..667190fe2 100644
+index 7f2864620410498f8f1ae21a607c0c10fa2e83c3..65e4444af533797921b187adabfd1e16e775710d 100644
 --- a/docs/SERVER.md
 +++ b/docs/SERVER.md
 @@ -147,11 +147,17 @@ batch and lets prefill take over. Exclusive lets decode run during gaps
@@ -43,7 +26,7 @@ index 283aa6e9b..667190fe2 100644
  second covering the parked interval. Prefill progress lines are emitted
  during long chunks at regular intervals, at most one per 512 tokens, not
 diff --git a/ds4_server.c b/ds4_server.c
-index 04449b373..9ff0fe931 100644
+index 04449b3736d221463bf3128717466f56ebc967e1..9ff0fe931f1a13b5f286030ff95fa5d300c97de5 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
 @@ -11082,6 +11082,10 @@ struct server {
@@ -275,6 +258,3 @@ index 04449b373..9ff0fe931 100644
  }
  
  /* Mirror the worker's two-phase flush: build, then emit outside the lock. */
--- 
-2.54.0 (Apple Git-157)
-

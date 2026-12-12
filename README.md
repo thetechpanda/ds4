@@ -11,7 +11,7 @@ a small native inference engine optimized first for
 and additionally **GLM 5.2 and 5.3**, **GLM 5.3 Flash** and
 **DeepSeek V4 PRO**, and **Qwen3.8 Flash Next** (Metal, CUDA and ROCm on Strix Halo).
 If you want a smaller model that answers quickly, we also support
-**Qwen4-35B-A3B** for text on Metal, CUDA and ROCm.
+**Qwen4-35B-A3B** for text and images on Metal, CUDA and ROCm.
 The code is self-contained and
 deliberately narrow, not a general GGUF runner: you need to use the
 GGUF files the project produces, that are part of the project
@@ -33,22 +33,21 @@ dated, reproducible recipe that rebuilds the Edge code tree from upstream
 pinned by hash, so anyone can re-derive the exact tree, and the maintenance
 check (`python3 tp-patches/maintain.py`) proves the recipe still applies
 after upstream moves. The chain applies to upstream `main` checked out at
-that base head — the 21 local patches apply in numeric order with `git apply`,
+that base head — the 23 local patches apply in numeric order with `git apply`,
 step 2 is the pinned upstream PR #1328 range (`b3f50180ec2c7324892be1f50bc83555ccb8d5e7`
 to `2d48e3b7e1655d3787e099577d907a154f15fd88`), and `python3 tp-patches/maintain.py
 --offline` re-applies the whole chain from `main`, enforcing every pin while
 `main` is at that head.
 
-### Current recipe, audited 9 December 2026
+### Current recipe, rebased 12 December 2026
 
 |                     |                                                                                                                                                                                                                                                               |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Base head           | upstream `main` at `807d81acad0eef16bf07fd2b15bc2c502b68e5e3` (fetched 9 December 2026)                                                                                                                                                                       |
-| Steps               | 22: 21 local patches + 1 remote PR step                                                                                                                                                                                                                       |
-| Patch volume        | 1.6 MB, roughly +20,700 / −3,200 lines                                                                                                                                                                                                                        |
+| Base head           | upstream `main` at `68112aaa8e8edefd8657d7f7a648c8f98666ed12` (fetched 12 December 2026)                                                                                                                                                                       |
+| Steps               | 24 steps (23 local patches and 1 remote PR step)                                                                                                                                                                                                                       |
 | Tracked PRs         | [#1312](https://github.com/antirez/ds4/pull/1312), [#1322](https://github.com/antirez/ds4/pull/1322), [#1323](https://github.com/antirez/ds4/pull/1323), [#1328](https://github.com/antirez/ds4/pull/1328), [#1343](https://github.com/antirez/ds4/pull/1343) |
 | Local fixes carried | 26, each recorded with its commit in `series.json`                                                                                                                                                                                                            |
-| Final tree pin      | `710c503a`                                                                                                                                                                                                                                                    |
+| Final tree pin      | `6180614d`                                                                                                                                                                                                                                                    |
 | Archived recipes    | 31 October and 9 November 2026, in `tp-patches/archive/`                                                                                                                                                                                                      |
 
 This round carries the Qwen Metal streaming overlap (#1328), image disk KV
@@ -58,6 +57,10 @@ schedulers, the performance dashboard, and Qwen's premature tool-call stop
 recovery. The newest steps are the **request admission gate** (patch 0021:
 4 files, +910/−5, 14 new unit tests) and its dashboard counters (patch 0022:
 2 files, +84, exposing the gate's live state on `/dashboard/stats`).
+
+Patches 0023 and 0024 apply in the rebuilt tree and cover wall-clock decode
+logging and bounded prefill gaps. The checked-in server includes steps through
+0022.
 
 ### What each patch does
 
@@ -83,6 +86,8 @@ recovery. The newest steps are the **request admission gate** (patch 0021:
 - `0020` recover-qwen-tool-call-stop — Retry a bounded number of premature Qwen model stop tokens in an open tool call while honoring client stops
 - `0021` request-admission-gate — Cap concurrent in-flight generation requests with a request admission gate (reject/delay/silent policies)
 - `0022` dashboard-request-gate-fields — Expose the request admission gate counters on /dashboard/stats
+- `0023` report-real-decode-numbers — Report wall-clock decode throughput and prefill pauses
+- `0024` bounded-decode-gaps — Give active decodes a bounded turn between prefill chunks
 
 ### Request admission gate
 
@@ -292,11 +297,12 @@ Add `--mtp` for speculative decoding. The larger
 with `./download_model.sh qwen38-vision` and pass it with `--vision`.
 See [Qwen setup](docs/QWEN38_FLASH_NEXT.md) for details.
 
-With **Qwen4-35B-A3B** we keep just the routed experts at 4 bits. The n-gram
-table takes up 38 GiB of the 61 GiB GGUF, but you can leave it on the SSD.
-That's how we ran it on the three machines we used for development. We fed
-it the first 8,192 tokens of _I promessi sposi_ and let it write another 96.
-We used greedy decoding and a warm disk cache. Speeds are in tokens/s.
+In the Q4 version of **Qwen4-35B-A3B** only the routed experts are quantized.
+The n-gram table takes up 38 GiB of the 62 GiB GGUF, but you can leave it
+on the SSD. That's how we ran Q4 on the three machines we used for
+development. We fed it the first 8,192 tokens of *I promessi sposi* and let
+it write another 96. We used greedy decoding and a warm disk cache.
+Speeds are in tokens/s.
 
 | Machine                          | Read the prompt | Generate | Generate with `--mtp` |
 | -------------------------------- | --------------: | -------: | --------------------: |
@@ -312,8 +318,22 @@ We used greedy decoding and a warm disk cache. Speeds are in tokens/s.
 How much `--mtp` helps depends on the text. When we tried 1,024 tokens
 of C from Redis, the Mac went from 71 to 105 tokens/s, the Spark from
 36 to 50 and Gorgon from 26 to 38.
-See the [Qwen4 guide](docs/QWEN4_35B.md) for other prompt lengths, the
-draft settings and the original BF16 model.
+
+If you want to keep the routed experts in BF16 too, download the
+unquantized model (105.91 GiB). You can still leave the n-grams on the SSD.
+
+```sh
+./download_model.sh qwen4-35b-bf16
+./ds4 -m gguf/Qwen4-35B-A3B-BF16.gguf
+```
+
+Both files include Qwen's BF16 vision encoder. Once you get the prompt,
+try `/read image.png`. If you already downloaded the text-only version,
+run the same download command again. It checks the file and downloads
+just the extra 861 MiB.
+
+See the [Qwen4 guide](docs/QWEN4_35B.md) for memory requirements, more
+benchmarks and a comparison of the two models.
 
 Speculative decoding is opt-in. GLM and Qwen use `--mtp`. V4 Flash DSpark
 needs a matching support GGUF. Qwen4-35B uses exact sampling automatically.

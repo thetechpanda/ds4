@@ -1,8 +1,8 @@
 diff --git a/ds4.c b/ds4.c
-index a30b37ff2560f900edcc597a256a37912e0ad09a..cc2d73f40e8a3f05e6f481bcd0b7b14b52130e26 100644
+index e31883459a19af93d7ff57d5d23303e0df39b182..e680fef17ac6f8e6f9f79cc9ad75d9a95bd5bd8e 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -43723,6 +43723,18 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
+@@ -43742,6 +43742,18 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
      const bool queue_layers = !g->imatrix &&
          !getenv(g->tp_world == 2 ? "DS4_METAL_DISABLE_V41_TP_DECODE_QUEUE"
                                   : "DS4_METAL_DISABLE_V41_DECODE_QUEUE");
@@ -21,7 +21,7 @@ index a30b37ff2560f900edcc597a256a37912e0ad09a..cc2d73f40e8a3f05e6f481bcd0b7b14b
      for (uint32_t il = 0; ok && il < DS4_N_LAYER; il++) {
          const ds4_layer_weights *l = &w->layer[il];
          if (layer_resident)
-@@ -43747,6 +43759,8 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
+@@ -43766,6 +43778,8 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
          g->engram_rows = engram_input;
          const bool drain = !queue_layers ||
              (!whole_token && (il == 13 || il + 1u == DS4_N_LAYER));
@@ -30,7 +30,7 @@ index a30b37ff2560f900edcc597a256a37912e0ad09a..cc2d73f40e8a3f05e6f481bcd0b7b14b
          if (drain && !ds4_gpu_end_commands()) ok = false;
          /* Commit the queued layer without waiting so the GPU starts it while
           * the CPU encodes the next one: 21.6 -> 23.1 t/s on top of the queue
-@@ -43777,10 +43791,15 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
+@@ -43796,10 +43810,15 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
          ok = ds41_graph_logits(g, m, w, logits);
          logits = NULL;
      }
