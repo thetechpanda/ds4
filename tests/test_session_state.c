@@ -867,6 +867,123 @@ static void test_glm_mixed_ssd_prefill(void) {
     free(g);
     g_ds4_shape = saved_shape;
 }
+
+/* Greedy Mistral 5 GPU decode keeps only the winning token on the host. */
+static void m5_greedy_row(ds4_session *s, uint32_t rows, int winner) {
+    memset(s->logits, 0, DS4_N_VOCAB * sizeof(float));
+    s->logits[9] = 42;
+    s->m5_graph.mtp_h_rows = rows;
+    s->m5_argmax_tok = winner;
+    s->m5_argmax_valid = true;
+}
+
+static void test_mistral5_greedy_logits(void) {
+    const ds4_shape saved = g_ds4_shape;
+    g_ds4_shape = DS4_SHAPE_MISTRAL5_MINI;
+    assert(ds4_gpu_init());
+    const int v = DS4_N_VOCAB, eos = 2;
+    const size_t bytes = (size_t)v * sizeof(float);
+    ds4_session *s = calloc(1, sizeof(*s));
+    float *rows = calloc(2u * (size_t)v, sizeof(float));
+    assert(s && rows);
+    s->engine = calloc(1, sizeof(*s->engine));
+    s->logits = malloc(bytes);
+    s->m5_graph.logits = ds4_gpu_tensor_alloc(2u * bytes);
+    assert(s->engine && s->logits && s->m5_graph.logits);
+    s->m5_graph.logit_rows_cap = 2;
+    s->engine->vocab.eos_id = eos;
+    s->engine->vocab.endoftext_id = -1;
+    s->checkpoint_valid = s->m5_graph_ready = true;
+    rows[eos] = rows[v + eos] = 10;
+    rows[7] = 9;
+    rows[v + 8] = 9;
+    assert(ds4_gpu_tensor_write(s->m5_graph.logits, 0, rows, 2u * bytes));
+
+    /* No MTP, rejected draft, accepted draft. Only the last uses row 1. */
+    for (int n = 0; n <= 2; n++) {
+        const int runner = n == 2 ? 8 : 7;
+        m5_greedy_row(s, (uint32_t)n, eos);
+        assert(ds4_session_argmax_excluding(s, 7) == eos);
+        assert(s->m5_argmax_valid && s->logits[9] == 42);
+        assert(ds4_session_argmax_ignoring_eos(s, DS4_THINK_NONE) == runner);
+        assert(!s->m5_argmax_valid && s->logits[runner] == 9);
+        m5_greedy_row(s, (uint32_t)n, eos);
+        assert(ds4_session_argmax_excluding(s, eos) == runner);
+    }
+
+    ds4_token_score scores[2];
+    m5_greedy_row(s, 2, eos);
+    assert(ds4_session_top_logprobs(s, scores, 2) == 2);
+    assert(scores[0].id == eos && scores[1].id == 8);
+    m5_greedy_row(s, 1, eos);
+    assert(ds4_session_token_logprob(s, 7, scores) && scores[0].logit == 9);
+    m5_greedy_row(s, 2, eos);
+    assert(ds4_session_copy_logits(s, rows, v) == v);
+    /* Row 1 has token 8 at 9; row 0 has token 7 at 9. */
+    assert(rows[eos] == 10 && rows[8] == 9 && rows[7] == 0);
+    uint64_t rng = 1;
+    m5_greedy_row(s, 1, eos);
+    assert(ds4_session_sample(s, 1, 1, 1, 0, &rng) == eos);
+
+    rows[eos] = 0;
+    rows[7] = 8;
+    assert(ds4_gpu_tensor_write(s->m5_graph.logits, 0, rows, bytes));
+    m5_greedy_row(s, 1, 8);
+    assert(ds4_session_argmax_ignoring_eos(s, DS4_THINK_NONE) == 8);
+    assert(s->m5_argmax_valid && s->logits[9] == 42);
+    ds4_session_begin_sampling(s, 2);
+    ds4_session_note_output(s, 8);
+    assert(ds4_session_argmax_ignoring_eos(s, DS4_THINK_NONE) == 7);
+    m5_greedy_row(s, 1, 8);
+    assert(ds4_session_sample(s, 0, 0, 1, 0, &rng) == 7);
+    ds4_session_begin_sampling(s, 0);
+
+    s->ctx_size = 8;
+    s->m5_graph.pos = 1;
+    ds4_tokens_push(&s->checkpoint, 1);
+    char err[128];
+    m5_greedy_row(s, 1, 8);
+    assert(ds4_session_sync(s, &s->checkpoint, err, sizeof(err)) == 0);
+    assert(ds4_session_argmax(s) == 8);
+    /* A snapshot stores the committed row, and load drops the winner. */
+    s->m5_graph.ctx_cap = 8;
+    FILE *fp = tmpfile();
+    m5_greedy_row(s, 2, eos);
+    assert(fp && ds4_session_save_payload(s, fp, err, sizeof(err)) == 0);
+    assert(!s->m5_argmax_valid && s->logits[8] == 9);
+    const long payload_bytes = ftell(fp);
+    rewind(fp);
+    m5_greedy_row(s, 1, 7);
+    assert(ds4_session_load_payload(s, fp, (uint64_t)payload_bytes, err, sizeof(err)) == 0);
+    assert(!s->m5_argmax_valid && ds4_session_argmax(s) == eos);
+    fclose(fp);
+    m5_greedy_row(s, 1, 8);
+    ds4_gpu_tensor_free(s->m5_graph.logits);
+    s->m5_graph.logits = NULL;
+    assert(ds4_session_argmax_excluding(s, 8) == -1 && s->m5_argmax_valid);
+    assert(!s->checkpoint_valid);
+    s->checkpoint_valid = true;
+    assert(ds4_session_copy_logits(s, rows, v) == 0 && s->checkpoint_valid);
+    assert(ds4_session_set_logits(s, rows + v, v) == 0);
+    assert(!s->m5_argmax_valid && ds4_session_argmax(s) == eos);
+    /* A sync that has to evaluate drops the winner before the forward. */
+    ds4_tokens longer = {0};
+    ds4_tokens_push(&longer, 1);
+    ds4_tokens_push(&longer, 5);
+    m5_greedy_row(s, 1, 8);
+    assert(ds4_session_sync(s, &longer, err, sizeof(err)) != 0 && !s->m5_argmax_valid);
+    ds4_tokens_free(&longer);
+
+    ds4_tokens_free(&s->checkpoint);
+    free(s->penalized_logits);
+    free(s->presence_bias);
+    free(s->logits);
+    free(s->engine);
+    free(s);
+    free(rows);
+    ds4_gpu_cleanup();
+    g_ds4_shape = saved;
+}
 #endif
 
 static void test_glm_spec_rollback(void) {
@@ -1240,6 +1357,7 @@ int main(void) {
     test_glm_mixed_ssd_prefill();
 #endif
     test_glm_spec_rollback();
+    test_mistral5_greedy_logits();
 #endif
 #if !defined(DS4_NO_GPU) && !defined(__APPLE__) && !defined(DS4_ROCM_BUILD)
     test_spark_dspark_policy();
