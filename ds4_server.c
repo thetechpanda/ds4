@@ -14238,6 +14238,7 @@ decode_again:
     int next_decode_log = 50;
     const char *stop_detail = max_tokens == room ? "context limit" : "output limit";
     int stop_token = -1;
+    bool mistral_end_committed = false;
     trace_event(s, trace_id, "prefill done; decode_max=%d ctx_room=%d", max_tokens, room);
     const double decode_t0 = now_sec();
     double last_decode_log_t = decode_t0;
@@ -14605,7 +14606,10 @@ decode_again:
                 live_kv_mistral_committed_end_token(j->req.model_syntax, finish,
                     stop_token, eos_token, ds4_session_tokens(slot->session),
                     ds4_session_checkpoint_valid(slot->session), block_start,
-                    toks, ntok, kept)) break;
+                    toks, ntok, kept)) {
+                mistral_end_committed = true;
+                break;
+            }
             int pos = block_start + kept;
             const double rewind_t0 = now_sec();
             trace_event(s, trace_id, "speculative boundary rewind: from=%d to=%d",
@@ -14620,6 +14624,19 @@ decode_again:
             }
         }
         if (stop_decode) break;
+    }
+    /* A visible Mistral checkpoint includes </s>. Ordinary sampling stops
+     * before evaluating EOS, while a speculative block may already own it. */
+    if (!mistral_end_committed && j->req.kind == REQ_CHAT &&
+        j->req.model_syntax == SERVER_MODEL_SYNTAX_MISTRAL5 &&
+        ds4_think_mode_enabled(j->req.think_mode) && !thinking.inside &&
+        !g_stop_requested && !job_cancelled(j) &&
+        live_kv_turn_needs_end_token(finish, stop_token, ds4_token_eos(s->engine))) {
+        char end_err[256] = {0};
+        mistral_end_committed = server_eval_token(s, slot, ds4_token_eos(s->engine),
+                                                  end_err, sizeof(end_err)) == 0;
+        if (!mistral_end_committed)
+            trace_event(s, trace_id, "Mistral checkpoint skipped: %s", end_err);
     }
     server_generation_leave(s);
 
@@ -14970,6 +14987,9 @@ decode_again:
         canonicalize_tool_checkpoint(s, slot, j, ctx_span, trace_id,
                                      parsed_content ? parsed_content : "",
                                      parsed_reasoning, &parsed_calls);
+        thinking_live_clear(s, slot);
+    } else if (j->req.model_syntax == SERVER_MODEL_SYNTAX_MISTRAL5 &&
+               (!mistral_end_committed || !ds4_session_checkpoint_valid(slot->session))) {
         thinking_live_clear(s, slot);
     } else if (mistral_tool_turn ||
                (!parsed_calls.len && should_remember_thinking_checkpoint(
@@ -18950,6 +18970,38 @@ static void test_mistral5_tool_round_trip(void) {
     free(marked.mistral.calls.v);
 }
 
+static void test_mistral5_committed_end_token(void) {
+    const int end = 129;
+    /* A two-row Mistral verify committed one visible token plus EOS. The
+     * EOS must stay in KV, but never becomes an emitted completion token. */
+    int ids[] = {10, 20, 30, end};
+    ds4_tokens live = {.v = ids, .len = 4, .cap = 4};
+    const int draft[] = {30, end};
+    TEST_ASSERT(live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
+        "stop", end, end, &live, true, 2, draft, 2, 1));
+    TEST_ASSERT(live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
+        "tool_calls", -1, end, &live, true, 2, draft, 2, 1));
+    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_QWEN,
+        "stop", end, end, &live, true, 2, draft, 2, 1));
+    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
+        "length", end, end, &live, true, 2, draft, 2, 1));
+    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
+        "stop", -1, end, &live, true, 2, draft, 2, 1));
+    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
+        "stop", end, end, &live, false, 2, draft, 2, 1));
+    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
+        "stop", end, end, &live, true, 2, draft, 2, 0));
+    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
+        "stop", end, end, &live, true, 1, draft, 2, 1));
+    ids[3] = end - 1;
+    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
+        "stop", end, end, &live, true, 2, draft, 2, 1));
+    ids[3] = end;
+    ids[2] = 31;
+    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
+        "stop", end, end, &live, true, 2, draft, 2, 1));
+}
+
 static void test_mistral5_chat_tool_visible_checkpoint(void) {
     server s = {0};
     pthread_mutex_init(&s.tool_mu, NULL);
@@ -18971,7 +19023,7 @@ static void test_mistral5_chat_tool_visible_checkpoint(void) {
                     "[TOOL_RESULTS]42[/TOOL_RESULTS][THINK]";
     slot_reuse hit = slot_probe_reuse_locked(&s, &slot, &r);
     TEST_ASSERT(hit.kind == REUSE_THINKING_VISIBLE);
-    /* Edge 0053 leaves the Mistral EOS in the live KV, so continue after it. */
+    /* The live checkpoint already includes EOS. Resume at the tool result. */
     TEST_ASSERT(!strcmp(r.prompt_text + hit.suffix_off,
                         "[TOOL_RESULTS]42[/TOOL_RESULTS][THINK]"));
 
@@ -23710,6 +23762,7 @@ static void ds4_server_unit_tests_run(void) {
     test_render_chat_prompt_text_renders_tools_before_system();
     test_render_glm_chat_prompt_text();
     test_mistral5_tool_round_trip();
+    test_mistral5_committed_end_token();
     test_mistral5_chat_tool_visible_checkpoint();
     test_render_qwen_chat_prompt_text();
     test_render_qwen_tool_round_trip();
