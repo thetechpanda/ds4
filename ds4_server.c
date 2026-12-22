@@ -12779,6 +12779,7 @@ static int kv_cache_find_text_prefix(kv_disk_cache *kc, const char *prompt_text,
 
 static int kv_cache_try_load_text(server *s, server_slot *slot,
                                   const char *prompt_text,
+                                  int deeper_than,
                                   ds4_tokens *effective_prompt,
                                   char **loaded_path_out,
                                   uint8_t *loaded_ext_flags_out,
@@ -12796,9 +12797,9 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
         ds4_session_invalidate(slot->session);
     }
     pthread_mutex_lock(&s->kv_mu);
-    int loaded = ds4_kvstore_try_load_text(&s->kv, s->engine, slot->session,
-                                           prompt_text, effective_prompt, &lr,
-                                           &hooks, responses_protocol);
+    int loaded = ds4_kvstore_try_load_text_above(&s->kv, s->engine, slot->session,
+                                                prompt_text, deeper_than, effective_prompt,
+                                                &lr, &hooks, responses_protocol);
     pthread_mutex_unlock(&s->kv_mu);
     server_prefill_leave(s);
     if (loaded > 0) {
@@ -12811,6 +12812,7 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
 }
 
 static int kv_cache_try_load(server *s, server_slot *slot, const request *req,
+                             int deeper_than,
                              ds4_tokens *effective_prompt,
                              char **loaded_path_out,
                              uint8_t *loaded_ext_flags_out,
@@ -12843,7 +12845,7 @@ static int kv_cache_try_load(server *s, server_slot *slot, const request *req,
     int loaded = 0;
     if (!rendered_first) {
         loaded = kv_cache_try_load_text(s, slot, req ? req->prompt_text : NULL,
-                                        effective_prompt, loaded_path_out,
+                                        deeper_than, effective_prompt, loaded_path_out,
                                         loaded_ext_flags_out, loaded_text_bytes_out,
                                         req && req->api == API_RESPONSES);
         if (loaded > 0 || same) {
@@ -12851,13 +12853,13 @@ static int kv_cache_try_load(server *s, server_slot *slot, const request *req,
             return loaded > 0 ? loaded : 0;
         }
     }
-    loaded = kv_cache_try_load_text(s, slot, rendered, effective_prompt,
+    loaded = kv_cache_try_load_text(s, slot, rendered, deeper_than, effective_prompt,
                                     loaded_path_out, loaded_ext_flags_out,
                                     loaded_text_bytes_out, false);
     free(rendered);
     if (loaded <= 0) {
         if (!rendered_first) return 0;
-        return kv_cache_try_load_text(s, slot, req->prompt_text, effective_prompt,
+        return kv_cache_try_load_text(s, slot, req->prompt_text, deeper_than, effective_prompt,
                                       loaded_path_out, loaded_ext_flags_out,
                                       loaded_text_bytes_out, false);
     }
@@ -12903,7 +12905,7 @@ static int kv_cache_try_load_image_prefix(server *s, server_slot *slot,
     const size_t bytes = request_text_before_first_image(req);
     if (bytes == 0) return 0;
     char *text = xstrndup(req->prompt_text, bytes);
-    int loaded = kv_cache_try_load_text(s, slot, text, NULL, loaded_path_out,
+    int loaded = kv_cache_try_load_text(s, slot, text, 0, NULL, loaded_path_out,
                                         loaded_ext_flags_out, NULL,
                                         req->api == API_RESPONSES);
     free(text);
@@ -15061,7 +15063,7 @@ static void canonicalize_tool_checkpoint(server *s, server_slot *slot,
         ds4_tokens effective = {0};
         int loaded = kv_cache_try_load_text(s, slot,
                                             rendered.ptr ? rendered.ptr : "",
-                                            &effective, &path, NULL, NULL, false);
+                                            0, &effective, &path, NULL, NULL, false);
         if (loaded == 0) {
             pthread_mutex_lock(&s->inference_mu);
             ds4_session_invalidate(slot->session);
@@ -15791,7 +15793,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
         prompt_for_sync = &effective_prompt;
         break;
     case REUSE_PREFIX_SNAPSHOT:
-        if (multimodal && s->kv.enabled) {
+        if (s->kv.enabled) {
             cached = 0;
             break;
         }
@@ -15871,7 +15873,8 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
     }
     if (!multimodal && cached == 0) {
         size_t disk_cache_text_bytes = 0;
-        disk_cached = kv_cache_try_load(s, slot, &j->req, &effective_prompt,
+        const int snapshot_tokens = slot_snapshot_prefix(slot, &j->req);
+        disk_cached = kv_cache_try_load(s, slot, &j->req, snapshot_tokens, &effective_prompt,
                                         &disk_cache_path,
                                         &disk_cache_ext_flags,
                                         &disk_cache_text_bytes);
@@ -15879,6 +15882,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
             cached = disk_cached;
             cache_source = "disk-text";
             prompt_for_sync = &effective_prompt;
+            kv_cache_slot_note_store(slot, cached);
             if ((disk_cache_ext_flags & KV_EXT_THINKING_VISIBLE) &&
                 disk_cache_text_bytes > 0 && j->req.prompt_text &&
                 disk_cache_text_bytes <= strlen(j->req.prompt_text))
@@ -15901,6 +15905,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
          * prefix. Keep a bounded, valid text frontier instead. Image requests
          * stop before the first image; long text requests keep the first 8K.
          * The explicit image option keeps its historical chat-anchor choice. */
+        const int snapshot_tokens = slot_snapshot_prefix(slot, &j->req);
         int anchor = multimodal ? image_prefix_anchor(s, &j->req) :
                      (j->req.prompt.len > 8192 ? 8192 : 0);
         if (multimodal && !s->image_prefix_snapshot) {
@@ -15912,11 +15917,12 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
             anchor = first > 8192 ? 8192 : (int)first;
             if (anchor < 512) anchor = 0;
         }
+        if (snapshot_tokens > 0) anchor = snapshot_tokens;
         const int restored = image_prefix_try_restore(s, slot, &j->req.prompt,
                                                       anchor);
         if (restored > 0) {
             cached = restored;
-            cache_source = "image-prefix";
+            cache_source = snapshot_tokens > 0 ? "prefix-snapshot" : "image-prefix";
         } else {
             image_prefix_store_len = anchor;
             if (multimodal && s->kv.enabled) {

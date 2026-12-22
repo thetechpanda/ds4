@@ -403,7 +403,13 @@ int main(void){
     ds4_kvstore_load_result result={
         0
     };
-    assert(ds4_kvstore_try_load_text(&k,&e,&loaded,"prefix-C-suffix",&effective,&result,NULL,true)==512);
+    /* An equal or shallower disk checkpoint must leave the snapshot fallback
+     * in charge. The same file is usable above a shallower fallback. */
+    assert(ds4_kvstore_try_load_text_above(&k, &e, &loaded, "prefix-C-suffix", 512,
+                                          &effective, &result, NULL, true) == 0);
+    assert(!result.path && !loaded.tokens.len);
+    assert(ds4_kvstore_try_load_text_above(&k, &e, &loaded, "prefix-C-suffix", 511,
+                                          &effective, &result, NULL, true) == 512);
     assert(!memcmp(loaded.state,state,sizeof(state)));
     assert(ds4_tokens_starts_with(&effective,&s.tokens)&&effective.len==519);
     ds4_kvstore_load_result_free(&result);

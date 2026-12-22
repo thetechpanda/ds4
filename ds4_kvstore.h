@@ -221,6 +221,13 @@ int ds4_kvstore_try_load_text(ds4_kvstore *kc,
                               ds4_kvstore_load_result *result,
                               const ds4_kvstore_trailer_hooks *hooks,
                               bool responses_protocol);
+/* Filter out shallower or tied checkpoints before loading a payload. */
+int ds4_kvstore_try_load_text_above(ds4_kvstore *kc, ds4_engine *engine,
+                                    ds4_session *session, const char *prompt_text,
+                                    int deeper_than, ds4_tokens *effective_prompt,
+                                    ds4_kvstore_load_result *result,
+                                    const ds4_kvstore_trailer_hooks *hooks,
+                                    bool responses_protocol);
 /* Only searches image checkpoints and validates the request's images.
  * The caller builds the multimodal suffix from result->text_bytes. */
 int ds4_kvstore_try_load_vision(ds4_kvstore *kc, ds4_engine *engine,
