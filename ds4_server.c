@@ -10131,6 +10131,13 @@ struct server_slot {
     bool decode_done;
     int decode_token;
     bool decode_speculative;
+    int decode_mtp_max_tokens;
+    int decode_mtp_eos_token;
+    int decode_mtp_top_k;
+    float decode_mtp_temperature;
+    float decode_mtp_top_p;
+    float decode_mtp_min_p;
+    uint64_t decode_mtp_rng;
     int decode_accepted[2];
     int decode_accepted_count;
     int decode_rc;
@@ -10257,6 +10264,7 @@ struct server {
     pthread_cond_t model_cv;
     bool model_busy;
     bool qwen4_batch_mtp;
+    bool mistral5_batch_mtp;
     bool model_stopping;
     int decode_pending;
     int active_generations;
@@ -13305,8 +13313,19 @@ static bool server_cancel_pending_decode_locked(server *s, server_slot *slot) {
     return true;
 }
 
+typedef struct {
+    int max_tokens;
+    int eos_token;
+    float temperature;
+    int top_k;
+    float top_p;
+    float min_p;
+    uint64_t *rng;
+} server_sampled_mtp;
+
 static int server_eval_tokens(server *s, server_slot *slot, int token,
-                              bool speculative, int accepted[2], int *n_accepted,
+                              bool speculative, const server_sampled_mtp *sampled_mtp,
+                              int accepted[2], int *n_accepted,
                               char *err, size_t errlen) {
     *n_accepted = 0;
     if (!s || !slot) return 1;
@@ -13339,6 +13358,15 @@ static int server_eval_tokens(server *s, server_slot *slot, int token,
     }
     slot->decode_token = token;
     slot->decode_speculative = speculative;
+    if (sampled_mtp) {
+        slot->decode_mtp_max_tokens = sampled_mtp->max_tokens;
+        slot->decode_mtp_eos_token = sampled_mtp->eos_token;
+        slot->decode_mtp_temperature = sampled_mtp->temperature;
+        slot->decode_mtp_top_k = sampled_mtp->top_k;
+        slot->decode_mtp_top_p = sampled_mtp->top_p;
+        slot->decode_mtp_min_p = sampled_mtp->min_p;
+        slot->decode_mtp_rng = *sampled_mtp->rng;
+    }
     slot->decode_accepted_count = 0;
     slot->decode_rc = 1;
     slot->decode_err[0] = '\0';
@@ -13372,6 +13400,7 @@ static int server_eval_tokens(server *s, server_slot *slot, int token,
     if (rc == 0) {
         *n_accepted = slot->decode_accepted_count;
         memcpy(accepted, slot->decode_accepted, (size_t)*n_accepted * sizeof(int));
+        if (sampled_mtp) *sampled_mtp->rng = slot->decode_mtp_rng;
     }
     pthread_mutex_unlock(&s->model_mu);
     return rc;
@@ -13380,7 +13409,8 @@ static int server_eval_tokens(server *s, server_slot *slot, int token,
 static int server_eval_token(server *s, server_slot *slot, int token,
                              char *err, size_t errlen) {
     int accepted[2], count;
-    return server_eval_tokens(s, slot, token, false, accepted, &count, err, errlen);
+    return server_eval_tokens(s, slot, token, false, NULL,
+                              accepted, &count, err, errlen);
 }
 
 static long server_decode_coalesce_us(void) {
@@ -13466,9 +13496,37 @@ static void *decode_worker_main(void *arg) {
             accepted[i][0] = items[i].token;
             n_accepted[i] = 1;
         }
-        if (rc == 0 && count > plain_count)
-            rc = ds4_sessions_eval_batch_speculative_argmax(items + plain_count, count - plain_count,
-                    accepted + plain_count, n_accepted + plain_count, batch_err, sizeof(batch_err));
+        if (rc == 0 && count > plain_count) {
+            if (s->mistral5_batch_mtp) {
+                /* Mistral owns one m5_graph per session. Keep its speculative
+                 * verify on that graph and preserve each request's sampler/RNG;
+                 * do not route it through the Qwen-only native batched verifier. */
+                for (int i = plain_count; rc == 0 && i < count; i++) {
+                    server_slot *slot = members[i];
+                    int n = ds4_session_eval_speculative(
+                            slot->session, items[i].token,
+                            slot->decode_mtp_max_tokens,
+                            slot->decode_mtp_eos_token,
+                            slot->decode_mtp_temperature,
+                            slot->decode_mtp_top_k,
+                            slot->decode_mtp_top_p,
+                            slot->decode_mtp_min_p,
+                            &slot->decode_mtp_rng,
+                            accepted[i], 2, batch_err, sizeof(batch_err));
+                    if (n <= 0) {
+                        if (n == 0 && !batch_err[0])
+                            snprintf(batch_err, sizeof(batch_err),
+                                     "Mistral 5 MTP returned no tokens");
+                        rc = 1;
+                    } else {
+                        n_accepted[i] = n;
+                    }
+                }
+            } else {
+                rc = ds4_sessions_eval_batch_speculative_argmax(items + plain_count, count - plain_count,
+                        accepted + plain_count, n_accepted + plain_count, batch_err, sizeof(batch_err));
+            }
+        }
         if (rc != 0)
             for (int i = 0; i < count; i++) ds4_session_invalidate(items[i].session);
         pthread_mutex_unlock(&s->inference_mu);
@@ -14121,7 +14179,25 @@ decode_again:
                    max_tokens - completion >= 2 && !j->req.ignore_eos &&
                    (!ds4_engine_mtp_exact_sampling(s->engine) || temperature == 0.0f) &&
                    getenv("DS4_MTP_SPEC_DISABLE") == NULL) {
-            if (server_eval_tokens(s, slot, token, true, toks, &ntok, err, sizeof(err)) != 0) {
+            if (server_eval_tokens(s, slot, token, true, NULL,
+                                   toks, &ntok, err, sizeof(err)) != 0) {
+                finish = "error";
+                break;
+            }
+        } else if (s->batched_mode && s->mistral5_batch_mtp &&
+                   max_tokens - completion >= 2 && !j->req.ignore_eos &&
+                   getenv("DS4_MTP_SPEC_DISABLE") == NULL) {
+            server_sampled_mtp sampled_mtp = {
+                .max_tokens = max_tokens - completion,
+                .eos_token = eos_token,
+                .temperature = temperature,
+                .top_k = top_k,
+                .top_p = top_p,
+                .min_p = min_p,
+                .rng = &rng,
+            };
+            if (server_eval_tokens(s, slot, token, true, &sampled_mtp,
+                                   toks, &ntok, err, sizeof(err)) != 0) {
                 finish = "error";
                 break;
             }
@@ -16070,6 +16146,8 @@ int main(int argc, char **argv) {
     s.batched_mode = cfg.batched_sessions > 0;
     s.qwen4_batch_mtp = cfg.engine.backend == DS4_BACKEND_METAL &&
                        ds4_engine_is_qwen4(engine) && ds4_engine_mtp_draft_tokens(engine) > 1;
+    s.mistral5_batch_mtp = ds4_engine_is_mistral5(engine) &&
+                           ds4_engine_mtp_draft_tokens(engine) > 1;
     s.mixed_prefill_quantum = cfg.mixed_prefill_quantum;
     s.last_prefill_slot = slot_count - 1;
     s.default_tokens = cfg.default_tokens;
@@ -16125,7 +16203,10 @@ int main(int argc, char **argv) {
                    server_prefill_quantum_for(&s, false),
                    server_prefill_quantum_for(&s, true),
                    server_decode_coalesce_us());
-        if (ds4_engine_mtp_draft_tokens(engine) > 1 && !s.qwen4_batch_mtp) {
+        if (s.mistral5_batch_mtp) {
+            server_log(DS4_LOG_DEFAULT,
+                       "ds4-server: Mistral 5 MTP enabled in batched mode using per-session speculative verification");
+        } else if (ds4_engine_mtp_draft_tokens(engine) > 1 && !s.qwen4_batch_mtp) {
             server_log(DS4_LOG_DEFAULT,
                        "ds4-server: MTP speculative decoding is disabled while native session batching is active");
         }
