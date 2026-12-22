@@ -1197,6 +1197,33 @@ output budget and stop reason before blaming inference, parsing or memory.
 Literal-marker copying needs both deterministic parser tests and real-model
 checks: the model can change the text before the parser sees it.
 
+### Request Admission Gate
+
+Run these live-server checks after changing the gate. Start with
+`DS4_MAX_REQUEST_GATE=1`, keep one slow generation request in flight to fill
+the gate, and send a second request under each policy.
+
+- `DS4_MAX_REQUEST_GATE_POLICY=reject`: the second request gets `429` with a
+  `Retry-After` header and the API-shaped body (`rate_limit_error` /
+  `request_gate_full` for OpenAI, the mirrored shape for Anthropic); the
+  in-flight request is unaffected and a follow-up request is admitted when it
+  finishes.
+- `DS4_MAX_REQUEST_GATE_POLICY=delay`: a second streaming request sees the
+  `200` SSE headers and `:` comment lines promptly, is answered when the first
+  request finishes, and ends with exactly one `data: [DONE]`; a second
+  non-streaming request gets no early bytes and no queue-wait header.
+- `DS4_MAX_REQUEST_GATE_POLICY=silent`: the second request receives no bytes
+  while parked, then completes normally once the first request finishes.
+- While the gate is full, `GET /dashboard/stats` reports `gate_limit`,
+  `gate_in_flight`, `gate_waiting`, `gate_rejected`, and `gate_max_wait_ms`;
+  with `DS4_MAX_REQUEST_GATE` unset the gate fields are absent from the
+  response.
+- Close a client while its request is parked under `delay` or `silent`; the
+  counters return to their pre-request values and the next request is
+  admitted.
+- An invalid `DS4_MAX_REQUEST_GATE` or policy value exits 2 at startup with an
+  error naming the variable.
+
 ## 13. ds4-agent
 
 The agent is the most stateful component.  Test it manually, not only by build.
