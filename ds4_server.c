@@ -10924,6 +10924,7 @@ struct server_slot {
     bool busy;
     bool prefill_waiting;
     bool prefill_admitted;
+    int prefill_chunk_left;
     double prefill_wait_deadline;
 
     bool decode_pending;
@@ -11100,6 +11101,7 @@ struct server {
     int max_decode_sessions;
     int max_prefill_sessions;
     int decode_chunk_steps;
+    int prefill_chunk_steps;
     bool prefill_phase_active;
     int admitted_prefills;
     /* Decode progress excludes prefill ownership periods. Protected by model_mu. */
@@ -11115,6 +11117,7 @@ struct server {
     int mixed_prefill_quantum;
     int qwen_prefill_chunk;    /* Actual Qwen graph chunk, including its environment override. */
     int last_prefill_slot;
+    int prefill_chunk_end;
     int next_decode_slot;
     pthread_mutex_t mu;
     pthread_cond_t cv;
@@ -14016,16 +14019,50 @@ static int server_concurrent_limit(int limit, int slot_count) {
 
 static int server_next_prefill_slot_locked(const server *s) {
     if (!s || s->slot_count <= 0) return -1;
+    int next = -1;
+    const int group_end = s->prefill_chunk_steps > 1 ?
+        s->prefill_chunk_end : s->last_prefill_slot;
     for (int n = 1; n <= s->slot_count; n++) {
         int id = (s->last_prefill_slot + n) % s->slot_count;
-        const server_slot *slot = &s->slots[id];
-        if (slot->prefill_waiting) return id;
+        if (s->slots[id].prefill_waiting && s->slots[id].prefill_chunk_left > 0) return id;
+        int candidate = (group_end + n) % s->slot_count;
+        if (next < 0 && s->slots[candidate].prefill_waiting) next = candidate;
     }
-    return -1;
+    return next;
 }
 
-#define SERVER_EXCLUSIVE_PREFILL_WAIT_DEFAULT_MS 3000
-#define SERVER_DECODE_CHUNK_DEFAULT_STEPS 4
+static void server_prepare_prefill_chunk_locked(server *s, const server_slot *slot) {
+    if (s->prefill_chunk_steps <= 1 || slot->prefill_chunk_left > 0) return;
+    int room = server_concurrent_limit(s->max_prefill_sessions, s->slot_count);
+    const int previous_end = s->prefill_chunk_end;
+    for (int n = 1; n <= s->slot_count; n++) {
+        int id = (previous_end + n) % s->slot_count;
+        server_slot *member = &s->slots[id];
+        member->prefill_chunk_left = 0;
+        if (room > 0 && member->prefill_waiting) {
+            member->prefill_chunk_left = s->prefill_chunk_steps;
+            s->prefill_chunk_end = id;
+            room--;
+        }
+    }
+}
+
+#define SERVER_EXCLUSIVE_PREFILL_WAIT_DEFAULT_MS 1500
+#define SERVER_CONCURRENT_DEFAULT 4
+#define SERVER_CHUNK_DEFAULT_STEPS 4
+
+static int server_bounded_env(const char *value, int fallback, int maximum) {
+    maximum = maximum > 0 ? maximum : 1;
+    long parsed = fallback;
+    if (value && value[0]) {
+        char *end;
+        long number = strtol(value, &end, 10);
+        if (*end == '\0') parsed = number;
+    }
+    if (parsed < 1) return 1;
+    if (parsed > maximum) return maximum;
+    return (int)parsed;
+}
 
 static server_scheduler server_scheduler_from_env(const char *mode) {
     if (mode && !strcmp(mode, "exclusive")) return SERVER_SCHEDULER_EXCLUSIVE;
@@ -14063,6 +14100,7 @@ static void server_prefill_pause_end_locked(server *s) {
 }
 
 static void server_prefill_release_locked(server *s, server_slot *slot) {
+    if (slot) slot->prefill_chunk_left = 0;
     if (slot && slot->prefill_admitted) {
         slot->prefill_admitted = false;
         s->admitted_prefills--;
@@ -14151,6 +14189,8 @@ static bool server_prefill_enter(server *s, server_slot *slot, int *quantum) {
     }
     if (quantum && (server_uses_prefill_phases(s) || s->max_prefill_sessions > 0))
         *quantum = server_share_prefill_quantum_locked(s, *quantum);
+    server_prepare_prefill_chunk_locked(s, slot);
+    if (slot->prefill_chunk_left > 0) slot->prefill_chunk_left--;
     slot->prefill_waiting = false;
     if (!s->prefill_phase_active) s->prefill_pause_started = now_sec();
     /* Phase membership spans chunks, while the round-robin cursor hands
@@ -18655,13 +18695,14 @@ int main(int argc, char **argv) {
         const char *wait_ms = getenv("DS4_SCHDULER_EXCLUSIVE_MS");
         if (wait_ms) exclusive_wait_ms = parse_nonneg_int_arg(wait_ms, "DS4_SCHDULER_EXCLUSIVE_MS");
     }
-    const char *concurrent_tg = cfg.batched_sessions > 0 ? getenv("DS4_CONCURRENT_TG") : NULL;
-    const char *concurrent_pp = cfg.batched_sessions > 0 ? getenv("DS4_CONCURRENT_PP") : NULL;
-    const char *tg_chunk = cfg.batched_sessions > 0 ? getenv("DS4_TG_CHUNK_STEPS") : NULL;
-    const int max_decode_sessions = concurrent_tg ? parse_int_arg(concurrent_tg, "DS4_CONCURRENT_TG") : 0;
-    const int max_prefill_sessions = concurrent_pp ? parse_int_arg(concurrent_pp, "DS4_CONCURRENT_PP") : 0;
-    const int decode_chunk_steps = tg_chunk ? parse_int_arg(tg_chunk, "DS4_TG_CHUNK_STEPS") :
-                                               SERVER_DECODE_CHUNK_DEFAULT_STEPS;
+    const int max_decode_sessions = server_bounded_env(
+        getenv("DS4_CONCURRENT_TG"), SERVER_CONCURRENT_DEFAULT, cfg.batched_sessions);
+    const int max_prefill_sessions = server_bounded_env(
+        getenv("DS4_CONCURRENT_PP"), SERVER_CONCURRENT_DEFAULT, cfg.batched_sessions);
+    const int decode_chunk_steps = server_bounded_env(
+        getenv("DS4_TG_CHUNK_STEPS"), SERVER_CHUNK_DEFAULT_STEPS, cfg.batched_sessions - 1);
+    const int prefill_chunk_steps = server_bounded_env(
+        getenv("DS4_PP_CHUNK_STEPS"), SERVER_CHUNK_DEFAULT_STEPS, cfg.batched_sessions - 1);
     int embedding_input_cap;
     if (!parse_embedding_input_cap(getenv("DS4_EMBEDDING_INPUT_CAP"),
                                    &embedding_input_cap)) {
@@ -18774,8 +18815,8 @@ int main(int argc, char **argv) {
     s.exclusive_wait_ms = exclusive_wait_ms;
     s.max_decode_sessions = max_decode_sessions;
     s.max_prefill_sessions = max_prefill_sessions;
-    s.decode_chunk_steps = server_concurrent_limit(max_decode_sessions, slot_count) < slot_count
-        ? decode_chunk_steps : 1;
+    s.decode_chunk_steps = decode_chunk_steps;
+    s.prefill_chunk_steps = prefill_chunk_steps;
     if (ds4_engine_is_qwen4(engine)) s.qwen_prefill_chunk = (int)graph_prefill_chunk;
     s.prompt_tail_cache = cfg.engine.backend == DS4_BACKEND_METAL;
     s.qwen4_batch_mtp = cfg.engine.backend == DS4_BACKEND_METAL &&
@@ -18784,6 +18825,7 @@ int main(int argc, char **argv) {
                            ds4_engine_mtp_draft_tokens(engine) > 1;
     s.mixed_prefill_quantum = cfg.mixed_prefill_quantum;
     s.last_prefill_slot = slot_count - 1;
+    s.prefill_chunk_end = slot_count - 1;
     s.default_tokens = cfg.default_tokens;
     s.disable_exact_dsml_tool_replay = cfg.disable_exact_dsml_tool_replay;
     s.image_prefix_snapshot = cfg.image_prefix_snapshot;
@@ -18839,11 +18881,12 @@ int main(int argc, char **argv) {
                        server_scheduler_name(&s),
                        s.scheduler == SERVER_SCHEDULER_EXCLUSIVE ? s.exclusive_wait_ms : 0);
         server_log(DS4_LOG_DEFAULT,
-                   "ds4-server: batched mode enabled resident_sessions=%d concurrent_tg=%d concurrent_pp=%d tg_chunk_steps=%d prefill_quantum=%d mixed_prefill_quantum=%d decode_coalesce_us=%ld",
+                   "ds4-server: batched mode enabled resident_sessions=%d concurrent_tg=%d concurrent_pp=%d tg_chunk_steps=%d pp_chunk_steps=%d prefill_quantum=%d mixed_prefill_quantum=%d decode_coalesce_us=%ld",
                    s.slot_count,
                    server_concurrent_limit(s.max_decode_sessions, s.slot_count),
                    server_concurrent_limit(s.max_prefill_sessions, s.slot_count),
                    s.decode_chunk_steps,
+                   s.prefill_chunk_steps,
                    server_prefill_quantum_for(&s, false),
                    server_prefill_quantum_for(&s, true),
                    server_decode_coalesce_us());
@@ -20454,6 +20497,7 @@ static void test_decode_chunk_yields_when_unready(void) {
 static void test_capped_prefill_rotation(server_scheduler scheduler) {
     server_slot slots[6] = {0};
     server s = {.slots = slots, .slot_count = 6, .last_prefill_slot = 5,
+                .prefill_chunk_end = 5, .prefill_chunk_steps = 4,
                 .batched_mode = true, .scheduler = scheduler,
                 .max_prefill_sessions = 4, .qwen_prefill_chunk = 1024};
     pthread_mutex_init(&s.inference_mu, NULL);
@@ -20464,8 +20508,10 @@ static void test_capped_prefill_rotation(server_scheduler scheduler) {
         slots[i].id = i;
         slots[i].prefill_waiting = true;
     }
-    for (int turn = 0; turn < 2 * s.slot_count; turn++) {
-        const int id = turn % s.slot_count;
+    /* Like decode, the second group wraps and fills its spare places. */
+    const int second_group[] = {4, 5, 0, 1};
+    for (int turn = 0; turn <= 32; turn++) {
+        const int id = turn == 32 ? 2 : turn < 16 ? turn % 4 : second_group[turn % 4];
         int quantum = 1024;
         const int next = server_next_prefill_slot_locked(&s);
         TEST_ASSERT(next == id);
@@ -20483,6 +20529,17 @@ static void test_capped_prefill_rotation(server_scheduler scheduler) {
     pthread_cond_destroy(&s.model_cv);
     pthread_mutex_destroy(&s.model_mu);
     pthread_mutex_destroy(&s.inference_mu);
+}
+
+static void test_scheduler_limit_defaults(void) {
+    TEST_ASSERT(server_bounded_env(NULL, SERVER_CONCURRENT_DEFAULT, 6) == 4);
+    TEST_ASSERT(server_bounded_env("0", SERVER_CONCURRENT_DEFAULT, 6) == 1);
+    TEST_ASSERT(server_bounded_env("99", SERVER_CONCURRENT_DEFAULT, 6) == 6);
+    TEST_ASSERT(server_bounded_env(NULL, SERVER_CHUNK_DEFAULT_STEPS, 2) == 2);
+    TEST_ASSERT(server_bounded_env("99", SERVER_CHUNK_DEFAULT_STEPS, 5) == 5);
+    TEST_ASSERT(server_bounded_env("0", SERVER_CHUNK_DEFAULT_STEPS, 5) == 1);
+    TEST_ASSERT(server_bounded_env("-2", SERVER_CHUNK_DEFAULT_STEPS, 5) == 1);
+    TEST_ASSERT(server_bounded_env("4", SERVER_CHUNK_DEFAULT_STEPS, 0) == 1);
 }
 
 static void test_scheduler_prefill_phases(server_scheduler mode, int exclusive_wait_ms) {
@@ -29906,6 +29963,7 @@ static void ds4_server_unit_tests_run(void) {
     test_capped_prefill_rotation(SERVER_SCHEDULER_DEFAULT);
     test_capped_prefill_rotation(SERVER_SCHEDULER_EXCLUSIVE);
     test_capped_prefill_rotation(SERVER_SCHEDULER_POLITE);
+    test_scheduler_limit_defaults();
     test_scheduler_prefill_phases(SERVER_SCHEDULER_EXCLUSIVE, SERVER_EXCLUSIVE_PREFILL_WAIT_DEFAULT_MS);
     test_scheduler_prefill_phases(SERVER_SCHEDULER_EXCLUSIVE, 750);
     test_scheduler_prefill_phases(SERVER_SCHEDULER_EXCLUSIVE, 0);

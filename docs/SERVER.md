@@ -143,7 +143,7 @@ Set `DS4_SCHEDULER=exclusive` with `--batched-session` to experiment with
 separate decode and prefill phases. Requests in the active phase share model
 turns, and prefills use the idle prefill quantum. Set
 `DS4_SCHDULER_EXCLUSIVE_MS` to configure how long prefill can wait behind
-decode. The default is 3000 milliseconds. A value of 0 gives prefill priority
+decode. The default is 1500 milliseconds. A value of 0 gives prefill priority
 immediately. When the wait expires, the scheduler finishes the current decode
 batch and lets prefill take over. Set `DS4_SCHEDULER=polite` to give a waiting
 prefill priority as soon as the current decode batch finishes. In both modes,
@@ -151,8 +151,8 @@ decode resumes once the prefill group drains. Long prefills can create gaps in
 a token stream. Decode progress logs exclude these pauses from their
 tokens-per-second figures and elapsed decode time.
 
-With `--batched-session`, set `DS4_CONCURRENT_TG=4` to take up to four
-sessions per decode batch. When the cap is below the resident slot count,
+With `--batched-session`, `DS4_CONCURRENT_TG` defaults to four sessions
+per decode batch. When the cap is below the resident slot count,
 the scheduler keeps the selected group for up to four decode steps and then
 rotates to the next ready slots. Set `DS4_TG_CHUNK_STEPS` to a positive number
 to change the chunk size. A value of `1` rotates after every batch. A group
@@ -160,12 +160,16 @@ yields early if all its sessions are unready after the decode coalescing wait.
 An MTP step can accept more than one token. The scheduler still checks for
 prefill at every batch boundary.
 
-Set `DS4_CONCURRENT_PP=4` to divide the prefill turn budget among up to four
-ready prompts. The server runs one prompt slice per GPU turn and rotates
-through every ready slot. With six waiting prompts, the fifth and sixth get
-their turns before the first four finish. Setting `DS4_CONCURRENT_PP=1`
-gives each prompt a full slice and still rotates after each slice. The setting
-applies with the default, exclusive, and polite schedulers. Resident KV
+`DS4_CONCURRENT_PP` defaults to four prompts per group. The server runs one
+prompt slice per GPU turn and rotates through the group. With
+`DS4_PP_CHUNK_STEPS=4` (the default), each prompt gets up to four slices
+before the scheduler picks the next group. Set it to `1` to rotate after
+each round. The scheduler picks a new group early if none of its current
+members are ready. These settings apply in all scheduler modes.
+
+Both concurrency caps are silently clamped from one through the resident
+slot count. Both chunk sizes are silently clamped from one through one
+less than the resident slot count, with a minimum of one. Resident KV
 memory is sized by `--batched-session` and `--ctx`.
 
 When prefills contend in either mode, the scheduler divides the turn budget
