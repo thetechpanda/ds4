@@ -6222,7 +6222,7 @@ kernel void kernel_mul_mv_id_q2_K_sum6_f32(
     const short ir = it%4;
     const short is = (8*ir)/16;
 
-    for (int expert_slot = 0; expert_slot < args.nei0; expert_slot++) {
+    for (int expert_slot = 0; expert_slot < n_expert; expert_slot++) {
         const int32_t expert = token_ids[expert_slot];
         if (!ds4_tp_owns_expert(expert, args.ne02, args.tp_rank, args.tp_world)) continue;
         device const block_q2_K * x = (device const block_q2_K *)(src0s + (int64_t)(expert - args.tp_expert_base)*args.nb02 + first_row*args.nb01);
@@ -6244,7 +6244,7 @@ kernel void kernel_mul_mv_id_q2_K_sum6_f32(
             device const half     * dh = &x[ib].d;
 
             for (short row = 0; row < nr0; row++) {
-                if (first_row + row < args.ne0) {
+                if (first_row + row < ne0) {
                     float4 acc1 = {0.f, 0.f, 0.f, 0.f};
                     float4 acc2 = {0.f, 0.f, 0.f, 0.f};
                     for (int i = 0; i < 8; i += 2) {
@@ -6267,9 +6267,9 @@ kernel void kernel_mul_mv_id_q2_K_sum6_f32(
                                          sumy[2] * (sc[4] & 0xF0) + sumy[3] * (sc[6] & 0xF0));
                 }
 
-                qs += args.nb01/2;
-                sc += args.nb01;
-                dh += args.nb01/2;
+                qs += nb01/2;
+                sc += nb01;
+                dh += nb01/2;
             }
 
             y4 += 4 * QK_K;
@@ -6277,7 +6277,7 @@ kernel void kernel_mul_mv_id_q2_K_sum6_f32(
     }
 
     device float * dst_f32 = (device float *)(dst + (uint64_t)token * args.nb1);
-    for (int row = 0; row < nr0 && first_row + row < args.ne0; row++) {
+    for (int row = 0; row < nr0 && first_row + row < ne0; row++) {
         const float sum_all = simd_sum(sumf[row]);
         if (tiisg == 0) {
             float outv = sum_all;

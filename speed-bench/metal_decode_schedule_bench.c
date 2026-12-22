@@ -34,7 +34,7 @@ typedef struct {
     int warmup;
     int measured;
     bool include_selection;
-    bool ssd_streaming;
+    bool reverse_order;
     decode_schedule control;
     decode_schedule candidate;
 } bench_config;
@@ -115,6 +115,8 @@ static bench_config parse_options(int argc, char **argv) {
             cfg.ssd_streaming = true;
         } else if (!strcmp(arg, "--include-selection")) {
             cfg.include_selection = true;
+        } else if (!strcmp(arg, "--reverse-order")) {
+            cfg.reverse_order = true;
         } else if (!strcmp(arg, "--prefix-tokens")) {
             cfg.prefix_tokens =
                 parse_int_arg(need_arg(&i, argc, argv, arg), arg, 1);
@@ -479,10 +481,12 @@ int main(int argc, char **argv) {
          * Even steps evaluate the control on session 0, then the candidate on
          * session 1. Odd steps reverse that pairing and candidate order.
          * This alternates both candidate order and candidate/session pairing.
+         * Repeat with --reverse-order to invert their relationship to periodic
+         * compressor work (every 4/128 token positions).
          */
         for (int order = 0; order < VARIANT_COUNT; order++) {
             const int session_i = order;
-            const int variant_i = (order + step) & 1;
+            const int variant_i = (order + step + cfg.reverse_order) & 1;
             if (select_variant(&cfg, variant_i) != 0) goto done;
 
             const double t0 = now_sec();
