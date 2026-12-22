@@ -48420,6 +48420,62 @@ static void sample_heap_sift_down(sample_candidate *heap, uint32_t n, uint32_t i
     }
 }
 
+/* Test the float exponent directly. Unlike isfinite(), this cannot be
+ * optimized away by fast-math and does not call libm for every logit. */
+static inline bool sample_finite_f32(float value) {
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    return (bits & 0x7f800000u) != 0x7f800000u;
+}
+
+/* Scan the vocabulary in vector lanes, then keep the first ID with the
+ * maximum value just as the scalar sampler does. */
+static uint32_t sample_finite_max(const float *logits, uint32_t n_vocab,
+                                  float *max_logit, int *best) {
+    uint32_t finite = 0, i = 0;
+    *max_logit = DS4_NEG_INF;
+    *best = 0;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    float32x4_t max_v = vdupq_n_f32(DS4_NEG_INF);
+    uint32x4_t count_v = vdupq_n_u32(0);
+    const uint32x4_t exp = vdupq_n_u32(0x7f800000u);
+    for (; n_vocab - i >= 4; i += 4) {
+        const float32x4_t v = vld1q_f32(logits + i);
+        const uint32x4_t finite_mask = vmvnq_u32(vceqq_u32(vandq_u32(vreinterpretq_u32_f32(v), exp), exp));
+        max_v = vmaxq_f32(max_v, vbslq_f32(finite_mask, v, vdupq_n_f32(DS4_NEG_INF)));
+        count_v = vsubq_u32(count_v, finite_mask);
+    }
+    finite = vaddvq_u32(count_v);
+    *max_logit = vmaxvq_f32(max_v);
+#endif
+    for (; i < n_vocab; i++) {
+        const float v = logits[i];
+        if (!sample_finite_f32(v)) continue;
+        finite++;
+        if (v > *max_logit) {
+            *max_logit = v;
+            *best = (int)i;
+        }
+    }
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    if (*max_logit > DS4_NEG_INF) {
+        const float32x4_t wanted = vdupq_n_f32(*max_logit);
+        i = 0;
+        for (; n_vocab - i >= 4; i += 4) {
+            if (vmaxvq_u32(vceqq_f32(vld1q_f32(logits + i), wanted))) break;
+        }
+        for (; i < n_vocab; i++) {
+            if (sample_finite_f32(logits[i]) && logits[i] == *max_logit) {
+                *best = (int)i;
+                *max_logit = logits[i];
+                break;
+            }
+        }
+    }
+#endif
+    return finite;
+}
+
 /* Materialize the exact distribution represented by the public sampling
  * knobs. Speculative decoding needs probabilities, rather than only a sampled
  * token, for the p/q acceptance test and the corrected rejection sample. */
@@ -48452,7 +48508,7 @@ static bool sample_build_probabilities(
     uint32_t heap_n = 0;
     float max_logit = DS4_NEG_INF;
     for (uint32_t i = 0; i < n_vocab; i++) {
-        if (!isfinite(logits[i])) continue;
+        if (!sample_finite_f32(logits[i])) continue;
         finite++;
         if (logits[i] > max_logit) max_logit = logits[i];
     }
@@ -48465,7 +48521,7 @@ static bool sample_build_probabilities(
     float heap_sum = 0.0f;
     for (uint32_t i = 0; i < n_vocab; i++) {
         const float v = logits[i];
-        if (!isfinite(v)) continue;
+        if (!sample_finite_f32(v)) continue;
         const float raw = expf((v - max_logit) / temperature);
         full_sum += raw;
         sample_candidate cand = {.id = (int)i, .logit = v, .prob = raw};
@@ -48481,7 +48537,7 @@ static bool sample_build_probabilities(
             sample_heap_sift_down(heap, heap_n, 0);
         }
     }
-    if (full_sum <= 0.0f || !isfinite(full_sum) || heap_n == 0) {
+    if (full_sum <= 0.0f || !sample_finite_f32(full_sum) || heap_n == 0) {
         probs[sample_argmax(logits, n_vocab)] = 1.0f;
         return true;
     }
@@ -48520,7 +48576,7 @@ static bool sample_build_probabilities(
         cand_n = 0;
         for (uint32_t i = 0; i < n_vocab; i++) {
             const float v = logits[i];
-            if (!isfinite(v)) continue;
+            if (!sample_finite_f32(v)) continue;
             cand[cand_n++] = (sample_candidate){
                 .id = (int)i,
                 .logit = v,
@@ -48541,7 +48597,7 @@ static bool sample_build_probabilities(
         owned = true;
     }
 
-    if (filtered == 0 || filtered_sum <= 0.0f || !isfinite(filtered_sum)) {
+    if (filtered == 0 || filtered_sum <= 0.0f || !sample_finite_f32(filtered_sum)) {
         probs[cand[0].id] = 1.0f;
     } else {
         const float inv_sum = 1.0f / filtered_sum;
@@ -48561,17 +48617,17 @@ static int sample_probabilities(const float *probs, uint32_t n_vocab,
     float best_p = probs[0];
     for (uint32_t i = 0; i < n_vocab; i++) {
         const float p = probs[i];
-        if (p > 0.0f && isfinite(p)) sum += p;
+        if (p > 0.0f && sample_finite_f32(p)) sum += p;
         if (p > best_p) {
             best_p = p;
             best = (int)i;
         }
     }
-    if (sum <= 0.0f || !isfinite(sum)) return best;
+    if (sum <= 0.0f || !sample_finite_f32(sum)) return best;
     float r = sample_rng_f32(rng) * sum;
     for (uint32_t i = 0; i < n_vocab; i++) {
         const float p = probs[i];
-        if (p <= 0.0f || !isfinite(p)) continue;
+        if (p <= 0.0f || !sample_finite_f32(p)) continue;
         r -= p;
         if (r <= 0.0f) return (int)i;
     }
@@ -48596,11 +48652,11 @@ static int sample_residual_probabilities(float *target_probs,
             target_best = (int)i;
         }
         float residual = target_probs[i] - draft_probs[i];
-        if (!(residual > 0.0f) || !isfinite(residual)) residual = 0.0f;
+        if (!(residual > 0.0f) || !sample_finite_f32(residual)) residual = 0.0f;
         target_probs[i] = residual;
         sum += residual;
     }
-    if (sum <= 0.0f || !isfinite(sum)) return target_best;
+    if (sum <= 0.0f || !sample_finite_f32(sum)) return target_best;
     return sample_probabilities(target_probs, n_vocab, rng);
 }
 #endif
@@ -48629,7 +48685,7 @@ static bool sample_fast_top_p(
 
     for (uint32_t i = 0; i < n_vocab; i++) {
         const float v = logits[i];
-        if (!isfinite(v)) continue;
+        if (!sample_finite_f32(v)) continue;
         const float p = expf((v - max_logit) / temperature);
         sum += p;
         sample_candidate cand = {.id = (int)i, .logit = v, .prob = p};
@@ -48645,7 +48701,7 @@ static bool sample_fast_top_p(
             sample_heap_sift_down(heap, n, 0);
         }
     }
-    if (sum <= 0.0f || !isfinite(sum)) {
+    if (sum <= 0.0f || !sample_finite_f32(sum)) {
         *token_out = best;
         return true;
     }
@@ -48701,18 +48757,9 @@ static int sample_full_vocab(
         float        min_p,
         uint64_t    *rng,
         float       *prob_scratch) {
-    float max_logit = DS4_NEG_INF;
-    int best = 0;
-    uint32_t finite = 0;
-    for (uint32_t i = 0; i < n_vocab; i++) {
-        const float v = logits[i];
-        if (!isfinite(v)) continue;
-        finite++;
-        if (v > max_logit) {
-            max_logit = v;
-            best = (int)i;
-        }
-    }
+    float max_logit;
+    int best;
+    const uint32_t finite = sample_finite_max(logits, n_vocab, &max_logit, &best);
     if (finite == 0) return sample_argmax(logits, n_vocab);
 
     int fast_token = best;
@@ -48742,9 +48789,9 @@ static int sample_full_vocab(
          * still take the ordinary expf comparison. */
         float reject_scaled = DS4_NEG_INF;
         bool have_reject_scaled = false;
-        if (min_rel > 0.0f && isfinite(min_rel)) {
+        if (min_rel > 0.0f && sample_finite_f32(min_rel)) {
             float cutoff = logf(min_rel);
-            for (int i = 0; i < 8 && isfinite(cutoff); i++) {
+            for (int i = 0; i < 8 && sample_finite_f32(cutoff); i++) {
                 cutoff = nextafterf(cutoff, -FLT_MAX);
                 if (expf(cutoff) < min_rel) {
                     reject_scaled = cutoff;
@@ -48757,7 +48804,7 @@ static int sample_full_vocab(
         for (uint32_t i = 0; i < n_vocab; i++) {
             const float v = logits[i];
             prob_scratch[i] = -1.0f;
-            if (!isfinite(v)) continue;
+            if (!sample_finite_f32(v)) continue;
             const float scaled = (v - max_logit) / temperature;
             if (have_reject_scaled && scaled <= reject_scaled) continue;
             const float p = expf(scaled);
@@ -48765,7 +48812,7 @@ static int sample_full_vocab(
             prob_scratch[i] = p;
             sum += p;
         }
-        if (sum <= 0.0f || !isfinite(sum)) return best;
+        if (sum <= 0.0f || !sample_finite_f32(sum)) return best;
         float r = sample_rng_f32(rng) * sum;
         for (uint32_t i = 0; i < n_vocab; i++) {
             const float p = prob_scratch[i];
@@ -48788,12 +48835,12 @@ static int sample_full_vocab(
         for (uint32_t i = 0; i < n_vocab; i++) {
             const float v = logits[i];
             prob_scratch[i] = -1.0f;
-            if (!isfinite(v)) continue;
+            if (!sample_finite_f32(v)) continue;
             const float p = expf((v - max_logit) / temperature);
             prob_scratch[i] = p;
             sum += p;
         }
-        if (sum <= 0.0f || !isfinite(sum)) return best;
+        if (sum <= 0.0f || !sample_finite_f32(sum)) return best;
 
         const float min_prob = (1.0f / sum) * min_p;
         for (uint32_t i = 0; i < n_vocab; i++) {
@@ -48815,13 +48862,13 @@ static int sample_full_vocab(
         cand = xmalloc((size_t)finite * sizeof(cand[0]));
         for (uint32_t i = 0; i < n_vocab; i++) {
             const float v = logits[i];
-            if (!isfinite(v)) continue;
+            if (!sample_finite_f32(v)) continue;
             const float p = expf((v - max_logit) / temperature);
             cand[n++] = (sample_candidate){.id = (int)i, .logit = v, .prob = p};
             sum += p;
         }
     }
-    if (sum <= 0.0f || !isfinite(sum)) {
+    if (sum <= 0.0f || !sample_finite_f32(sum)) {
         free(cand);
         return best;
     }
@@ -48886,7 +48933,7 @@ static int sample_top_p_min_p(
     int n = 0;
     for (uint32_t i = 0; i < n_vocab; i++) {
         float v = logits[i];
-        if (!isfinite(v)) continue;
+        if (!sample_finite_f32(v)) continue;
         if (n == top_k && v <= vals[n - 1]) continue;
         int j = n < top_k ? n++ : n - 1;
         while (j > 0 && vals[j - 1] < v) {
@@ -48906,7 +48953,7 @@ static int sample_top_p_min_p(
         probs[i] = expf((vals[i] - max_logit) / temperature);
         sum += probs[i];
     }
-    if (sum <= 0.0f || !isfinite(sum)) return ids[0];
+    if (sum <= 0.0f || !sample_finite_f32(sum)) return ids[0];
 
     const float min_prob = (probs[0] / sum) * min_p;
     float filtered_sum = 0.0f;
