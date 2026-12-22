@@ -55617,10 +55617,14 @@ int ds4_gpu_m5_expert_mm_tensor(
     const uint64_t bytes = (uint64_t)n_weights * rows * stride;
     const uint64_t pairs = (uint64_t)tokens * top_k;
     const uint32_t tiles = tokens >= 2048 ? 4u : tokens >= 512 ? 2u : 1u;
+    /* Small resident batches contain far fewer routes than model experts.
+     * Dispatch by route; the first list entry owns the expert's tile. */
+    const bool pair_grid = !pool && pairs < ne;
+    const uint32_t grid_experts = pair_grid ? (uint32_t)pairs : ne;
     struct {
-        uint32_t tokens, top_k, cols, rows, type, stride, up, streamed, tiles;
+        uint32_t tokens, top_k, cols, rows, type, stride, up, streamed, tiles, pair_grid;
         float clamp;
-    } args = {tokens, top_k, cols, rows, type, stride, up, pool != NULL, tiles, clamp};
+    } args = {tokens, top_k, cols, rows, type, stride, up, pool != NULL, tiles, pair_grid, clamp};
     qwen4_bind b[6];
     if (!stride || !tokens || !top_k || !ne || cols % 32 || rows % 32 ||
         !qwen4_bind_tensor(&b[0], x, (up ? tokens : pairs) * cols * 4, "m5 input") ||
@@ -55634,9 +55638,9 @@ int ds4_gpu_m5_expert_mm_tensor(
     if (r64 < 0) r64 = !(getenv("DS4_M5_EXPERT_R64") && getenv("DS4_M5_EXPERT_R64")[0] == '0');
     if (r64 && rows % 64u == 0)
         return m5_dispatch(M5_K_EXPERT_MM64, &args, sizeof(args), b, 6,
-                           MTLSizeMake(rows / 64u, ne, tiles), MTLSizeMake(256, 1, 1));
+                           MTLSizeMake(rows / 64u, grid_experts, tiles), MTLSizeMake(256, 1, 1));
     return m5_dispatch(M5_K_EXPERT_MM, &args, sizeof(args), b, 6,
-                       MTLSizeMake(rows / 32u, ne, tiles), MTLSizeMake(128, 1, 1));
+                       MTLSizeMake(rows / 32u, grid_experts, tiles), MTLSizeMake(128, 1, 1));
 }
 
 int ds4_gpu_m5_moe_experts_up_sqrelu_tensor(

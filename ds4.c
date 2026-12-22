@@ -76283,6 +76283,37 @@ static bool m5_graph_forward_tokens(ds4_m5_gpu_graph *g, const ds4_model *m, con
 /* Resident decode: all independent rows share the projections and experts.
  * Only the recurrent histories and attention caches are addressed per member.
  * Width two is a speculative verify; its GDP snapshot belongs to that member. */
+/* Group routes across independent resident decode rows so each selected
+ * expert's weights are staged once per tile. Reuse scratch after the shared
+ * expert and router have consumed it. */
+static bool m5_graph_batch_experts(ds4_m5_gpu_graph *g, const ds4_model *m,
+                                    const ds4_tensor *up, const ds4_tensor *down,
+                                    uint32_t T) {
+    const uint32_t NE = DS4_N_EXPERT, K = DS4_N_EXPERT_USED;
+    const uint32_t LD = g_ds4_m5.expert_latent_dim, FE = DS4_N_FF_EXP;
+    const char *setting = getenv("DS4_M5_BATCH_GROUPED_MOE");
+    const bool grouped = T >= 8 && (!setting || strcmp(setting, "0") != 0) &&
+        NE <= 512 && DS4_N_EMBD >= NE && LD % 256 == 0 && FE % 256 == 0 &&
+        (up->type == DS4_TENSOR_MXFP4 || up->type == DS4_TENSOR_IQ2_XXS || up->type == DS4_TENSOR_Q2_K) &&
+        (down->type == DS4_TENSOR_MXFP4 || down->type == DS4_TENSOR_Q2_K);
+    if (grouped) {
+        return ds4_gpu_qwen4_moe_build_lists_tensor(g->router_logits, g->rx, g->top_idx, T, K, NE, T) &&
+            ds4_gpu_m5_expert_mm_tensor(g->moe_h, g->latent, g->router_logits, g->rx,
+                g->top_idx, NULL, m->map, m->size, up->abs_offset, up->type,
+                NE, NE, T, K, LD, FE, true, g_ds4_m5.sqrelu_clamp) &&
+            ds4_gpu_m5_expert_mm_tensor(g->ffn_h, g->moe_h, g->router_logits, g->rx,
+                g->top_idx, NULL, m->map, m->size, down->abs_offset, down->type,
+                NE, NE, T, K, FE, LD, false, 0) &&
+            ds4_gpu_qwen4_moe_reduce_tensor(g->routed_acc, g->ffn_h, g->top_w,
+                NULL, NULL, NULL, NULL, T, K, K, LD, 0);
+    }
+    return ds4_gpu_m5_moe_experts_up_sqrelu_tensor(g->moe_h, g->latent, g->top_idx,
+                m->map, m->size, up->abs_offset, up->type,
+                T, NE, K, LD, FE, g_ds4_m5.sqrelu_clamp) &&
+           ds4_gpu_m5_moe_experts_down_accum_tensor(g->routed_acc, g->moe_h, g->top_idx, g->top_w,
+                m->map, m->size, down->abs_offset, down->type, T, NE, K, FE, LD);
+}
+
 static bool m5_graph_forward_session_batch(ds4_m5_gpu_graph **graphs,
                                            const int *tokens, const uint32_t *widths,
                                            int count, const ds4_model *m,
@@ -76361,12 +76392,7 @@ static bool m5_graph_forward_session_batch(ds4_m5_gpu_graph **graphs,
                  m5_graph_dense_mm(g->ffn_h, m, l->ffn_up_shexp, g->normed, T) &&
                  ds4_gpu_m5_sqrelu_tensor(g->ffn_h, T * FE, g_ds4_m5.sqrelu_clamp) &&
                  m5_graph_dense_mm(g->u_sh, m, l->ffn_down_shexp, g->ffn_h, T) &&
-                 ds4_gpu_m5_moe_experts_up_sqrelu_tensor(g->moe_h, g->latent, g->top_idx,
-                    m->map, m->size, l->ffn_up_exps->abs_offset, l->ffn_up_exps->type,
-                    T, NE, K, LD, FE, g_ds4_m5.sqrelu_clamp) &&
-                 ds4_gpu_m5_moe_experts_down_accum_tensor(g->routed_acc, g->moe_h, g->top_idx, g->top_w,
-                    m->map, m->size, l->ffn_down_exps->abs_offset, l->ffn_down_exps->type,
-                    T, NE, K, FE, LD) &&
+                 m5_graph_batch_experts(g, m, l->ffn_up_exps, l->ffn_down_exps, T) &&
                  ds4_gpu_m5_rmsnorm_tensor(g->routed_norm, g->routed_acc, m->map, m->size,
                     l->m5_moe_up_norm->abs_offset, T, LD, 0, DS4_RMS_EPS) &&
                  m5_graph_dense_mm(g->u, m, l->m5_moe_up_proj, g->routed_norm, T) &&
@@ -76726,12 +76752,7 @@ static bool m5_graph_mtp_batch_body(ds4_m5_gpu_graph **graphs, uint32_t T,
              m5_graph_dense_mm(g->ffn_h, m, w->m5_mtp_up_shexp, g->normed, T) &&
              ds4_gpu_m5_sqrelu_tensor(g->ffn_h, T * FE, g_ds4_m5.sqrelu_clamp) &&
              m5_graph_dense_mm(g->u_sh, m, w->m5_mtp_down_shexp, g->ffn_h, T) &&
-             ds4_gpu_m5_moe_experts_up_sqrelu_tensor(g->moe_h, g->latent, g->top_idx,
-                    m->map, m->size, w->m5_mtp_up_exps->abs_offset, w->m5_mtp_up_exps->type,
-                    T, NE, K, LD, FE, g_ds4_m5.sqrelu_clamp) &&
-             ds4_gpu_m5_moe_experts_down_accum_tensor(g->routed_acc, g->moe_h, g->top_idx, g->top_w,
-                    m->map, m->size, w->m5_mtp_down_exps->abs_offset, w->m5_mtp_down_exps->type,
-                    T, NE, K, FE, LD) &&
+             m5_graph_batch_experts(g, m, w->m5_mtp_up_exps, w->m5_mtp_down_exps, T) &&
              ds4_gpu_m5_rmsnorm_tensor(g->routed_norm, g->routed_acc, m->map, m->size,
                     w->m5_mtp_moe_up_norm->abs_offset, T, LD, 0, DS4_RMS_EPS) &&
              m5_graph_dense_mm(g->rx, m, w->m5_mtp_moe_up_proj, g->routed_norm, T) &&
