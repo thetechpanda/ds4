@@ -256,7 +256,49 @@ static char *json_minify_raw_value(const char *json) {
     return buf_take(&b);
 }
 
-#define SERVER_IMAGE_MARKER_BYTES 64
+/* An image stands in rendered prompt text as a fixed-width marker:
+ *
+ *   \036 DS4_IMAGE_ <72 hex digits> \x1f
+ *
+ * A request fills the digits with a random nonce, so that literal text cannot
+ * impersonate an image. The disk key uses the fingerprint and row count
+ * instead. Both forms preserve the same byte offsets in rendered text. */
+#define SERVER_IMAGE_MARKER_PREFIX "\036" "DS4_IMAGE_"
+#define SERVER_IMAGE_ID_BYTES \
+    (sizeof(((ds4_vision_embedding *)0)->fingerprint) + sizeof(uint32_t))
+#define SERVER_IMAGE_MARKER_LEN \
+    (sizeof(SERVER_IMAGE_MARKER_PREFIX) - 1 + 2 * SERVER_IMAGE_ID_BYTES + 1)
+#define SERVER_IMAGE_MARKER_BYTES (SERVER_IMAGE_MARKER_LEN + 1)
+/* Write one marker, without a terminating NUL, around the given bytes. */
+static void server_image_marker_write(char *dst,
+                                      const uint8_t id[SERVER_IMAGE_ID_BYTES]) {
+    static const char hex[] = "0123456789abcdef";
+    const size_t prefix = sizeof(SERVER_IMAGE_MARKER_PREFIX) - 1;
+    memcpy(dst, SERVER_IMAGE_MARKER_PREFIX, prefix);
+    for (size_t i = 0; i < SERVER_IMAGE_ID_BYTES; i++) {
+        dst[prefix + 2 * i] = hex[id[i] >> 4];
+        dst[prefix + 2 * i + 1] = hex[id[i] & 15];
+    }
+    dst[SERVER_IMAGE_MARKER_LEN - 1] = '\x1f';
+}
+
+static size_t server_image_marker_count(const char *text) {
+    size_t n = 0;
+    while ((text = strstr(text, SERVER_IMAGE_MARKER_PREFIX)) != NULL) {
+        text += sizeof(SERVER_IMAGE_MARKER_PREFIX) - 1;
+        n++;
+    }
+    return n;
+}
+
+static void server_image_identity_marker(char *dst, const ds4_vision_span *image) {
+    uint8_t id[SERVER_IMAGE_ID_BYTES];
+    const size_t fp = sizeof(image->embedding.fingerprint);
+    memcpy(id, image->embedding.fingerprint, fp);
+    for (size_t i = 0; i < sizeof(uint32_t); i++)
+        id[fp + i] = (uint8_t)(image->embedding.token_count >> (8 * i));
+    server_image_marker_write(dst, id);
+}
 
 typedef struct {
     char marker[SERVER_IMAGE_MARKER_BYTES];
@@ -332,7 +374,7 @@ static bool server_image_inputs_push_base64(server_image_inputs *images,
     server_image_input image = {0};
     if (!server_decode_base64(base64, &image.encoded, &image.encoded_len))
         return false;
-    unsigned char nonce[12];
+    uint8_t nonce[SERVER_IMAGE_ID_BYTES];
     if (!random_bytes(nonce, sizeof(nonce))) {
         uint64_t fallback = (uint64_t)time(NULL) ^
                             ((uint64_t)getpid() << 32) ^
@@ -340,15 +382,8 @@ static bool server_image_inputs_push_base64(server_image_inputs *images,
         memcpy(nonce, &fallback, sizeof(fallback));
         memset(nonce + sizeof(fallback), 0, sizeof(nonce) - sizeof(fallback));
     }
-    static const char hex[] = "0123456789abcdef";
-    size_t pos = (size_t)snprintf(image.marker, sizeof(image.marker),
-                                  "\036" "DS4_IMAGE_");
-    for (size_t i = 0; i < sizeof(nonce) && pos + 2 < sizeof(image.marker); i++) {
-        image.marker[pos++] = hex[nonce[i] >> 4];
-        image.marker[pos++] = hex[nonce[i] & 15];
-    }
-    image.marker[pos++] = '\x1f';
-    image.marker[pos] = '\0';
+    server_image_marker_write(image.marker, nonce);
+    image.marker[SERVER_IMAGE_MARKER_LEN] = '\0';
     if (images->len == images->cap) {
         size_t cap = images->cap ? images->cap * 2 : 2;
         images->v = xrealloc(images->v, cap * sizeof(images->v[0]));
@@ -4110,6 +4145,32 @@ static bool ds4_prompt_text_drop_oldest_images(request *r,
         buf_free(&out);
     }
     return ok;
+}
+
+/* The prompt text as cache lookups see it: every image marker renamed from
+ * its nonce to the image identity. Returns NULL when the request has no
+ * images, and when literal text spells a marker prefix: a key names images
+ * only where the prompt holds them, so equal bytes always mean equal images at
+ * equal positions. */
+static char *request_cache_text(const request *r) {
+    if (!r->image_count || !r->image_markers || !r->prompt_text) return NULL;
+    char *key = xstrdup(r->prompt_text);
+    const char *cursor = r->prompt_text;
+    for (size_t i = 0; i < r->image_count; i++) {
+        const char *marker = strstr(cursor, r->image_markers[i]);
+        if (!marker || strlen(r->image_markers[i]) != SERVER_IMAGE_MARKER_LEN) {
+            free(key);
+            return NULL;
+        }
+        server_image_identity_marker(key + (marker - r->prompt_text),
+                                     &r->images[i]);
+        cursor = marker + SERVER_IMAGE_MARKER_LEN;
+    }
+    if (server_image_marker_count(key) != r->image_count) {
+        free(key);
+        return NULL;
+    }
+    return key;
 }
 
 static bool request_tokenize_multimodal_prompt(ds4_engine *e, server *s,
@@ -10857,7 +10918,7 @@ struct server_slot {
      * length alone -- the vision fingerprint-prefix gate earlier in
      * slot_probe_reuse_locked() already proved it is the same image, so
      * only its byte length is needed to keep both text cursors aligned. */
-    size_t live_text_image_len[16];
+    size_t live_text_image_len[DS4_VISION_HARD_LIMIT];
     size_t live_text_image_count;
 
     job *assigned;
@@ -12325,6 +12386,95 @@ static ds4_kvstore_trailer_hooks kv_cache_tool_map_hooks(server *s,
     };
 }
 
+static void buf_put_tokens_text(buf *b, ds4_engine *engine,
+                                const ds4_tokens *tokens, int from, int to) {
+    ds4_tokens range = {.v = tokens->v + from, .len = to - from};
+    size_t len = 0;
+    char *text = render_tokens_text(engine, &range, &len);
+    buf_append(b, text, len);
+    free(text);
+}
+
+/* The checkpoint-side counterpart of request_cache_text(): the rendered text
+ * of the live tokens with every image block replaced by its identity marker,
+ * under the same rule that only images spell a marker prefix. Without images
+ * this is the plain rendered text. Returns NULL when the images cannot be
+ * named, for instance while the frontier stands inside a block. */
+static char *checkpoint_cache_text(server *s, ds4_session *session,
+                                   int from) {
+    const ds4_tokens *live = ds4_session_tokens(session);
+    ds4_vision_span images[DS4_VISION_HARD_LIMIT];
+    const int n = ds4_session_vision_identities(session, images,
+                                                DS4_VISION_HARD_LIMIT);
+    if (!live || from < 0 || from > live->len ||
+        n < 0 || n > DS4_VISION_HARD_LIMIT) return NULL;
+
+    const int wrapper = ds4_engine_vision_wrapper_tokens(s->engine);
+    buf b = {0};
+    int pos = from;
+    size_t emitted = 0;
+    for (int i = 0; i < n; i++) {
+        const int64_t start = (int64_t)images[i].token_start - wrapper;
+        const int64_t end = (int64_t)images[i].token_start +
+                            images[i].embedding.token_count + wrapper;
+        if (end <= from) continue;
+        if (start < pos || end > live->len) {
+            buf_free(&b);
+            return NULL;
+        }
+        char marker[SERVER_IMAGE_MARKER_LEN];
+        server_image_identity_marker(marker, &images[i]);
+        buf_put_tokens_text(&b, s->engine, live, pos, (int)start);
+        buf_append(&b, marker, sizeof(marker));
+        pos = (int)end;
+        emitted++;
+    }
+    buf_put_tokens_text(&b, s->engine, live, pos, live->len);
+    if (b.ptr && server_image_marker_count(b.ptr) != emitted) {
+        buf_free(&b);
+        return NULL;
+    }
+    return buf_take(&b);
+}
+
+/* A visible-transcript key masks its image markers (visible_prompt_key).
+ * Name the images there instead, in the order the session holds them. */
+static char *visible_cache_text(server *s, ds4_session *session,
+                                const char *visible_text,
+                                const visible_image_key *where, int frontier) {
+    ds4_vision_span images[DS4_VISION_HARD_LIMIT];
+    const int n = ds4_session_vision_identities(session, images,
+                                                DS4_VISION_HARD_LIMIT);
+    if (n < 0 || n > DS4_VISION_HARD_LIMIT) return NULL;
+    const int wrapper = ds4_engine_vision_wrapper_tokens(s->engine);
+    size_t count = 0;
+    while (count < (size_t)n && images[count].token_start - wrapper < (uint32_t)frontier) {
+        const uint64_t end = (uint64_t)images[count].token_start +
+                             images[count].embedding.token_count + wrapper;
+        if (end > (uint64_t)frontier) return NULL;
+        count++;
+    }
+    if (count != where->count) return NULL;
+    char *key = xstrdup(visible_text);
+    const size_t len = strlen(key);
+    for (size_t i = 0; i < where->count; i++) {
+        const size_t at = where->offsets[i];
+        bool masked = at <= len && len - at >= SERVER_IMAGE_MARKER_LEN;
+        for (size_t j = 0; masked && j < SERVER_IMAGE_MARKER_LEN; j++)
+            masked = key[at + j] == '\036';
+        if (!masked) {
+            free(key);
+            return NULL;
+        }
+        server_image_identity_marker(key + at, &images[i]);
+    }
+    if (server_image_marker_count(key) != where->count) {
+        free(key);
+        return NULL;
+    }
+    return key;
+}
+
 static bool kv_cache_store_live_prefix_text(server *s, server_slot *slot,
                                             const ds4_tokens *tokens,
                                             int store_len, const char *reason,
@@ -12332,16 +12482,19 @@ static bool kv_cache_store_live_prefix_text(server *s, server_slot *slot,
                                             uint8_t cache_text_ext,
                                             const char *cache_text_key,
                                             const char *protect_text) {
-    if (!s || !slot) return false;
+    if (!s || !slot || !s->kv.enabled || store_len < s->kv.opt.min_tokens)
+        return false;
     char err[160] = {0};
     ds4_kvstore_trailer_hooks hooks = kv_cache_tool_map_hooks(s, NULL);
     pthread_mutex_lock(&s->inference_mu);
-    /* The payload contains image-conditioned KV rows, but the disk key and
-     * trailer do not contain image fingerprints. Never let generic image
-     * placeholder tokens become a cache hit for a different image.
-     * sync_image_count covers progress-callback writes during prefill;
-     * checkpoint_image_count covers completed sessions. */
-    if (ds4_session_has_vision_state(slot->session)) {
+    const int images = ds4_session_vision_identities(slot->session, NULL, 0);
+    char *named_text = NULL;
+    if (images > 0 && !cache_text_override) {
+        named_text = checkpoint_cache_text(s, slot->session, 0);
+        cache_text_override = named_text;
+        cache_text_key = "token-text";
+    }
+    if (images < 0 || (images > 0 && !cache_text_override)) {
         pthread_mutex_unlock(&s->inference_mu);
         return false;
     }
@@ -12356,6 +12509,7 @@ static bool kv_cache_store_live_prefix_text(server *s, server_slot *slot,
                                                   &hooks, err, sizeof(err));
     pthread_mutex_unlock(&s->kv_mu);
     pthread_mutex_unlock(&s->inference_mu);
+    free(named_text);
     return ok;
 }
 
@@ -12401,6 +12555,7 @@ static void kv_cache_store_current(server *s, server_slot *slot,
     if (!tokens) return;
 
     char *visible_text = NULL;
+    visible_image_key visible_images = {0};
     uint8_t visible_ext = 0;
     const char *visible_key = NULL;
     pthread_mutex_lock(&s->tool_mu);
@@ -12410,6 +12565,7 @@ static void kv_cache_store_current(server *s, server_slot *slot,
         slot->responses_live.visible_text[0])
     {
         visible_text = xstrdup(slot->responses_live.visible_text);
+        visible_images = slot->responses_live.images;
         visible_ext = KV_EXT_RESPONSES_VISIBLE;
         visible_key = "responses-visible";
     } else if (slot->thinking_live.valid &&
@@ -12419,6 +12575,7 @@ static void kv_cache_store_current(server *s, server_slot *slot,
                slot->thinking_live.visible_text[0])
     {
         visible_text = xstrdup(slot->thinking_live.visible_text);
+        visible_images = slot->thinking_live.images;
         visible_ext = KV_EXT_THINKING_VISIBLE;
         visible_key = "thinking-visible";
     }
@@ -12429,6 +12586,12 @@ static void kv_cache_store_current(server *s, server_slot *slot,
      * key that payload by the visible protocol transcript, not by rendering the
      * hidden sampled tokens.  On load, DS4 restores the hidden KV payload and
      * tokenizes only the visible suffix that follows this key. */
+    if (visible_text && ds4_session_has_vision_state(slot->session)) {
+        char *named = visible_cache_text(s, slot->session, visible_text,
+                                         &visible_images, tokens->len);
+        free(visible_text);
+        visible_text = named;
+    }
     if (visible_text) {
         kv_cache_store_live_prefix_text(s, slot, tokens, tokens->len, reason,
                                         visible_text, visible_ext, visible_key,
@@ -12534,18 +12697,40 @@ static char *kv_cache_visible_prefix_text(server *s, server_slot *slot,
                                           const char **key_out) {
     if (!s || !slot || !tokens || store_len <= 0 || store_len > tokens->len) return NULL;
     char *visible = NULL;
+    visible_image_key images = {0};
     int from = 0;
     pthread_mutex_lock(&s->tool_mu);
     const visible_live_state *tl = &slot->thinking_live;
     if (tl->valid && !tl->token_text_disk_key &&
-        tl->visible_text && tl->visible_text[0] && tl->images.count == 0 &&
+        tl->visible_text && tl->visible_text[0] &&
         tl->live_tokens > 0 && tl->live_tokens <= store_len)
     {
         visible = xstrdup(tl->visible_text);
+        images = tl->images;
         from = tl->live_tokens;
     }
     pthread_mutex_unlock(&s->tool_mu);
     if (!visible) return NULL;
+    if (ds4_session_has_vision_state(slot->session)) {
+        char *named = visible_cache_text(s, slot->session, visible, &images, from);
+        free(visible);
+        if (!named) return NULL;
+        char *suffix = checkpoint_cache_text(s, slot->session, from);
+        if (!suffix) {
+            free(named);
+            return NULL;
+        }
+        buf b = {0};
+        buf_puts(&b, named);
+        buf_puts(&b, suffix);
+        free(suffix);
+        free(named);
+        visible = buf_take(&b);
+        from = store_len;
+    } else if (images.count) {
+        free(visible);
+        return NULL;
+    }
     if (from < store_len) {
         const ds4_tokens suffix = {
             .v = tokens->v + from, .len = store_len - from, .cap = 0,
@@ -12606,9 +12791,7 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
     ds4_kvstore_load_result lr = {0};
     ds4_kvstore_trailer_hooks hooks = kv_cache_tool_map_hooks(s, NULL);
     if (!server_prefill_enter(s, slot, NULL)) return 0;
-    /* Disk payloads intentionally carry no image identity. If this slot held
-     * vision state, discard it before restoring a text-only checkpoint so the
-     * next sync does not reject the fresh payload as a stale image match. */
+    /* A text-only payload replaces both the KV rows and their image metadata. */
     if (ds4_session_has_vision_state(slot->session)) {
         ds4_session_invalidate(slot->session);
     }
@@ -12705,20 +12888,14 @@ static size_t request_text_before_first_image(const request *req) {
     return marker ? (size_t)(marker - req->prompt_text) : 0;
 }
 
-/* A cold checkpoint of a multimodal prompt ends before its first image: the
- * disk format keys text alone.  A cut shorter than the store minimum is
- * returned as is and the caller then stores nothing. */
+/* Keep the cold checkpoint before the first image as a shared text fallback. */
 static int kv_cache_cold_len_before_first_image(int cold_store_len,
                                                 int first_image_pos) {
     return cold_store_len > first_image_pos ? first_image_pos : cold_store_len;
 }
 
-/* Disk payloads carry no image identity, so an image request loads at most the
- * text before its first image — the instructions a batch of photos shares.
- * Nothing is re-tokenized: the loaded tokens must be an exact prefix of the
- * multimodal prompt, which the sync then continues with the images in place.
- * A payload that is not (a text entry whose last token differs) is dropped
- * and the prompt prefills from zero, as it did before. */
+/* A text checkpoint remains useful when no image checkpoint matches. Check
+ * the exact tokens before continuing with the original multimodal prompt. */
 static int kv_cache_try_load_image_prefix(server *s, server_slot *slot,
                                           const request *req,
                                           char **loaded_path_out,
@@ -12775,7 +12952,7 @@ static bool build_live_prompt_suffix(server *s, server_slot *slot,
     ds4_tokens prompt = {0};
     ds4_tokens_copy(&prompt, live);
     const char *cursor = suffix;
-    const int wrapper = ds4_engine_is_glm_dsa(s->engine) ? 1 : 0;
+    const int wrapper = ds4_engine_vision_wrapper_tokens(s->engine);
     for (size_t i = old_count; i < req->image_count; i++) {
         const char *marker = strstr(cursor, req->image_markers[i]);
         int64_t start = (int64_t)req->images[i].token_start - wrapper;
@@ -12806,6 +12983,43 @@ static bool build_live_prompt_suffix(server *s, server_slot *slot,
 }
 
 
+
+static int kv_cache_try_load_vision(server *s, server_slot *slot,
+                                    const request *req, const char *cache_text,
+                                    ds4_tokens *effective_prompt,
+                                    char **path_out, uint8_t *ext_flags_out,
+                                    const char **suffix_out) {
+    if (!server_prefill_enter(s, slot, NULL)) return 0;
+    ds4_kvstore_load_result lr = {0};
+    ds4_kvstore_trailer_hooks hooks = kv_cache_tool_map_hooks(s, NULL);
+    pthread_mutex_lock(&s->kv_mu);
+    int loaded = ds4_kvstore_try_load_vision(&s->kv, s->engine, slot->session,
+                                             cache_text, req->images, req->image_count,
+                                             &lr, &hooks, req->api == API_RESPONSES);
+    pthread_mutex_unlock(&s->kv_mu);
+    if (loaded > 0) {
+        const size_t off = ds4_kvstore_text_suffix_offset(
+            cache_text, cache_text, lr.text_bytes, lr.ext_flags,
+            ds4_session_tokens(slot->session), ds4_token_eos(s->engine),
+            ds4_engine_is_qwen4(s->engine));
+        const char *suffix = req->prompt_text + off;
+        if (build_live_prompt_suffix(s, slot, req, suffix, effective_prompt)) {
+            *path_out = lr.path;
+            lr.path = NULL;
+            *ext_flags_out = lr.ext_flags;
+            *suffix_out = suffix;
+        } else {
+            ds4_session_invalidate(slot->session);
+            server_log(DS4_LOG_KVCACHE,
+                       "ds4-server: kv cache vision hit discarded reason=image-suffix file=%s",
+                       lr.path);
+            loaded = 0;
+        }
+    }
+    ds4_kvstore_load_result_free(&lr);
+    server_prefill_leave(s);
+    return loaded;
+}
 
 /* =========================================================================
  * Live-state reuse probe.
@@ -13139,7 +13353,7 @@ static void slot_refresh_live_text(server *s, server_slot *slot) {
      * may not), so this checks their actual rendered text rather than
      * assuming a fixed convention from the engine type. */
     size_t nimg = ds4_session_checkpoint_image_count(slot->session);
-    if (nimg > 16) nimg = 16;
+    if (nimg > DS4_VISION_HARD_LIMIT) nimg = DS4_VISION_HARD_LIMIT;
     static const char VSTART[] = "<|vision_start|>", VEND[] = "<|vision_end|>";
     for (size_t i = 0; i < nimg; i++) {
         uint32_t token_start = 0, token_count = 0;
@@ -14088,10 +14302,12 @@ static int server_multimodal_resume_pos(ds4_session *session,
 
 static int server_multimodal_prefill_target(const ds4_vision_span *images,
                                            size_t image_count, int done,
-                                           int target, int prompt_len, bool shared_turn) {
+                                           int target, int prompt_len,
+                                           int wrapper, bool shared_turn) {
     for (size_t i = 0; i < image_count; i++) {
-        uint32_t start = images[i].token_start;
-        uint64_t end = (uint64_t)start + images[i].embedding.token_count;
+        uint32_t start = images[i].token_start - wrapper;
+        uint64_t end = (uint64_t)images[i].token_start +
+                       images[i].embedding.token_count + wrapper;
         if ((uint64_t)target > start && (uint64_t)target < end) {
             /* During contention, yield at the start of a large image. The
              * next turn can process the image whole using this checkpoint. */
@@ -14126,6 +14342,7 @@ static int server_session_sync_multimodal(server *s, server_slot *slot,
     int done = server_multimodal_resume_pos(slot->session, prompt,
                                             images, image_count);
     pthread_mutex_unlock(&s->inference_mu);
+    const int wrapper = ds4_engine_vision_wrapper_tokens(s->engine);
     bool called = false;
     while (!g_stop_requested && !slot_job_cancelled(slot) &&
            (!called || done < prompt->len)) {
@@ -14136,11 +14353,12 @@ static int server_session_sync_multimodal(server *s, server_slot *slot,
         int target = done + (quantum < remaining ? quantum : remaining);
         if (target <= 0) target = prompt->len;
         target = server_multimodal_prefill_target(images, image_count, done, target,
-                                                  prompt->len, quantum < full_quantum);
+                                                  prompt->len, wrapper,
+                                                  quantum < full_quantum);
         size_t prefix_images = 0;
         while (prefix_images < image_count) {
             uint64_t end = (uint64_t)images[prefix_images].token_start +
-                           images[prefix_images].embedding.token_count;
+                           images[prefix_images].embedding.token_count + wrapper;
             if (end > (uint64_t)target) break;
             prefix_images++;
         }
@@ -15288,15 +15506,8 @@ static void *decode_worker_main(void *arg) {
     return NULL;
 }
 
-/* --image-prefix-snapshot.  Stateless image requests (one photo per request
- * behind a long fixed system prompt) never reuse KV: the live gate refuses a
- * slot whose image differs, the recurrent state cannot rewind to the text
- * before the image, and disk checkpoints are disabled for multimodal
- * requests.  Keep one in-memory snapshot per slot of the session at the chat
- * anchor -- everything before the last user message, the same boundary the
- * disk cache uses for cold text prompts -- and restore it when the next image
- * request renders the identical prefix.  The snapshot is taken from a
- * text-only sync, so it carries no image state. */
+/* --image-prefix-snapshot keeps a text-only fallback per slot at the chat
+ * anchor. Requests with different images can reuse this shared prefix. */
 /* Position of the snapshot boundary: the last message-start marker before
  * the first image token, or 0 when there is none at or past min_tokens.
  * With role tokens (DeepSeek) that is the last user marker, and the scan
@@ -15329,6 +15540,7 @@ static int image_prefix_anchor(server *s, const request *req) {
         if (req->images[i].token_start < first_image)
             first_image = req->images[i].token_start;
     }
+    first_image -= ds4_engine_vision_wrapper_tokens(s->engine);
     const int min_tokens = s->kv.opt.min_tokens > 0 ? s->kv.opt.min_tokens : 512;
     return image_prefix_anchor_pos(&req->prompt, first_image,
                                    ds4_token_user(s->engine),
@@ -15579,6 +15791,10 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
         prompt_for_sync = &effective_prompt;
         break;
     case REUSE_PREFIX_SNAPSHOT:
+        if (multimodal && s->kv.enabled) {
+            cached = 0;
+            break;
+        }
         cached = image_prefix_try_restore(s, slot, &j->req.prompt,
                                           reuse.reuse_tokens);
         if (cached > 0) cache_source = "prefix-snapshot";
@@ -15616,18 +15832,43 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
                    j->req.image_count, cached, prompt_for_sync->len);
     }
     if (cached == 0) slot->continued_last_store_tokens = 0;
+    char *image_cache_text = multimodal && cached == 0 && s->kv.enabled ?
+        request_cache_text(&j->req) : NULL;
     if (s->kv.enabled && cached == 0 && old_pos >= s->kv.opt.min_tokens) {
-        /* Loading a disk snapshot or prefilling another prompt replaces the
-         * live session. Persist its text checkpoint first, including when the
-         * new request has an image. Image-bearing live states are rejected by
-         * the disk store because its key carries no image identity. */
+        /* Preserve the outgoing frontier before another history replaces it. */
         if (!kv_cache_store_current_scheduled(s, slot, "evict",
+                                              image_cache_text ? image_cache_text :
                                               j->req.prompt_text)) {
+            free(image_cache_text);
             ds4_tokens_free(&effective_prompt);
             return;
         }
     }
     bool thinking_live_rearmed_from_disk = false;
+    if (image_cache_text) {
+        const char *suffix = NULL;
+        disk_cached = kv_cache_try_load_vision(s, slot, &j->req, image_cache_text,
+                                              &effective_prompt, &disk_cache_path,
+                                              &disk_cache_ext_flags, &suffix);
+        if (disk_cached > 0) {
+            cached = disk_cached;
+            cache_source = "disk-vision";
+            prompt_for_sync = &effective_prompt;
+            kv_cache_slot_note_store(slot, cached);
+            if (disk_cache_ext_flags & KV_EXT_THINKING_VISIBLE) {
+                /* Only the images before the restored frontier belong to its
+                 * visible transcript. The remaining markers are in suffix. */
+                request prefix = j->req;
+                prefix.image_count = ds4_session_checkpoint_image_count(slot->session);
+                char *visible = xstrndup(j->req.prompt_text,
+                                          (size_t)(suffix - j->req.prompt_text));
+                thinking_live_remember(s, slot, visible, &prefix);
+                thinking_live_rearmed_from_disk = true;
+                free(visible);
+            }
+        }
+        free(image_cache_text);
+    }
     if (!multimodal && cached == 0) {
         size_t disk_cache_text_bytes = 0;
         disk_cached = kv_cache_try_load(s, slot, &j->req, &effective_prompt,
@@ -15667,6 +15908,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
             for (size_t i = 0; i < j->req.image_count; i++)
                 if (j->req.images[i].token_start < first)
                     first = j->req.images[i].token_start;
+            first -= ds4_engine_vision_wrapper_tokens(s->engine);
             anchor = first > 8192 ? 8192 : (int)first;
             if (anchor < 512) anchor = 0;
         }
@@ -15688,11 +15930,13 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
             }
         }
     }
+    if (multimodal && !thinking_live_continuation && !thinking_live_rearmed_from_disk)
+        thinking_live_clear(s, slot);
     const bool responses_reasoning_state_preserved =
         cached > 0 &&
         ((!strcmp(cache_source, "responses-visible") ||
           !strcmp(cache_source, "responses-tool-output")) ||
-         (!strcmp(cache_source, "disk-text") &&
+         (disk_cached > 0 &&
           (disk_cache_ext_flags & KV_EXT_RESPONSES_VISIBLE)));
     const bool responses_visible_replay_without_reasoning =
         responses_protocol &&
@@ -15775,9 +16019,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
 
     bool cold_saved = false;
     int cold_store_len = 0;
-    /* An image request may store only text before its first image. Its image
-     * positions are known against the original prompt, not a spliced live
-     * continuation. Keep the existing text cold-anchor policy for both. */
+    /* Keep the cold text anchor for fallback across different images. */
     if (cached == 0 &&
         ((!multimodal && image_prefix_store_len == 0) ||
          (multimodal && prompt_for_sync == &j->req.prompt))) {
@@ -15786,7 +16028,8 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
                                                    ds4_token_assistant(s->engine));
         if (multimodal) {
             cold_store_len = kv_cache_cold_len_before_first_image(
-                cold_store_len, (int)j->req.images[0].token_start);
+                cold_store_len, (int)j->req.images[0].token_start -
+                ds4_engine_vision_wrapper_tokens(s->engine));
         }
     } else if (!multimodal && s->kv.enabled &&
                s->kv.opt.cold_anchor == DS4_KVSTORE_COLD_ANCHOR_LAST_USER &&
@@ -15924,7 +16167,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
     }
     ds4_session_set_progress(slot->session, NULL, NULL);
     ds4_session_set_display_progress(slot->session, NULL, NULL);
-    if (!multimodal) kv_cache_maybe_store_continued(s, slot);
+    kv_cache_maybe_store_continued(s, slot);
     server_log(DS4_LOG_PREFILL,
                "ds4-server: %s ctx=%s%s%s prompt done %.3fs",
                j->req.kind == REQ_CHAT ? "chat" : "completion",
@@ -16069,7 +16312,7 @@ decode_again:
             dsml_tracker.decode : DSML_DECODE_OUTSIDE;
         const bool in_tool_call = dsml_decode_state_is_tool(dsml_state);
         if (!(j->req.kind == REQ_CHAT && j->req.has_tools && (saw_tool_start || in_tool_call))) {
-            if (!multimodal) kv_cache_maybe_store_continued(s, slot);
+            kv_cache_maybe_store_continued(s, slot);
         }
         float temperature = j->req.sampling.temperature;
         int top_k = j->req.sampling.top_k;
@@ -18842,9 +19085,11 @@ static void test_prefill_turn_sharing(void) {
     pthread_mutex_destroy(&s.inference_mu);
 
     const ds4_vision_span image = {.token_start = 100, .embedding = {.token_count = 600}};
-    TEST_ASSERT(server_multimodal_prefill_target(&image, 1, 0, 256, 800, true) == 100);
-    TEST_ASSERT(server_multimodal_prefill_target(&image, 1, 100, 356, 800, true) == 700);
-    TEST_ASSERT(server_multimodal_prefill_target(&image, 1, 0, 256, 800, false) == 700);
+    TEST_ASSERT(server_multimodal_prefill_target(&image, 1, 0, 256, 800, 0, true) == 100);
+    TEST_ASSERT(server_multimodal_prefill_target(&image, 1, 100, 356, 800, 0, true) == 700);
+    TEST_ASSERT(server_multimodal_prefill_target(&image, 1, 0, 256, 800, 0, false) == 700);
+    TEST_ASSERT(server_multimodal_prefill_target(&image, 1, 0, 256, 800, 1, true) == 99);
+    TEST_ASSERT(server_multimodal_prefill_target(&image, 1, 99, 356, 800, 1, true) == 701);
 }
 
 static void test_mixed_prefill_quantum_option(void) {
@@ -29042,6 +29287,44 @@ static void test_visible_image_key(void) {
     free(visible);
 }
 
+static void test_image_disk_key(void) {
+    enum { count = 24 };
+    ds4_vision_span images[count] = {0};
+    char markers[count][SERVER_IMAGE_MARKER_BYTES];
+    request req = {.image_count = count, .image_markers = markers, .images = images};
+    char *keys[2];
+    for (int replay = 0; replay < 2; replay++) {
+        buf prompt = {0};
+        for (int i = 0; i < count; i++) {
+            const uint8_t nonce[SERVER_IMAGE_ID_BYTES] = {(uint8_t)i, (uint8_t)replay};
+            server_image_marker_write(markers[i], nonce);
+            markers[i][SERVER_IMAGE_MARKER_LEN] = '\0';
+            images[i].embedding.token_count = 32;
+            images[i].embedding.fingerprint[0] = (uint8_t)i;
+            buf_puts(&prompt, "screenshot ");
+            buf_puts(&prompt, markers[i]);
+        }
+        req.prompt_text = prompt.ptr;
+        keys[replay] = request_cache_text(&req);
+        TEST_ASSERT(keys[replay] && strlen(keys[replay]) == prompt.len);
+        if (replay == 1) {
+            images[17].embedding.fingerprint[1]++;
+            char *changed = request_cache_text(&req);
+            TEST_ASSERT(changed && strcmp(changed, keys[0]));
+            size_t at = 17 * (strlen("screenshot ") + SERVER_IMAGE_MARKER_LEN);
+            TEST_ASSERT(!memcmp(changed, keys[0], at));
+            free(changed);
+            buf_puts(&prompt, keys[0]);  /* Literal marker spellings are rejected. */
+            req.prompt_text = prompt.ptr;
+            TEST_ASSERT(!request_cache_text(&req));
+        }
+        buf_free(&prompt);
+    }
+    TEST_ASSERT(!strcmp(keys[0], keys[1]));
+    free(keys[0]);
+    free(keys[1]);
+}
+
 static void test_anthropic_tool_image_output(void) {
     buf json = {0};
     buf_puts(&json, "[{\"content\":[{\"type\":\"tool_result\","
@@ -29524,6 +29807,7 @@ static void ds4_server_unit_tests_run(void) {
     test_deepseek41_anthropic_results();
     test_deepseek41_live_result_order();
     test_visible_image_key();
+    test_image_disk_key();
     test_anthropic_tool_image_output();
     test_responses_tool_image_output();
     test_server_image_embedding_cache();

@@ -209,12 +209,20 @@ Disk caching saves useful prefixes across slot reuse and server restarts:
 
 Clients can resend complete conversation histories. The server first tries
 the live token prefix, then compatible rendered-text prefixes from disk, and
-prefills the new suffix. With multiple slots, each slot has its own live state;
-disk is the additional persistence layer, not the only way to retain sessions.
+prefills the new suffix. With multiple slots, disk snapshots survive eviction
+from the resident sessions.
+
+Image checkpoints include the identities of the images they cover. On a live
+miss, the server checks disk for a matching image checkpoint before it tries
+the in-memory text prefix. A successful load logs `kv cache hit vision`.
+Changing an image or dropping it from the retained history limits reuse to
+checkpoints before that change. Existing text-only checkpoints still work.
+Keep the same model and vision projector when reusing an image cache.
 
 TP cache loading rebuilds the saved token prefix on both ranks. It is not an
 instantaneous restoration of both GPUs. Pipeline loading redistributes the
-saved layer state over its route.
+saved layer state over its route. TP and pipeline sessions support text-only
+disk checkpoints.
 
 Defaults are intended to avoid saving fragile token boundaries. For unusual
 workloads, the controls are `--kv-cache-min-tokens`,
