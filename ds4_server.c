@@ -945,6 +945,9 @@ static void request_free(request *r) {
     memset(r, 0, sizeof(*r));
 }
 
+/* A Mistral control marker is meaningful only when it came from one atomic
+ * Tekken control token. The caller checks the sampled token ID before calling
+ * this helper; byte offsets remain valid when the output buffer grows. */
 static void mistral_note_control(mistral_output *m, const char *piece,
                                  size_t pos, bool thinking) {
     if (!pos && !strcmp(piece, "[THINK]")) m->opened = true;
@@ -970,7 +973,6 @@ static void mistral_output_truncate(mistral_output *m, size_t len) {
     while (m->calls.len && m->calls.v[m->calls.len - 1] >= len)
         m->calls.len--;
 }
-
 
 #define DS4_EMBEDDING_MAX_BATCH 64
 #define DS4_EMBEDDING_DEFAULT_INPUT_CAP 8192
@@ -10965,6 +10967,18 @@ typedef struct {
 
 #include "dashboard/metrics.h"
 
+/* Stack-owned request for one prefill turn. model_mu protects the pointer,
+ * selection, result and lifetime. Once selected, the slot worker waits until
+ * the elected worker has finished using its prompt and progress callback. */
+typedef struct {
+    const ds4_tokens *prompt;
+    int frontier;
+    bool selected;
+    bool done;
+    int result;
+    char err[160];
+} server_prefill_work;
+
 struct server_slot {
     dashboard_slot_metrics dashboard;
     server *srv;
@@ -11003,6 +11017,7 @@ struct server_slot {
     job *running;
     bool busy;
     bool prefill_waiting;
+    server_prefill_work *prefill_work;
     bool prefill_admitted;
     int prefill_chunk_left;
     double prefill_wait_deadline;
@@ -11194,6 +11209,11 @@ struct server {
     bool model_busy;
     bool qwen4_batch_mtp;
     bool mistral5_batch_mtp;
+    bool mistral5_native_prefill;
+    bool mistral5_native_prefill_initial_burst;
+    bool generation_decode_started; /* model_mu: a current generation has taken a decode turn */
+    int mistral5_native_prefill_batch_limit;
+    int mistral5_native_prefill_scalar_quantum;
     bool prompt_tail_cache; /* Qualified Metal prompt checkpoint policy. */
     bool model_stopping;
     server_scheduler scheduler;
@@ -14470,6 +14490,278 @@ static int server_prefill_quantum(server *s) {
     return server_prefill_quantum_for(s, generation_active);
 }
 
+#define SERVER_MISTRAL_PREFILL_MAX 16
+#define SERVER_MISTRAL_PREFILL_COALESCE_US 3000
+#define SERVER_MISTRAL_PREFILL_SHORT_MAX 2048
+#define SERVER_MISTRAL_PREFILL_BATCH_MAX 4096
+#define SERVER_MISTRAL_PREFILL_SCALAR_DEFAULT 2048
+
+/* model_mu held. The round-robin head owns the turn. Scalar operations
+ * (disk restores, images, etc.) may be interspersed with compatible prompts.
+ * Group around them within one turn, but leave the cursor before the first
+ * skipped scalar so that it owns the next turn after this bounded dispatch. */
+static int server_mistral_prefill_collect_locked(server *s, server_slot *leader,
+        server_slot **members, int limit, int *cursor) {
+    int n = 0;
+    bool skipped_scalar = false;
+    *cursor = leader->id;
+    for (int i = 0; i < s->slot_count && n < limit; i++) {
+        server_slot *slot = &s->slots[(leader->id + i) % s->slot_count];
+        if (!slot->prefill_waiting || slot_job_cancelled(slot)) continue;
+        if (!slot->prefill_work) {
+            skipped_scalar = true;
+            continue;
+        }
+        members[n++] = slot;
+        if (!skipped_scalar) *cursor = slot->id;
+    }
+    return n;
+}
+
+/* Prefer complete short prompt suffixes over equal-width slices. Splitting
+ * a 1k prompt at 1024 creates an expensive second layer-major dispatch for a
+ * few remaining tokens. Preserve selection order and choose the largest
+ * prefix of complete suffixes that fits one graph. If a member cannot fit
+ * individually, or fewer than two complete prompts fit, retain the ordinary
+ * balanced slices so long prompts continue making progress. */
+static int server_mistral_prefill_plan(int count, int budget, const int *remaining,
+        const int *capacities, int *rows) {
+    bool all_individually_fit = count > 1;
+    for (int i = 0; i < count; i++) {
+        if (remaining[i] > budget || remaining[i] > capacities[i]) {
+            all_individually_fit = false;
+            break;
+        }
+    }
+    if (all_individually_fit) {
+        int full = 0, available = budget;
+        while (full < count && remaining[full] <= available) {
+            available -= remaining[full];
+            full++;
+        }
+        if (full >= 2) {
+            for (int i = 0; i < full; i++) rows[i] = remaining[i];
+            return full;
+        }
+    }
+    int available = budget;
+    for (int i = 0; i < count; i++) {
+        int width = available / (count - i);
+        if (width > capacities[i]) width = capacities[i];
+        rows[i] = width < remaining[i] ? width : remaining[i];
+        available -= rows[i];
+    }
+    return count;
+}
+
+/* Collection can leave the cursor before a pending scalar turn. Shrinking
+ * the member prefix must also avoid advancing beyond an unselected prompt. */
+static int server_mistral_prefill_prefix_cursor(server_slot **members, int count, int cursor) {
+    for (int i = 0; i < count; i++)
+        if (members[i]->id == cursor) return cursor;
+    return members[count - 1]->id;
+}
+
+static bool server_mistral_prefill_group_allowed_locked(const server *s) {
+    return s->scheduler == SERVER_SCHEDULER_POLITE && s->prefill_chunk_steps == 1 &&
+           (s->active_generations == 0 ||
+            (s->mistral5_native_prefill_initial_burst &&
+             !s->generation_decode_started && s->prefill_decode_grace_ms == 0));
+}
+
+/* Native Mistral packing uses the leader's ordinary prefill scratch. Keep
+ * its default row budget at 2,048; an opt-in increase to 4,096 is clipped by
+ * both the scheduler quantum and the existing session scratch capacity. */
+static int server_mistral_prefill_batch_budget(int scheduler_budget, int slot_cap,
+        int configured_limit) {
+    if (configured_limit <= 0) configured_limit = SERVER_MISTRAL_PREFILL_SHORT_MAX;
+    if (configured_limit > SERVER_MISTRAL_PREFILL_BATCH_MAX)
+        configured_limit = SERVER_MISTRAL_PREFILL_BATCH_MAX;
+    if (scheduler_budget > configured_limit) scheduler_budget = configured_limit;
+    if (slot_cap > 0 && scheduler_budget > slot_cap) scheduler_budget = slot_cap;
+    return scheduler_budget;
+}
+
+static bool server_mistral_prefill_initial_candidate(const server *s,
+        int frontier, int prompt_len) {
+    return s && s->mistral5_native_prefill && frontier == 0 &&
+           prompt_len > 0 && prompt_len <= SERVER_MISTRAL_PREFILL_SHORT_MAX;
+}
+
+/* One bounded turn. Return UNSUPPORTED before registering when scalar sync
+ * is required. Once registered, this worker must either withdraw while still
+ * waiting or wait for the elected executor to finish its selected work. */
+static int server_mistral_prefill_turn(server *s, server_slot *slot,
+        const ds4_tokens *prompt, int frontier, char *err, size_t errlen) {
+    if (!server_mistral_prefill_initial_candidate(s, frontier, prompt->len) ||
+        ds4_session_has_vision_state(slot->session)) return DS4_PREFILL_BATCH_UNSUPPORTED;
+    int limit = server_concurrent_limit(s->max_prefill_sessions, s->slot_count);
+    if (limit > SERVER_MISTRAL_PREFILL_MAX) limit = SERVER_MISTRAL_PREFILL_MAX;
+    if (limit < 2) return DS4_PREFILL_BATCH_UNSUPPORTED;
+    const int cap = ds4_session_prefill_cap(slot->session);
+    if (cap < 2) return DS4_PREFILL_BATCH_UNSUPPORTED;
+    if (limit > cap) limit = cap;
+
+    server_prefill_work work = {.prompt = prompt, .frontier = frontier};
+    pthread_mutex_lock(&s->model_mu);
+    if (!server_mistral_prefill_group_allowed_locked(s)) {
+        pthread_mutex_unlock(&s->model_mu);
+        return DS4_PREFILL_BATCH_UNSUPPORTED;
+    }
+    slot->prefill_work = &work;
+    slot->prefill_waiting = true;
+    pthread_cond_broadcast(&s->model_cv);
+    double coalesce_until = 0.0;
+    while (!work.done) {
+        /* Selected peers cannot leave their stack until the executor publishes
+         * all results, even if they disconnect or the server shuts down. */
+        if (work.selected) {
+            pthread_cond_wait(&s->model_cv, &s->model_mu);
+            continue;
+        }
+        if (g_stop_requested || s->model_stopping || slot_job_cancelled(slot)) {
+            slot->prefill_work = NULL;
+            slot->prefill_waiting = false;
+            server_prefill_release_locked(s, slot);
+            pthread_cond_broadcast(&s->model_cv);
+            pthread_mutex_unlock(&s->model_mu);
+            return DS4_SESSION_SYNC_INTERRUPTED;
+        }
+        if (!server_prefill_can_enter_locked(s, slot, now_sec())) {
+            pthread_cond_wait(&s->model_cv, &s->model_mu);
+            continue;
+        }
+
+        const bool active = s->active_generations > 0;
+        const bool group = server_mistral_prefill_group_allowed_locked(s);
+        int budget = server_mistral_prefill_batch_budget(
+                server_prefill_quantum_for(s, active), cap,
+                s->mistral5_native_prefill_batch_limit);
+        int group_limit = group ? limit : 1;
+        if (group_limit > budget) group_limit = budget;
+        int cursor;
+        server_slot *members[SERVER_MISTRAL_PREFILL_MAX];
+        int n = server_mistral_prefill_collect_locked(s, slot, members, group_limit, &cursor);
+        if (n < 2 && group_limit > 1) {
+            const double now = now_sec();
+            if (!coalesce_until) coalesce_until = now + SERVER_MISTRAL_PREFILL_COALESCE_US / 1000000.0;
+            if (now < coalesce_until) {
+                struct timespec deadline;
+                clock_gettime(CLOCK_REALTIME, &deadline);
+                timespec_add_us(&deadline, (long)((coalesce_until - now) * 1000000.0) + 1);
+                pthread_cond_timedwait(&s->model_cv, &s->model_mu, &deadline);
+                continue;
+            }
+        }
+        /* The elected member can be cancelled between the checks above and
+         * collection. Withdraw on the next loop rather than execute a peer's
+         * turn under the wrong round-robin owner. */
+        if (!n || members[0] != slot) continue;
+        if (n > 1) {
+            if (budget > cap) budget = cap;
+        } else {
+            budget = server_share_prefill_quantum_locked(s, budget);
+        }
+        ds4_tokens prefixes[SERVER_MISTRAL_PREFILL_MAX];
+        ds4_prefill_item items[SERVER_MISTRAL_PREFILL_MAX];
+        server_prefill_work *jobs[SERVER_MISTRAL_PREFILL_MAX];
+        int remaining[SERVER_MISTRAL_PREFILL_MAX], capacities[SERVER_MISTRAL_PREFILL_MAX];
+        int rows[SERVER_MISTRAL_PREFILL_MAX];
+        for (int i = 0; i < n; i++) {
+            jobs[i] = members[i]->prefill_work;
+            remaining[i] = jobs[i]->prompt->len - jobs[i]->frontier;
+            capacities[i] = n > 1 ? ds4_session_prefill_cap(members[i]->session) : budget;
+        }
+        n = server_mistral_prefill_plan(n, budget, remaining, capacities, rows);
+        cursor = server_mistral_prefill_prefix_cursor(members, n, cursor);
+        int remaining_budget = budget;
+        for (int i = 0; i < n; i++) {
+            server_slot *member = members[i];
+            remaining_budget -= rows[i];
+            prefixes[i] = *jobs[i]->prompt;
+            prefixes[i].len = jobs[i]->frontier + rows[i];
+            items[i] = (ds4_prefill_item){member->session, &prefixes[i]};
+            jobs[i]->selected = true;
+            member->prefill_waiting = false;
+            if (!member->prefill_admitted) {
+                member->prefill_admitted = true;
+                s->admitted_prefills++;
+            }
+        }
+        if (!s->prefill_pause_started) s->prefill_pause_started = now_sec();
+        s->prefill_phase_active = true;
+        buf yield_line = {0};
+        bool yield_log = server_log_prefill_yield_locked(s, &yield_line);
+        s->last_prefill_slot = cursor;
+        s->model_busy = true;
+        pthread_mutex_unlock(&s->model_mu);
+        if (yield_log) server_log(DS4_LOG_PREFILL, "%s", yield_line.ptr);
+        buf_free(&yield_line);
+
+        pthread_mutex_lock(&s->inference_mu);
+        const uint64_t saved_id = server_log_request_id;
+        const int saved_slot = server_log_slot;
+        char batch_err[160] = {0};
+        double t0 = now_sec();
+        int rc = n > 1 ? ds4_sessions_prefill_mistral_batch(items, n, batch_err, sizeof(batch_err))
+                       : DS4_PREFILL_BATCH_UNSUPPORTED;
+        if (n > 1 && rc == 0) {
+            int rows = budget - remaining_budget;
+            double elapsed = now_sec() - t0;
+            server_log(DS4_LOG_PREFILL, "ds4-server: Mistral native prefill batch sessions=%d rows=%d elapsed=%.3fs rate=%.2f t/s",
+                       n, rows, elapsed, elapsed > 0 ? rows / elapsed : 0.0);
+        }
+        /* Unsupported combinations and a cancellation before graph launch
+         * leave all sessions untouched. Process those slots serially under
+         * this same bounded turn; a true graph failure has invalidated all. */
+        for (int i = 0; i < n; i++) {
+            server_slot *member = members[i];
+            if (rc == DS4_PREFILL_BATCH_UNSUPPORTED || rc == DS4_SESSION_SYNC_INTERRUPTED) {
+                server_log_request_id = member->running ? member->running->id : 0;
+                server_log_slot = member->id;
+                jobs[i]->result = g_stop_requested || slot_job_cancelled(member) ? DS4_SESSION_SYNC_INTERRUPTED :
+                    ds4_session_sync(member->session, &prefixes[i], jobs[i]->err, sizeof(jobs[i]->err));
+            } else {
+                jobs[i]->result = rc;
+                if (rc != 0) snprintf(jobs[i]->err, sizeof(jobs[i]->err), "%s", batch_err);
+            }
+            /* A progress callback can detect a disconnected selected peer
+             * after the whole graph committed. Keep its usable checkpoint,
+             * but return interrupted and let that slot worker unwind. */
+            if (jobs[i]->result == 0 && (g_stop_requested || slot_job_cancelled(member))) {
+                jobs[i]->result = DS4_SESSION_SYNC_INTERRUPTED;
+                snprintf(jobs[i]->err, sizeof(jobs[i]->err), "interrupted");
+            }
+        }
+        server_log_request_id = saved_id;
+        server_log_slot = saved_slot;
+        server_prefill_leave(s);
+        pthread_mutex_lock(&s->model_mu);
+        for (int i = 0; i < n; i++) {
+            members[i]->prefill_work = NULL;
+            jobs[i]->done = true;
+        }
+        pthread_cond_broadcast(&s->model_cv);
+    }
+    pthread_mutex_unlock(&s->model_mu);
+    if (work.result != 0 && work.err[0] && err && errlen)
+        snprintf(err, errlen, "%s", work.err);
+    return work.result;
+}
+
+/* The original suffix size, rather than the final remainder of a long
+ * prefill, decides whether native packing is useful. Keep long prompts on
+ * the measured scalar path even with an enlarged graph prefill capacity. */
+static bool server_mistral_prefill_long_scalar(const server *s, int initial_suffix) {
+    return s->mistral5_native_prefill && initial_suffix > SERVER_MISTRAL_PREFILL_SHORT_MAX;
+}
+
+static int server_mistral_prefill_scalar_quantum(const server *s, int scheduler_quantum) {
+    int cap = s->mistral5_native_prefill_scalar_quantum;
+    if (cap <= 0) cap = SERVER_MISTRAL_PREFILL_SCALAR_DEFAULT;
+    return scheduler_quantum < cap ? scheduler_quantum : cap;
+}
+
 /* Synchronize one resident slot without monopolizing the model executor.  A
  * non-matching prompt is first rebuilt to one quantum; a matching checkpoint
  * advances from its current frontier. Absolute positions remain session-local,
@@ -14489,11 +14781,31 @@ static int server_session_sync(server *s, server_slot *slot,
     int common = ds4_session_common_prefix(slot->session, prompt);
     int done = common == live && prompt->len >= live ? live : 0;
     bool called = false;
+    const bool long_scalar = server_mistral_prefill_long_scalar(s, prompt->len - done);
 
     while (!g_stop_requested && !slot_job_cancelled(slot) &&
            (!called || done < prompt->len)) {
+        int batch_rc = long_scalar ? DS4_PREFILL_BATCH_UNSUPPORTED :
+                       server_mistral_prefill_turn(s, slot, prompt, done, err, errlen);
+        if (batch_rc != DS4_PREFILL_BATCH_UNSUPPORTED) {
+            called = true;
+            if (batch_rc != 0) return batch_rc;
+            int previous = done;
+            done = ds4_session_pos(slot->session);
+            if (done >= prompt->len) return 0;
+            if (done <= previous) {
+                if (err && errlen) snprintf(err, errlen, "native prefill made no progress");
+                return 1;
+            }
+            continue;
+        }
         int quantum = server_prefill_quantum(s);
-        if (!server_prefill_enter(s, slot, &quantum)) return DS4_SESSION_SYNC_INTERRUPTED;
+        /* Long scalar prompts retain an entire capped turn: a group cap
+         * for short native work must not divide their individual chunk. */
+        if (!server_prefill_enter(s, slot, long_scalar ? NULL : &quantum))
+            return DS4_SESSION_SYNC_INTERRUPTED;
+        if (long_scalar)
+            quantum = server_mistral_prefill_scalar_quantum(s, server_prefill_quantum(s));
         int remaining = prompt->len - done;
         int target = done + (quantum < remaining ? quantum : remaining);
         if (target <= 0) target = prompt->len;
@@ -14760,7 +15072,7 @@ static bool prefill_display_due(int current, int last_display_logged) {
     return current - last_display_logged >= SERVER_PREFILL_DISPLAY_INTERVAL;
 }
 
-static void server_progress_cb(void *ud, const char *event, int current, int total) {
+static void server_progress_cb_impl(void *ud, const char *event, int current, int total) {
     server_prefill_progress *p = ud;
     if (!p || !event || job_cancelled(p->request_job)) return;
     const bool is_chunk = strcmp(event, "prefill_chunk") == 0;
@@ -14872,6 +15184,22 @@ static void server_progress_cb(void *ud, const char *event, int current, int tot
     if (p->srv && p->slot && current > p->cached_tokens) {
         kv_cache_maybe_store_continued(p->srv, p->slot);
     }
+}
+
+/* A native batch may report a peer's progress on the elected worker. Use
+ * that peer's request identity for the full callback, including disk-cache
+ * logging, and restore the worker's identity on every return. */
+static void server_progress_cb(void *ud, const char *event, int current, int total) {
+    server_prefill_progress *p = ud;
+    const uint64_t saved_id = server_log_request_id;
+    const int saved_slot = server_log_slot;
+    if (p && p->request_job && p->slot) {
+        server_log_request_id = p->request_job->id;
+        server_log_slot = p->slot->id;
+    }
+    server_progress_cb_impl(ud, event, current, total);
+    server_log_request_id = saved_id;
+    server_log_slot = saved_slot;
 }
 
 static void send_prefill_failure_response(server *s, const job *j,
@@ -15449,6 +15777,7 @@ static bool should_canonicalize_tool_checkpoint(const server *s, const tool_call
 static void server_generation_enter(server *s, server_slot *slot) {
     if (!s || !s->batched_mode) return;
     pthread_mutex_lock(&s->model_mu);
+    if (!s->active_generations) s->generation_decode_started = false;
     s->active_generations++;
     /* Reserve the next model turn immediately. A different prefill may have
      * acquired the executor after this request's final prefill quantum but
@@ -15815,6 +16144,7 @@ static void *decode_worker_main(void *arg) {
         int plain_count;
         const int count = server_take_decode_batch_locked(s, members, limit, &chunk, &plain_count);
         if (count == 0) continue;
+        s->generation_decode_started = true;
         server_prefill_pause_end_locked(s);
         for (int i = 0; i < count; i++) {
             items[i].session = members[i]->session;
@@ -17161,15 +17491,11 @@ decode_again:
                 break;
             }
         }
-        if (kept < ntok && !text_stop && !job_cancelled(j) && strcmp(finish, "error")) {
-            if (!resample && !g_stop_requested &&
-                live_kv_mistral_committed_end_token(j->req.model_syntax, finish,
-                    stop_token, eos_token, ds4_session_tokens(slot->session),
-                    ds4_session_checkpoint_valid(slot->session), block_start,
-                    toks, ntok, kept)) {
-                turn_end_committed = true;
-                break;
-            }
+        if (completion >= max_tokens ||
+            ds4_session_pos(slot->session) >= ds4_session_ctx(slot->session)) {
+            stop_decode = true;
+        }
+        if (!stop_decode && kept < ntok && !text_stop && !job_cancelled(j) && strcmp(finish, "error")) {
             int pos = block_start + kept;
             const double rewind_t0 = now_sec();
             trace_event(s, trace_id, "speculative boundary rewind: from=%d to=%d",
@@ -17186,8 +17512,8 @@ decode_again:
         if (stop_decode) {
             /* Speculative decode commits a whole block, so a stop token can
              * leave accepted-but-unreported draft tokens past the boundary.
-             * Rewind unconditionally rather than only on engines with a
-             * rollback frontier: leaving the drafts in place lets a live
+             * Apart from an already committed closing Mistral EOS, rewind
+             * rather than leaving the drafts in place, which lets a live
              * tool-result continuation append after a token the client never
              * saw.  DeepSeek has no frontier, so this invalidates its
              * checkpoint and the next matching request rebuilds this prefix
@@ -17199,15 +17525,25 @@ decode_again:
              * the history is replayed rather than rejected with a 409. */
             if (kept < ntok && !text_stop && !job_cancelled(j) &&
                 strcmp(finish, "error")) {
-                int pos = block_start + kept;
-                const double rewind_t0 = now_sec();
-                if (server_generation_rewind(s, slot, &j->req, pos,
-                        resample, kept ? toks[kept - 1] : 0, err, sizeof(err)) != 0) {
-                    finish = "error";
+                if (!resample && !g_stop_requested &&
+                    live_kv_mistral_committed_end_token(j->req.model_syntax, finish,
+                        stop_token, eos_token, ds4_session_tokens(slot->session),
+                        ds4_session_checkpoint_valid(slot->session), block_start,
+                        toks, ntok, kept)) {
+                    turn_end_committed = true;
+                    trace_event(s, trace_id, "kept committed Mistral EOS at speculative stop boundary pos=%d",
+                                ds4_session_pos(slot->session));
                 } else {
-                    trace_event(s, trace_id, "speculative stop rewind: from=%d to=%d rewind_ms=%.3f",
-                                ds4_session_pos(slot->session), pos,
-                                (now_sec() - rewind_t0) * 1000.0);
+                    int pos = block_start + kept;
+                    const double rewind_t0 = now_sec();
+                    if (server_generation_rewind(s, slot, &j->req, pos,
+                            resample, kept ? toks[kept - 1] : 0, err, sizeof(err)) != 0) {
+                        finish = "error";
+                    } else {
+                        trace_event(s, trace_id, "speculative stop rewind: from=%d to=%d rewind_ms=%.3f",
+                                    ds4_session_pos(slot->session), pos,
+                                    (now_sec() - rewind_t0) * 1000.0);
+                    }
                 }
             }
             break;
@@ -19543,6 +19879,18 @@ int main(int argc, char **argv) {
                        ds4_engine_is_qwen4(engine) && ds4_engine_mtp_draft_tokens(engine) > 1;
     s.mistral5_batch_mtp = ds4_engine_is_mistral5(engine) &&
                            ds4_engine_mtp_draft_tokens(engine) > 1;
+    const char *native_prefill = getenv("DS4_M5_NATIVE_PREFILL");
+    s.mistral5_native_prefill = native_prefill && !strcmp(native_prefill, "1") &&
+        s.batched_mode && s.scheduler == SERVER_SCHEDULER_POLITE && s.prefill_chunk_steps == 1 &&
+        cfg.engine.backend == DS4_BACKEND_METAL && !cfg.engine.ssd_streaming &&
+        !cfg.engine.tp.requested && ds4_engine_is_mistral5(engine);
+    const char *initial_burst = getenv("DS4_M5_NATIVE_PREFILL_INITIAL_BURST");
+    s.mistral5_native_prefill_initial_burst = initial_burst && !strcmp(initial_burst, "1");
+    s.mistral5_native_prefill_batch_limit = server_bounded_env(
+        getenv("DS4_M5_NATIVE_PREFILL_BATCH_BUDGET"), SERVER_MISTRAL_PREFILL_SHORT_MAX,
+        SERVER_MISTRAL_PREFILL_BATCH_MAX);
+    s.mistral5_native_prefill_scalar_quantum = server_bounded_env(
+        getenv("DS4_M5_NATIVE_PREFILL_SCALAR_QUANTUM"), SERVER_MISTRAL_PREFILL_SCALAR_DEFAULT, INT_MAX);
     s.mixed_prefill_quantum = cfg.mixed_prefill_quantum;
     s.active_decode_prefill_quantum = active_decode_prefill_quantum;
     s.prefill_decode_grace_ms = prefill_decode_grace_ms;
@@ -19815,6 +20163,113 @@ static void test_batched_prefill_round_robin(void) {
     slots[0].prefill_waiting = false;
     slots[2].prefill_waiting = false;
     TEST_ASSERT(server_next_prefill_slot_locked(&s) == -1);
+}
+
+static void test_mistral_native_prefill_collect(void) {
+    server_slot slots[5] = {0}, *members[5] = {0};
+    server_prefill_work work[5] = {0};
+    server s = {.slots = slots, .slot_count = 5, .last_prefill_slot = 2,
+                .scheduler = SERVER_SCHEDULER_POLITE, .prefill_chunk_steps = 1,
+                .active_decode_prefill_quantum = 1024};
+    int cursor;
+    for (int i = 0; i < 5; i++) slots[i].id = i;
+    slots[3].prefill_waiting = slots[0].prefill_waiting = slots[1].prefill_waiting = true;
+    slots[3].prefill_work = &work[3];
+    slots[0].prefill_work = &work[0];
+    slots[1].prefill_work = &work[1];
+    TEST_ASSERT(server_next_prefill_slot_locked(&s) == 3);
+    TEST_ASSERT(server_mistral_prefill_collect_locked(&s, &slots[3], members, 2, &cursor) == 2);
+    TEST_ASSERT(members[0] == &slots[3] && members[1] == &slots[0] && cursor == 0);
+    TEST_ASSERT(server_mistral_prefill_collect_locked(&s, &slots[3], members, 5, &cursor) == 3);
+    TEST_ASSERT(members[2] == &slots[1] && cursor == 1);
+    slots[4].prefill_waiting = true; /* disk/image sync waiting in between */
+    TEST_ASSERT(server_mistral_prefill_collect_locked(&s, &slots[3], members, 5, &cursor) == 3);
+    TEST_ASSERT(members[1] == &slots[0] && members[2] == &slots[1] && cursor == 3);
+    /* The skipped scalar remains the immediate next RR owner even though
+     * work beyond it was grouped. It cannot be skipped by a second batch. */
+    for (int i = 0; i < 3; i++) members[i]->prefill_waiting = false;
+    s.last_prefill_slot = cursor;
+    TEST_ASSERT(server_next_prefill_slot_locked(&s) == 4);
+    slots[1].prefill_waiting = true;
+    TEST_ASSERT(server_next_prefill_slot_locked(&s) == 4);
+
+    TEST_ASSERT(server_mistral_prefill_group_allowed_locked(&s));
+    s.active_generations = 1;
+    TEST_ASSERT(!server_mistral_prefill_group_allowed_locked(&s));
+    s.mistral5_native_prefill_initial_burst = true;
+    TEST_ASSERT(server_mistral_prefill_group_allowed_locked(&s));
+    s.generation_decode_started = true;
+    TEST_ASSERT(!server_mistral_prefill_group_allowed_locked(&s));
+    s.generation_decode_started = false;
+    s.prefill_decode_grace_ms = 1;
+    TEST_ASSERT(!server_mistral_prefill_group_allowed_locked(&s));
+    s.prefill_decode_grace_ms = 0;
+    s.mistral5_native_prefill_initial_burst = false;
+    /* Native prompt packing cannot take turns away from live decoders. */
+    TEST_ASSERT(server_prefill_quantum_for(&s, true) == 1024);
+    s.prefill_phase_active = true;
+    s.decode_grace_until = 2.0;
+    TEST_ASSERT(!server_prefill_can_enter_locked(&s, &slots[4], 1.0));
+    TEST_ASSERT(server_prefill_can_enter_locked(&s, &slots[4], 2.0));
+    s.scheduler = SERVER_SCHEDULER_DEFAULT;
+    TEST_ASSERT(!server_mistral_prefill_group_allowed_locked(&s));
+}
+
+static void test_mistral_native_prefill_plan(void) {
+    int rows[4] = {0};
+    const int cap[4] = {4096, 4096, 4096, 4096};
+    const int near[4] = {1029, 1057, 1021, 1032};
+    TEST_ASSERT(server_mistral_prefill_plan(4, 4096, near, cap, rows) == 3);
+    TEST_ASSERT(rows[0] == 1029 && rows[1] == 1057 && rows[2] == 1021);
+
+    const int uneven[3] = {1500, 1000, 1000};
+    TEST_ASSERT(server_mistral_prefill_plan(3, 3500, uneven, cap, rows) == 3);
+    TEST_ASSERT(rows[0] == 1500 && rows[1] == 1000 && rows[2] == 1000);
+
+    const int just_one[3] = {3000, 3000, 3000};
+    TEST_ASSERT(server_mistral_prefill_plan(3, 4096, just_one, cap, rows) == 3);
+    TEST_ASSERT(rows[0] == 1365 && rows[1] == 1365 && rows[2] == 1366);
+
+    const int long_suffix[3] = {6000, 1000, 1000};
+    TEST_ASSERT(server_mistral_prefill_plan(3, 4096, long_suffix, cap, rows) == 3);
+    TEST_ASSERT(rows[0] == 1365 && rows[1] == 1000 && rows[2] == 1000);
+    const int limited_cap[3] = {512, 4096, 4096};
+    TEST_ASSERT(server_mistral_prefill_plan(3, 3500, uneven, limited_cap, rows) == 3);
+    TEST_ASSERT(rows[0] == 512 && rows[1] == 1000 && rows[2] == 1000);
+
+    server_slot slots[4] = {{.id = 7}, {.id = 0}, {.id = 2}, {.id = 3}};
+    server_slot *members[4] = {&slots[0], &slots[1], &slots[2], &slots[3]};
+    /* Trim the fourth member, but preserve an earlier cursor if collection
+     * skipped an intervening scalar waiter. IDs wrap across RR slot zero. */
+    TEST_ASSERT(server_mistral_prefill_prefix_cursor(members, 3, 3) == 2);
+    TEST_ASSERT(server_mistral_prefill_prefix_cursor(members, 3, 0) == 0);
+}
+
+static void test_mistral_native_prefill_hybrid(void) {
+    server s = {0};
+    TEST_ASSERT(!server_mistral_prefill_initial_candidate(&s, 0, 1024));
+    TEST_ASSERT(!server_mistral_prefill_long_scalar(&s, 4096));
+    s.mistral5_native_prefill = true;
+    TEST_ASSERT(server_mistral_prefill_initial_candidate(&s, 0, 1024));
+    TEST_ASSERT(server_mistral_prefill_initial_candidate(&s, 0, 2048));
+    TEST_ASSERT(!server_mistral_prefill_initial_candidate(&s, 1, 1024));
+    TEST_ASSERT(!server_mistral_prefill_initial_candidate(&s, 0, 2049));
+    TEST_ASSERT(!server_mistral_prefill_initial_candidate(&s, 0, 0));
+    TEST_ASSERT(!server_mistral_prefill_long_scalar(&s, 1057));
+    TEST_ASSERT(!server_mistral_prefill_long_scalar(&s, 2048));
+    TEST_ASSERT(server_mistral_prefill_long_scalar(&s, 2049));
+    TEST_ASSERT(server_mistral_prefill_long_scalar(&s, 4096));
+    TEST_ASSERT(server_mistral_prefill_scalar_quantum(&s, 4096) == 2048);
+    TEST_ASSERT(server_mistral_prefill_scalar_quantum(&s, 1024) == 1024);
+    s.mistral5_native_prefill_scalar_quantum = 1536;
+    TEST_ASSERT(server_mistral_prefill_scalar_quantum(&s, 4096) == 1536);
+    TEST_ASSERT(server_mistral_prefill_scalar_quantum(&s, 256) == 256);
+    TEST_ASSERT(server_mistral_prefill_batch_budget(4096, 4096, 2048) == 2048);
+    TEST_ASSERT(server_mistral_prefill_batch_budget(4096, 4096, 0) == 2048);
+    TEST_ASSERT(server_mistral_prefill_batch_budget(4096, 4096, 4096) == 4096);
+    TEST_ASSERT(server_mistral_prefill_batch_budget(1024, 4096, 4096) == 1024);
+    TEST_ASSERT(server_mistral_prefill_batch_budget(4096, 512, 4096) == 512);
+    TEST_ASSERT(server_mistral_prefill_batch_budget(4096, 8192, 8192) == 4096);
 }
 
 static void test_prefill_turn_sharing(void) {
@@ -23403,38 +23858,6 @@ static void test_mistral5_tool_round_trip(void) {
     free(marked.mistral.calls.v);
 }
 
-static void test_mistral5_committed_end_token(void) {
-    const int end = 129;
-    /* A two-row Mistral verify committed one visible token plus EOS. The
-     * EOS must stay in KV, but never becomes an emitted completion token. */
-    int ids[] = {10, 20, 30, end};
-    ds4_tokens live = {.v = ids, .len = 4, .cap = 4};
-    const int draft[] = {30, end};
-    TEST_ASSERT(live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
-        "stop", end, end, &live, true, 2, draft, 2, 1));
-    TEST_ASSERT(live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
-        "tool_calls", -1, end, &live, true, 2, draft, 2, 1));
-    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_QWEN,
-        "stop", end, end, &live, true, 2, draft, 2, 1));
-    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
-        "length", end, end, &live, true, 2, draft, 2, 1));
-    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
-        "stop", -1, end, &live, true, 2, draft, 2, 1));
-    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
-        "stop", end, end, &live, false, 2, draft, 2, 1));
-    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
-        "stop", end, end, &live, true, 2, draft, 2, 0));
-    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
-        "stop", end, end, &live, true, 1, draft, 2, 1));
-    ids[3] = end - 1;
-    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
-        "stop", end, end, &live, true, 2, draft, 2, 1));
-    ids[3] = end;
-    ids[2] = 31;
-    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
-        "stop", end, end, &live, true, 2, draft, 2, 1));
-}
-
 static void test_mistral5_chat_tool_visible_checkpoint(void) {
     server s = {0};
     pthread_mutex_init(&s.tool_mu, NULL);
@@ -23456,7 +23879,7 @@ static void test_mistral5_chat_tool_visible_checkpoint(void) {
                     "[TOOL_RESULTS]42[/TOOL_RESULTS][THINK]";
     slot_reuse hit = slot_probe_reuse_locked(&s, &slot, &r);
     TEST_ASSERT(hit.kind == REUSE_THINKING_VISIBLE);
-    /* The live checkpoint already includes EOS. Resume at the tool result. */
+    /* Edge 0053 leaves the Mistral EOS in the live KV, so continue after it. */
     TEST_ASSERT(!strcmp(r.prompt_text + hit.suffix_off,
                         "[TOOL_RESULTS]42[/TOOL_RESULTS][THINK]"));
 
@@ -24088,6 +24511,35 @@ static void test_live_kv_keeps_replayed_turn_end_token(void) {
     TEST_ASSERT(live_kv_renders_end_token(SERVER_MODEL_SYNTAX_DEEPSEEK));
     TEST_ASSERT(live_kv_renders_end_token(SERVER_MODEL_SYNTAX_DEEPSEEK41));
     TEST_ASSERT(!live_kv_renders_end_token(SERVER_MODEL_SYNTAX_GLM));
+
+    /* A two-row Mistral verify committed one visible token plus EOS. The
+     * EOS must stay in KV, but never becomes an emitted completion token. */
+    int ids[] = {10, 20, 30, end};
+    ds4_tokens live = {.v = ids, .len = 4, .cap = 4};
+    const int draft[] = {30, end};
+    TEST_ASSERT(live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
+        "stop", end, end, &live, true, 2, draft, 2, 1));
+    TEST_ASSERT(live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
+        "tool_calls", -1, end, &live, true, 2, draft, 2, 1));
+    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_QWEN,
+        "stop", end, end, &live, true, 2, draft, 2, 1));
+    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
+        "length", end, end, &live, true, 2, draft, 2, 1));
+    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
+        "stop", -1, end, &live, true, 2, draft, 2, 1));
+    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
+        "stop", end, end, &live, false, 2, draft, 2, 1));
+    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
+        "stop", end, end, &live, true, 2, draft, 2, 0));
+    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
+        "stop", end, end, &live, true, 1, draft, 2, 1));
+    ids[3] = end - 1;
+    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
+        "stop", end, end, &live, true, 2, draft, 2, 1));
+    ids[3] = end;
+    ids[2] = 31;
+    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
+        "stop", end, end, &live, true, 2, draft, 2, 1));
 }
 
 static void test_qwen_checkpoint_suffix_matches_render(void) {
@@ -31629,6 +32081,9 @@ static void ds4_server_unit_tests_run(void) {
     test_responses_tool_image_output();
     test_server_image_embedding_cache();
     test_batched_prefill_round_robin();
+    test_mistral_native_prefill_collect();
+    test_mistral_native_prefill_plan();
+    test_mistral_native_prefill_hybrid();
     test_prefill_turn_sharing();
     test_mixed_prefill_quantum_option();
     test_multimodal_prefill_resume_frontier();
@@ -31686,7 +32141,6 @@ static void ds4_server_unit_tests_run(void) {
     test_render_chat_prompt_text_renders_tools_before_system();
     test_render_glm_chat_prompt_text();
     test_mistral5_tool_round_trip();
-    test_mistral5_committed_end_token();
     test_mistral5_chat_tool_visible_checkpoint();
     test_render_qwen_chat_prompt_text();
     test_system_turn_order();

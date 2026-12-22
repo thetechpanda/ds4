@@ -48288,6 +48288,13 @@ static bool special_token_at(const ds4_vocab *vocab, const char *p, int *token, 
     return false;
 }
 
+int ds4_mistral5_control_at(ds4_engine *e, const char *text) {
+    int token;
+    size_t len;
+    return e && text && ds4_model_is_mistral5() &&
+           special_token_at(&e->vocab, text, &token, &len) ? token : -1;
+}
+
 /* Length of the chat marker string at p, or 0. Independent of the vocab. */
 static size_t chat_marker_len_at(const char *p) {
     const unsigned char c = (unsigned char)*p;
@@ -48325,13 +48332,6 @@ char *ds4_chat_escape_markers(const char *text, size_t len, size_t *out_len) {
     out[n] = '\0';
     if (out_len) *out_len = n;
     return out;
-}
-
-int ds4_mistral5_control_at(ds4_engine *e, const char *text) {
-    int token;
-    size_t len;
-    return e && text && ds4_model_is_mistral5() &&
-           special_token_at(&e->vocab, text, &token, &len) ? token : -1;
 }
 
 static void tokenize_span(const ds4_vocab *vocab, const char *p, size_t n, token_vec *out) {
@@ -97026,6 +97026,7 @@ int ds4_sessions_prefill_mistral_batch(ds4_prefill_item *items, int count,
             s->checkpoint_valid = false;
         }
         ds4_session_dspark_scheduler_begin_request(s);
+        ds4_session_dspark_rollback_invalidate(s);
         s->dspark_rewind_end = 0;
         graphs[i]->vis_spans = NULL;
         graphs[i]->vis_span_count = 0;

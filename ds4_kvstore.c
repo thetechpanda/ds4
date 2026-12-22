@@ -1345,43 +1345,6 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
         }
     }
 
-    ds4_session_payload_file staged = {0};
-    if (ds4_session_stage_payload(session, &staged,
-                                  save_err, sizeof(save_err)) != 0) {
-        kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
-                "%s: kv cache skipped tokens=%d reason=%s because KV payload staging failed: %s",
-                kv_log_name(kc),
-                store_tokens.len,
-                reason,
-                save_err[0] ? save_err : "unknown error");
-        if (err && err_len) snprintf(err, err_len, "%s",
-                                     save_err[0] ? save_err : "unknown error");
-        free(text);
-        free(path);
-        ds4_tokens_free(&store_tokens);
-        return false;
-    }
-    const uint64_t payload_bytes = staged.bytes + kv_vision_bytes(image_count);
-
-    uint64_t est_file_bytes = 0, est_required_bytes = 0;
-    if (!ds4_kvstore_file_size_fits(kc, (uint64_t)text_len, payload_bytes,
-                                    trailer_est_bytes,
-                                    &est_file_bytes, &est_required_bytes)) {
-        kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
-                "%s: kv cache skipped tokens=%d reason=%s because estimated file size %.2f MiB (%.2f MiB with safety) exceeds budget %.2f MiB",
-                kv_log_name(kc),
-                store_tokens.len,
-                reason,
-                (double)est_file_bytes / (1024.0 * 1024.0),
-                (double)est_required_bytes / (1024.0 * 1024.0),
-                (double)kc->budget_bytes / (1024.0 * 1024.0));
-        ds4_session_payload_file_free(&staged);
-        free(text);
-        free(path);
-        ds4_tokens_free(&store_tokens);
-        return false;
-    }
-
     ds4_kvstore_eviction_context incoming = {
         .text = text,
         .text_len = text_len,
@@ -1391,23 +1354,6 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
         .reject_different_quant = kc->reject_different_quant,
         .protect_text = protect_text,
     };
-    if (reason_code == DS4_KVSTORE_REASON_NEAR_TAIL) {
-        if (!kv_cache_tail_admit(kc, est_file_bytes, est_required_bytes)) {
-            kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
-                    "%s: kv cache skipped tokens=%d reason=near-tail because supplementary admission has no room",
-                    kv_log_name(kc), store_tokens.len);
-            ds4_session_payload_file_free(&staged);
-            free(text); free(path); ds4_tokens_free(&store_tokens);
-            return false;
-        }
-    } else if (!ds4_kvstore_evict(kc, live_tokens, est_file_bytes, &incoming)) {
-        kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
-                "%s: kv cache skipped tokens=%d reason=%s because making room would evict the checkpoint the next request loads",
-                kv_log_name(kc), store_tokens.len, reason);
-        ds4_session_payload_file_free(&staged);
-        free(text); free(path); ds4_tokens_free(&store_tokens);
-        return false;
-    }
 
     kv_buf tmpb = {0};
     kv_buf_printf(&tmpb, "%s.tmp.%ld", path, (long)getpid());
@@ -1426,17 +1372,7 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
         return false;
     }
 
-    const uint64_t now = (uint64_t)time(NULL);
-    uint8_t h[DS4_KVSTORE_FIXED_HEADER];
-    uint8_t ext_flags = trailer_est_bytes > 0 && hooks ? hooks->ext_flag : 0;
-    if (text_override) ext_flags |= cache_text_ext;
-    if (image_count > 0) ext_flags |= DS4_KVSTORE_EXT_VISION;
-    ds4_kvstore_fill_header(h, (uint8_t)model_id, (uint8_t)quant_bits,
-                            reason_code, ext_flags,
-                            (uint32_t)store_tokens.len, 0,
-                            (uint32_t)ds4_session_ctx(session),
-                            now, now, payload_bytes);
-    uint8_t tb[4];
+    uint8_t h[DS4_KVSTORE_FIXED_HEADER], tb[4];
     ds4_kvstore_le_put32(tb, (uint32_t)text_len);
     const uint64_t payload_start = sizeof(h) + sizeof(tb) + (uint64_t)text_len;
     errno = 0;
@@ -1444,24 +1380,49 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
               fwrite(tb, 1, sizeof(tb), fp) == sizeof(tb) &&
               fwrite(text, 1, text_len, fp) == text_len &&
               kv_vision_write(fp, session, image_count) &&
-              ds4_session_write_staged_payload(&staged, fp,
-                                               save_err, sizeof(save_err)) == 0 &&
-              kv_trailer_write(hooks, fp, text, &trailer_bytes) &&
-              fflush(fp) == 0;
-    int saved_errno = errno;
-    if (fclose(fp) != 0) {
-        if (!saved_errno) saved_errno = errno;
+              ds4_session_save_payload(session, fp, save_err, sizeof(save_err)) == 0;
+    const off_t end = ok ? ftello(fp) : -1;
+    ok = end >= 0 && (uint64_t)end >= payload_start;
+    const uint64_t payload_bytes = ok ? (uint64_t)end - payload_start : 0;
+    uint64_t file_bytes = 0, required_bytes = 0, trailer_bytes = 0;
+    const bool estimate_over = ok && !ds4_kvstore_file_size_fits(
+        kc, (uint64_t)text_len, payload_bytes, trailer_est_bytes,
+        &file_bytes, &required_bytes);
+    ok = ok && !estimate_over;
+    bool tail_admission_failed = false;
+    if (ok && reason_code == DS4_KVSTORE_REASON_NEAR_TAIL &&
+        !kv_cache_tail_admit(kc, file_bytes, required_bytes)) {
+        errno = ENOSPC;
+        tail_admission_failed = true;
         ok = false;
+    }
+    ok = ok && kv_trailer_write(hooks, fp, text, &trailer_bytes);
+    if (ok) {
+        const uint64_t now = (uint64_t)time(NULL);
+        uint8_t ext_flags = trailer_est_bytes > 0 && hooks ? hooks->ext_flag : 0;
+        if (text_override) ext_flags |= cache_text_ext;
+        if (image_count > 0) ext_flags |= DS4_KVSTORE_EXT_VISION;
+        ds4_kvstore_fill_header(h, (uint8_t)model_id, (uint8_t)quant_bits,
+                                reason_code, ext_flags,
+                                (uint32_t)store_tokens.len, 0,
+                                (uint32_t)ds4_session_ctx(session),
+                                now, now, payload_bytes);
+        ok = fseeko(fp, 0, SEEK_SET) == 0 &&
+             fwrite(h, 1, sizeof(h), fp) == sizeof(h) && fflush(fp) == 0;
     }
     int saved_errno = save_err[0] ? 0 : errno;
     if (fclose(fp) != 0) {
         if (!saved_errno && !save_err[0]) saved_errno = errno;
         ok = false;
     }
-    /* Trailer hooks may have changed size since the estimate. Recheck
-     * admission before publication, while all prior files remain intact. */
-    if (ok && reason_code == DS4_KVSTORE_REASON_NEAR_TAIL &&
-        !kv_cache_tail_admit(kc, final_file_bytes, final_required_bytes)) {
+    const bool final_over = ok && !ds4_kvstore_file_size_fits(
+        kc, (uint64_t)text_len, payload_bytes, trailer_bytes,
+        &file_bytes, &required_bytes);
+    if (final_over) ok = false;
+    bool eviction_blocked = false;
+    if (ok && reason_code != DS4_KVSTORE_REASON_NEAR_TAIL &&
+        !ds4_kvstore_evict(kc, live_tokens, file_bytes, &incoming)) {
+        eviction_blocked = true;
         saved_errno = ENOSPC;
         ok = false;
     }
@@ -1493,6 +1454,14 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
                     (double)required_bytes / (1024.0 * 1024.0),
                     (double)kc->budget_bytes / (1024.0 * 1024.0),
                     save_ms);
+        } else if (eviction_blocked) {
+            kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
+                    "%s: kv cache skipped tokens=%d reason=%s because making room would evict the checkpoint the next request loads",
+                    kv_log_name(kc), store_tokens.len, reason);
+        } else if (tail_admission_failed) {
+            kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
+                    "%s: kv cache skipped tokens=%d reason=near-tail because supplementary admission has no room",
+                    kv_log_name(kc), store_tokens.len);
         } else {
             kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
                     "%s: kv cache store failed (%s): %s save=%.1f ms",
@@ -1502,7 +1471,8 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
                     (save_err[0] ? save_err : "unknown error"),
                     save_ms);
         }
-        if (!estimate_over && err && err_len) {
+        if (!estimate_over && !final_over && !eviction_blocked &&
+            !tail_admission_failed && err && err_len) {
             snprintf(err, err_len, "%s",
                      saved_errno ? strerror(saved_errno) :
                      (save_err[0] ? save_err : "unknown error"));
@@ -1514,7 +1484,7 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
          * promote, trailer) bypass this site by design, so they never inflate
          * the cumulative store counters the dashboard reads. */
         kc->stores++;
-        kc->bytes_written += final_file_bytes;
+        kc->bytes_written += file_bytes;
         kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
                 "%s: kv cache stored tokens=%d trimmed=%d reason=%s key=%s size=%.2f MiB save=%.1f ms",
                 kv_log_name(kc),
