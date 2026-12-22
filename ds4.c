@@ -76625,15 +76625,137 @@ static bool m5_graph_mtp_predict_ex(ds4_m5_gpu_graph *g, const ds4_model *m, con
 }
 
 #ifdef __APPLE__
-/* Keep independent predictor attention state, but share the expensive output
- * weight read across all active draft rows. The target batch reuses the same
- * projection workspace after the draft IDs have been read. */
-static bool m5_graph_mtp_batch_head(ds4_m5_gpu_graph **graphs, const int *tokens,
+/* All predictor rows share projection scratch. Only attention history and
+ * DSA selection depend on each member's position. */
+static bool m5_graph_mtp_batch_body(ds4_m5_gpu_graph **graphs, uint32_t T,
+                                    const ds4_model *m, const ds4_weights *w) {
+    ds4_m5_gpu_graph *g = graphs[0];
+    const uint32_t E = DS4_N_EMBD, V = DS4_N_VOCAB;
+    const uint32_t Q = DS4_N_HEAD * DS4_N_HEAD_DIM;
+    const uint32_t KV = DS4_N_HEAD_KV * DS4_N_HEAD_DIM;
+    const uint32_t NE = DS4_N_EXPERT, K = DS4_N_EXPERT_USED;
+    const uint32_t LD = g_ds4_m5.expert_latent_dim, FE = DS4_N_FF_EXP;
+    const uint32_t FD = DS4_N_FF_DENSE;
+    bool ok = ds4_gpu_m5_embed_replicate_tensor(g->normed, g->token_ids, m->map, m->size,
+                    w->token_embd->abs_offset, w->token_embd->type, T, E, V, 1) != 0;
+    for (uint32_t i = 0; ok && i < T; i++) {
+        ds4_m5_gpu_graph *member = graphs[i];
+        ds4_gpu_tensor *emb = m5_batch_rows(g->normed, i, 1, E);
+        ds4_gpu_tensor *h = m5_batch_rows(member->mtp_h, member->mtp_h_rows - 1, 1, E);
+        ds4_gpu_tensor *cat = m5_batch_rows(g->R, i, 1, 2 * E);
+        ok = emb && h && cat &&
+             ds4_gpu_m5_rmsnorm_tensor(cat, emb, m->map, m->size,
+                    w->m5_mtp_enorm->abs_offset, 1, E, 0, DS4_RMS_EPS) &&
+             ds4_gpu_m5_rmsnorm_tensor(cat, h, m->map, m->size,
+                    w->m5_mtp_hnorm->abs_offset, 1, E, 1, DS4_RMS_EPS);
+        ds4_gpu_tensor_free(cat);
+        ds4_gpu_tensor_free(h);
+        ds4_gpu_tensor_free(emb);
+    }
+    ok = ok && m5_graph_dense_mm(g->u, m, w->m5_mtp_eh_proj, g->R, T);
+    if (w->m5_mtp_moe_sc_norm) {
+        ok = ok && ds4_gpu_m5_rmsnorm_tensor(g->rx, g->u, m->map, m->size,
+                    w->m5_mtp_moe_sc_norm->abs_offset, T, E, 0, DS4_RMS_EPS);
+    }
+    if (w->m5_mtp_attn_q) {
+        const uint32_t ih = g_ds4_m5.dsa_n_head, id = g_ds4_m5.dsa_head_dim;
+        const bool dsa = ih > 0 && w->m5_mtp_idx_wq_b;
+        bool sparse = false;
+        for (uint32_t i = 0; dsa && i < T; i++)
+            sparse = sparse || !m5_index_keys_only(graphs[i]->mtp_pos, 1);
+        ok = ok && ds4_gpu_m5_rmsnorm_tensor(g->normed, g->u, m->map, m->size,
+                    w->m5_mtp_attn_norm->abs_offset, T, E, 0, DS4_RMS_EPS) &&
+             m5_graph_dense_mm(g->q_buf, m, w->m5_mtp_attn_q, g->normed, T) &&
+             m5_graph_dense_mm(g->k_buf, m, w->m5_mtp_attn_k, g->normed, T) &&
+             m5_graph_dense_mm(g->v_buf, m, w->m5_mtp_attn_v, g->normed, T);
+        if (dsa) {
+            ok = ok && m5_graph_dense_mm(g->idx_ki_raw, m, w->m5_mtp_idx_wk, g->normed, T);
+            if (sparse) {
+                ok = ok && ds4_gpu_m5_layernorm_tensor(g->idx_qin, g->normed, m->map, m->size,
+                            w->m5_mtp_idx_q_norm->abs_offset, w->m5_mtp_idx_q_norm_bias->abs_offset,
+                            T, E, 0, 1e-6f) &&
+                     m5_graph_dense_mm(g->idx_qi, m, w->m5_mtp_idx_wq_b, g->idx_qin, T) &&
+                     m5_graph_dense_mm(g->idx_wi, m, w->m5_mtp_idx_weights, g->normed, T);
+            }
+        }
+        for (uint32_t i = 0; ok && i < T; i++) {
+            ds4_m5_gpu_graph *member = graphs[i];
+            const uint32_t pos = member->mtp_pos;
+            ds4_gpu_tensor *q = m5_batch_rows(g->q_buf, i, 1, Q);
+            ds4_gpu_tensor *k = m5_batch_rows(g->k_buf, i, 1, KV);
+            ds4_gpu_tensor *v = m5_batch_rows(g->v_buf, i, 1, KV);
+            ds4_gpu_tensor *o = m5_batch_rows(g->o_buf, i, 1, Q);
+            ok = q && k && v && o &&
+                 ds4_gpu_m5_kv_store_tensor(member->mtp_kv_k, member->mtp_kv_v, k, v, 1, KV, pos);
+            if (ok && dsa) {
+                ds4_gpu_tensor *ki = m5_batch_rows(g->idx_ki_raw, i, 1, id);
+                ok = ki && ds4_gpu_m5_layernorm_tensor(member->mtp_idx_k, ki, m->map, m->size,
+                            w->m5_mtp_idx_k_norm->abs_offset, w->m5_mtp_idx_k_norm_bias->abs_offset,
+                            1, id, pos, 1e-6f);
+                ds4_gpu_tensor_free(ki);
+                if (ok && !m5_index_keys_only(pos, 1)) {
+                    ds4_gpu_tensor *qi = m5_batch_rows(g->idx_qi, i, 1, ih * id);
+                    ds4_gpu_tensor *wi = m5_batch_rows(g->idx_wi, i, 1, ih);
+                    ok = qi && wi && ds4_gpu_m5_dsa_select_tensor(member->idx_sel, member->idx_scores,
+                                qi, wi, member->mtp_idx_k, 1, pos, ih, id, g_ds4_m5.dsa_top_k);
+                    ds4_gpu_tensor_free(wi);
+                    ds4_gpu_tensor_free(qi);
+                }
+            }
+            ok = ok && ds4_gpu_m5_attn_nope_mqa_tensor(o, member->idx_scores, q,
+                            member->mtp_kv_k, member->mtp_kv_v, dsa ? member->idx_sel : NULL,
+                            1, pos, DS4_N_HEAD, DS4_N_HEAD_KV, DS4_N_HEAD_DIM,
+                            dsa ? g_ds4_m5.dsa_top_k : 0);
+            ds4_gpu_tensor_free(o);
+            ds4_gpu_tensor_free(v);
+            ds4_gpu_tensor_free(k);
+            ds4_gpu_tensor_free(q);
+        }
+        ok = ok && m5_graph_dense_mm(g->u_sh, m, w->m5_mtp_attn_output, g->o_buf, T) &&
+             ds4_gpu_add_tensor(g->u, g->u, g->u_sh, T * E);
+    }
+    ok = ok && ds4_gpu_m5_rmsnorm_tensor(g->normed, g->u, m->map, m->size,
+                    w->m5_mtp_ffn_norm->abs_offset, T, E, 0, DS4_RMS_EPS);
+    if (w->m5_mtp_gate_inp) {
+        const ds4_gpu_tensor *r_in = w->m5_mtp_moe_sc_norm ? g->rx : g->normed;
+        ok = ok && m5_graph_dense_mm(g->router_logits, m, w->m5_mtp_gate_inp, r_in, T) &&
+             ds4_gpu_m5_moe_router_tensor(g->top_idx, g->top_w, g->router_logits,
+                    m->map, m->size, w->m5_mtp_exp_probs_b->abs_offset, T, NE, K,
+                    g_ds4_m5.router_bias_logit, g_ds4_m5.routed_scale) &&
+             m5_graph_dense_mm(g->latent, m, w->m5_mtp_moe_down_proj, r_in, T) &&
+             m5_graph_dense_mm(g->ffn_h, m, w->m5_mtp_up_shexp, g->normed, T) &&
+             ds4_gpu_m5_sqrelu_tensor(g->ffn_h, T * FE, g_ds4_m5.sqrelu_clamp) &&
+             m5_graph_dense_mm(g->u_sh, m, w->m5_mtp_down_shexp, g->ffn_h, T) &&
+             ds4_gpu_m5_moe_experts_up_sqrelu_tensor(g->moe_h, g->latent, g->top_idx,
+                    m->map, m->size, w->m5_mtp_up_exps->abs_offset, w->m5_mtp_up_exps->type,
+                    T, NE, K, LD, FE, g_ds4_m5.sqrelu_clamp) &&
+             ds4_gpu_m5_moe_experts_down_accum_tensor(g->routed_acc, g->moe_h, g->top_idx, g->top_w,
+                    m->map, m->size, w->m5_mtp_down_exps->abs_offset, w->m5_mtp_down_exps->type,
+                    T, NE, K, FE, LD) &&
+             ds4_gpu_m5_rmsnorm_tensor(g->routed_norm, g->routed_acc, m->map, m->size,
+                    w->m5_mtp_moe_up_norm->abs_offset, T, LD, 0, DS4_RMS_EPS) &&
+             m5_graph_dense_mm(g->rx, m, w->m5_mtp_moe_up_proj, g->routed_norm, T) &&
+             ds4_gpu_add_tensor(g->u, g->u, g->rx, T * E) &&
+             ds4_gpu_add_tensor(g->u, g->u, g->u_sh, T * E);
+    } else {
+        ok = ok && m5_graph_dense_mm(g->ffn_h, m, w->m5_mtp_ffn_up, g->normed, T) &&
+             ds4_gpu_m5_sqrelu_tensor(g->ffn_h, T * FD, g_ds4_m5.sqrelu_clamp) &&
+             m5_graph_dense_mm(g->u_sh, m, w->m5_mtp_ffn_down, g->ffn_h, T) &&
+             ds4_gpu_add_tensor(g->u, g->u, g->u_sh, T * E);
+    }
+    return ok && ds4_gpu_m5_rmsnorm_tensor(g->normed, g->u, m->map, m->size,
+                    w->m5_mtp_shared_head_norm->abs_offset, T, E, 0, DS4_RMS_EPS);
+}
+
+/* The target batch reuses the projection workspace after the draft IDs have
+ * been read. Head-only mode is available for comparison. */
+static bool m5_graph_mtp_predict_batch(ds4_m5_gpu_graph **graphs, const int *tokens,
                                     int count, const ds4_model *m, const ds4_weights *w,
                                     int32_t *drafts) {
     ds4_m5_gpu_graph *scratch = graphs[0];
     const uint32_t E = DS4_N_EMBD, V = DS4_N_VOCAB;
-    if (count < 2 || (uint32_t)count > scratch->cap_tokens) return false;
+    if (count < 2 || count > M5_SESSION_BATCH_MAX ||
+        (uint32_t)(2 * count) > scratch->cap_tokens || !w->m5_mtp_eh_proj) return false;
     if (scratch->batch_logits_cap < (uint32_t)count) {
         ds4_gpu_tensor *logits = m5_alloc_f32((uint64_t)count * V);
         if (!logits) return false;
@@ -76641,18 +76763,37 @@ static bool m5_graph_mtp_batch_head(ds4_m5_gpu_graph **graphs, const int *tokens
         scratch->batch_logits = logits;
         scratch->batch_logits_cap = (uint32_t)count;
     }
-    for (int i = 0; i < count; i++) {
-        ds4_m5_gpu_graph *g = graphs[i];
-        if (!m5_graph_mtp_prepare(g, m, w, g->mtp_h_rows - 1,
-                                   tokens[i], NULL, NULL, true)) return false;
+    const char *full_env = getenv("DS4_M5_MTP_BATCH_FULL");
+    bool full = !full_env || strcmp(full_env, "0") != 0;
+    for (int i = 0; full && i < count; i++) {
+        ds4_m5_gpu_graph *member = graphs[i];
+        full = member->mtp_h && member->mtp_h_rows &&
+               (!w->m5_mtp_attn_q || (member->mtp_kv_k && member->mtp_kv_v &&
+                 member->mtp_pos < member->ctx_cap &&
+                 (!g_ds4_m5.dsa_n_head || !w->m5_mtp_idx_wq_b || member->mtp_idx_k)));
+    }
+    if (full) {
+        int32_t ids[M5_SESSION_BATCH_MAX];
+        for (int i = 0; i < count; i++) ids[i] = tokens[i];
+        if (!ds4_gpu_tensor_write(scratch->token_ids, 0, ids, (uint64_t)count * sizeof(ids[0]))) return false;
+    } else {
+        for (int i = 0; i < count; i++) {
+            ds4_m5_gpu_graph *g = graphs[i];
+            if (!m5_graph_mtp_prepare(g, m, w, g->mtp_h_rows - 1,
+                                       tokens[i], NULL, NULL, true)) return false;
+        }
     }
     if (!ds4_gpu_begin_commands()) return false;
     const uint64_t hidden_bytes = (uint64_t)E * sizeof(float);
     const uint64_t logit_bytes = (uint64_t)V * sizeof(float);
     bool ok = true;
-    for (int i = 0; ok && i < count; i++)
-        ok = ds4_gpu_tensor_copy(scratch->normed, (uint64_t)i * hidden_bytes,
-                                  graphs[i]->mtp_xn, 0, hidden_bytes) != 0;
+    if (full) {
+        ok = m5_graph_mtp_batch_body(graphs, (uint32_t)count, m, w);
+    } else {
+        for (int i = 0; ok && i < count; i++)
+            ok = ds4_gpu_tensor_copy(scratch->normed, (uint64_t)i * hidden_bytes,
+                                      graphs[i]->mtp_xn, 0, hidden_bytes) != 0;
+    }
     ok = ok && m5_graph_dense_mm(scratch->batch_logits, m, w->output, scratch->normed, (uint32_t)count);
     for (int i = 0; ok && i < count; i++) {
         ds4_gpu_tensor *row = ds4_gpu_tensor_view(scratch->batch_logits,
@@ -76664,6 +76805,11 @@ static bool m5_graph_mtp_batch_head(ds4_m5_gpu_graph **graphs, const int *tokens
     for (int i = 0; ok && i < count; i++)
         ok = ds4_gpu_tensor_read(graphs[i]->argmax_id, 0, &drafts[i], sizeof(drafts[i])) != 0 &&
              drafts[i] >= 0 && (uint32_t)drafts[i] < V;
+    if (ok && full && w->m5_mtp_attn_q) {
+        for (int i = 0; i < count; i++) graphs[i]->mtp_pos++;
+    }
+    if (ok && full && getenv("DS4_M5_SESSION_BATCH_LOG"))
+        fprintf(stderr, "ds4: Mistral 5 full MTP predictor batch sessions=%d\n", count);
     return ok;
 }
 #endif
@@ -95037,9 +95183,9 @@ int ds4_sessions_eval_mistral_batch(ds4_decode_item *items, int count,
         const char *batch_head = getenv("DS4_M5_MTP_BATCH_HEAD");
         if (draft_count >= 2 && (!batch_head || strcmp(batch_head, "0") != 0)) {
             int32_t predictions[M5_SESSION_BATCH_MAX];
-            if (!m5_graph_mtp_batch_head(draft_graphs, draft_tokens, draft_count,
+            if (!m5_graph_mtp_predict_batch(draft_graphs, draft_tokens, draft_count,
                                           &e->model, &e->weights, predictions)) {
-                payload_set_err(err, errlen, "Mistral 5 batched MTP head failed");
+                payload_set_err(err, errlen, "Mistral 5 batched MTP predictor failed");
                 for (int i = 0; i < count; i++) ds4_session_invalidate(items[i].session);
                 return 1;
             }
