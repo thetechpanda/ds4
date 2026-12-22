@@ -55245,6 +55245,8 @@ enum {
     M5_K_ATTN_PAIR_F16,
     M5_K_VIS_ROTATE,
     M5_K_VIS_ATTEND,
+    M5_K_VIS_ATTEND4,
+    M5_K_VIS_ATTEND16,
     M5_K_VIS_MERGE,
     M5_K_VIS_GELU,
     M5_K_COUNT
@@ -55338,6 +55340,8 @@ static const char *const m5_kernel_names[M5_K_COUNT] = {
     "kernel_m5_attn_pair_f16",
     "kernel_m5_vis_rotate",
     "kernel_m5_vis_attend",
+    "kernel_m5_vis_attend4",
+    "kernel_m5_vis_attend16",
     "kernel_m5_vis_merge",
     "kernel_m5_vis_gelu",
 };
@@ -55421,6 +55425,11 @@ int ds4_gpu_m5_vision_attention_tensor(
     const uint64_t r = (uint64_t)rows * 64u * sizeof(float);
     struct { uint32_t rows, heads; } args = {rows, heads};
     MTLSize grid = MTLSizeMake(rows, heads, 1);
+    /* Small images need one SIMD group per query to keep enough parallel work. */
+    const bool wide = rows >= 2048u && heads == 16u && ds4_gpu_device_name_contains("M5 Max");
+    const NSUInteger tile = wide ? 16u : rows >= 256u ? 4u : 1u;
+    const int kernel = wide ? M5_K_VIS_ATTEND16 : rows >= 256u ? M5_K_VIS_ATTEND4 : M5_K_VIS_ATTEND;
+    MTLSize queries = MTLSizeMake(((NSUInteger)rows + tile - 1) / tile, heads, 1);
     qwen4_bind b[4];
     return rows && heads &&
         qwen4_bind_tensor(&b[0], q, n, "vision q") &&
@@ -55430,7 +55439,8 @@ int ds4_gpu_m5_vision_attention_tensor(
         m5_dispatch(M5_K_VIS_ROTATE, &args, sizeof(args), b, 4, grid, MTLSizeMake(64,1,1)) &&
         qwen4_bind_tensor(&b[2], v, n, "vision v") &&
         qwen4_bind_tensor(&b[3], out, n, "vision attention") &&
-        m5_dispatch(M5_K_VIS_ATTEND, &args, sizeof(args), b, 4, grid, MTLSizeMake(32,1,1));
+        m5_dispatch(kernel, &args, sizeof(args), b, 4,
+                    queries, MTLSizeMake(32, wide ? 4 : 1, 1));
 }
 
 int ds4_gpu_m5_embed_replicate_tensor(
