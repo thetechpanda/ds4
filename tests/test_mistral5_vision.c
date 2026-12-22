@@ -8,6 +8,12 @@ static double wall_seconds(void) {
     return (double)tv.tv_sec + (double)tv.tv_usec / 1000000.0;
 }
 
+static bool finite_f32_bits(float value) {
+    uint32_t bits = 0;
+    memcpy(&bits, &value, sizeof(bits));
+    return (bits & 0x7f800000u) != 0x7f800000u;
+}
+
 static int compare_double(const void *a, const void *b) {
     const double x = *(const double *)a, y = *(const double *)b;
     return (x > y) - (x < y);
@@ -52,12 +58,16 @@ static bool benchmark_image(ds4_engine *engine, const char *path) {
     }
     qsort(samples, sizeof(samples) / sizeof(samples[0]), sizeof(samples[0]), compare_double);
     const size_t values = (size_t)first.token_count * engine->mistral5_vision_weights.proj_dim;
-    printf("%s: image=%ux%u grid=%ux%u tokens=%u median_ms=%.3f hash=%016llx\n",
+    size_t nonfinite = 0;
+    for (size_t i = 0; i < values; i++) nonfinite += !finite_f32_bits(first.data[i]);
+    printf("%s: image=%ux%u grid=%ux%u tokens=%u median_ms=%.3f nonfinite=%zu hash=%016llx\n",
            path, first.width, first.height, first.grid_width, first.grid_height,
            first.token_count, (samples[2] + samples[3]) * 0.5,
+           nonfinite,
            (unsigned long long)embedding_hash(first.data, values));
     ds4_vision_embedding_free(&first);
-    return true;
+    if (nonfinite) fprintf(stderr, "%s: embedding contains %zu non-finite values\n", path, nonfinite);
+    return nonfinite == 0;
 }
 
 static bool check_patch_rows(const ds4_model *vm, const ds4_tensor *w) {

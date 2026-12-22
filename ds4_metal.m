@@ -49175,7 +49175,7 @@ static uint32_t glm53_gpu_bf16_mv_nsg(void) {
                ? 4u : 8u;
 }
 
-int ds4_gpu_glm53_matmul_bf16(
+static int ds4_gpu_matmul_bf16_impl(
         ds4_gpu_tensor       *out,
         const void           *model_map,
         uint64_t              model_size,
@@ -49183,7 +49183,7 @@ int ds4_gpu_glm53_matmul_bf16(
         uint32_t              in_dim,
         uint32_t              out_dim,
         const ds4_gpu_tensor *x,
-        uint32_t              n_rows) {
+        uint32_t              n_rows, bool m5_vision) {
     if (!g_initialized && !ds4_gpu_init()) return 0;
     uint64_t weights = 0, input = 0, output = 0;
     if (in_dim == 0 || out_dim == 0 || n_rows == 0 ||
@@ -49207,7 +49207,8 @@ int ds4_gpu_glm53_matmul_bf16(
         id<MTLComputePipelineState> pipeline = use_mv
             ? ds4_gpu_get_pipeline("kernel_glm53_mul_mv_bf16_f32")
             : ds4_gpu_get_mul_mm_pipeline(
-                "kernel_glm53_mul_mm_bf16_f32", bc_inp, bc_out);
+                m5_vision ? "kernel_m5_mul_mm_bf16_f32" : "kernel_glm53_mul_mm_bf16_f32",
+                bc_inp, bc_out);
         if (!pipeline) return 0;
         int owned = 0;
         id<MTLCommandBuffer> cb = ds4_gpu_command_buffer(&owned);
@@ -49240,7 +49241,7 @@ int ds4_gpu_glm53_matmul_bf16(
                     offset:ds4_gpu_tensor_offset(x) atIndex:2];
             [enc setBuffer:ds4_gpu_tensor_buffer(out)
                     offset:ds4_gpu_tensor_offset(out) atIndex:3];
-            [enc setThreadgroupMemoryLength:(bc_out ? 8192u : 6144u) atIndex:0];
+            [enc setThreadgroupMemoryLength:(m5_vision ? 12288u : (bc_out ? 8192u : 6144u)) atIndex:0];
             [enc dispatchThreadgroups:MTLSizeMake((n_rows + 31u) / 32u,
                                                   (out_dim + 63u) / 64u, 1)
                 threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
@@ -49248,6 +49249,32 @@ int ds4_gpu_glm53_matmul_bf16(
         ds4_gpu_end_compute_encoder(cb, enc);
         return ds4_gpu_finish_command_buffer(cb, owned, "GLM-5.3 BF16 matmul");
     }
+}
+
+int ds4_gpu_glm53_matmul_bf16(
+        ds4_gpu_tensor       *out,
+        const void           *model_map,
+        uint64_t              model_size,
+        uint64_t              weight_offset,
+        uint32_t              in_dim,
+        uint32_t              out_dim,
+        const ds4_gpu_tensor *x,
+        uint32_t              n_rows) {
+    return ds4_gpu_matmul_bf16_impl(out, model_map, model_size, weight_offset,
+                                    in_dim, out_dim, x, n_rows, false);
+}
+
+int ds4_gpu_m5_vision_matmul_bf16(
+        ds4_gpu_tensor       *out,
+        const void           *model_map,
+        uint64_t              model_size,
+        uint64_t              weight_offset,
+        uint32_t              in_dim,
+        uint32_t              out_dim,
+        const ds4_gpu_tensor *x,
+        uint32_t              n_rows) {
+    return ds4_gpu_matmul_bf16_impl(out, model_map, model_size, weight_offset,
+                                    in_dim, out_dim, x, n_rows, true);
 }
 
 int ds4_gpu_glm53_matmul_bf16_qkv(
@@ -55310,11 +55337,11 @@ int ds4_gpu_m5_vision_project(
            qwen4_vis_t(&b[1], tmp, n, "m5 merged patches") &&
            m5_dispatch(M5_K_VIS_MERGE, shape, sizeof(shape), b, 2,
                        MTLSizeMake((dim + 255u) / 256u, rows, 1), MTLSizeMake(256, 1, 1)) &&
-           ds4_gpu_glm53_matmul_bf16(x, map, size, merger, 4u * dim, dim, tmp, rows) &&
-           ds4_gpu_glm53_matmul_bf16(tmp, map, size, proj0, dim, out_dim, x, rows) &&
+           ds4_gpu_m5_vision_matmul_bf16(x, map, size, merger, 4u * dim, dim, tmp, rows) &&
+           ds4_gpu_m5_vision_matmul_bf16(tmp, map, size, proj0, dim, out_dim, x, rows) &&
            m5_dispatch(M5_K_VIS_GELU, act, sizeof(act), &b[1], 1,
                        MTLSizeMake((act[0] + 255u) / 256u, 1, 1), MTLSizeMake(256, 1, 1)) &&
-           ds4_gpu_glm53_matmul_bf16(x, map, size, proj2, out_dim, out_dim, tmp, rows);
+           ds4_gpu_m5_vision_matmul_bf16(x, map, size, proj2, out_dim, out_dim, tmp, rows);
 }
 
 int ds4_gpu_m5_vision_attention_tensor(

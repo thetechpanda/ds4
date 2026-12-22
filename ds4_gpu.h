@@ -3914,6 +3914,16 @@ int ds4_gpu_qwen4_mtp_combine_tensor(
 /* Mistral 5. The Pixtral encoder has 128-wide heads, interleaved 2D
  * rotary pairs and unrestricted attention across all patches. */
 #ifdef __APPLE__
+int ds4_gpu_m5_vision_matmul_bf16(
+        ds4_gpu_tensor       *out,
+        const void           *model_map,
+        uint64_t              model_size,
+        uint64_t              weight_offset,
+        uint32_t              in_dim,
+        uint32_t              out_dim,
+        const ds4_gpu_tensor *x,
+        uint32_t              n_rows);
+
 int ds4_gpu_m5_vision_project(
         ds4_gpu_tensor *x, ds4_gpu_tensor *tmp, const void *map, uint64_t size,
         uint64_t merger, uint64_t proj0, uint64_t proj2, uint32_t width,
