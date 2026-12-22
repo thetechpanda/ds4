@@ -1,0 +1,12 @@
+diff --git a/.gitignore b/.gitignore
+index 7387638d882b9f5905a3206431d8d033f2ef2a1e..58e0f2e178c89188d49a7b4386e8efe88cb10ea8 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -143,6 +143,7 @@ __pycache__/
+ /tests/test_metal_qwen4_moe_mid
+ 
+ /tests/test_metal_qwen4_moe_down
++/gguf-workspace
+ /tests/test_metal_qwen4_mxfp4_stage
+ /tests/test_metal_q8_gemv_reference
+ /tests/test_metal_qwen4_moe_half

@@ -1,0 +1,119 @@
+diff --git a/ds4_server.c b/ds4_server.c
+index b42d934d98d3070d29555082176aa3ebd2310d57..bb015ca436f3e1048beecf21ccf7ac5a4bb45ed4 100644
+--- a/ds4_server.c
++++ b/ds4_server.c
+@@ -11756,12 +11756,70 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
+ static int kv_cache_try_load(server *s, server_slot *slot, const request *req,
+                              ds4_tokens *effective_prompt,
+                              char **loaded_path_out,
+-                             uint8_t *loaded_ext_flags_out) {
+-    return kv_cache_try_load_text(s, slot, req ? req->prompt_text : NULL,
+-                                  effective_prompt,
+-                                  loaded_path_out,
+-                                  loaded_ext_flags_out,
+-                                  req && req->api == API_RESPONSES);
++                             uint8_t *loaded_ext_flags_out,
++                             size_t *loaded_text_bytes_out) {
++    /* Prompt text and rendered tokens can have different checkpoint depths
++     * when special-token spellings change on render. Prefer the deeper hit. */
++    char *rendered = NULL;
++    bool same = true;
++    bool rendered_first = false;
++    if (req && req->prompt.len > 0 && req->api != API_RESPONSES) {
++        size_t rendered_len = 0;
++        rendered = ds4_kvstore_render_tokens_text(s->engine, &req->prompt, &rendered_len);
++        same = !rendered ||
++               (req->prompt_text && strcmp(rendered, req->prompt_text) == 0);
++        if (!same && s->kv.enabled) {
++            const int model_id = ds4_engine_model_id(s->engine);
++            const int quant = ds4_engine_routed_quant_bits(s->engine);
++            const int ctx = ds4_session_ctx(slot->session);
++            pthread_mutex_lock(&s->kv_mu);
++            const int ip = req->prompt_text ?
++                ds4_kvstore_find_text_prefix(&s->kv, req->prompt_text,
++                                             model_id, quant, ctx) : -1;
++            const int ir = ds4_kvstore_find_text_prefix(&s->kv, rendered,
++                                                        model_id, quant, ctx);
++            rendered_first = ir >= 0 &&
++                (ip < 0 || s->kv.entry[ir].tokens > s->kv.entry[ip].tokens);
++            pthread_mutex_unlock(&s->kv_mu);
++        }
++    }
++    int loaded = 0;
++    if (!rendered_first) {
++        loaded = kv_cache_try_load_text(s, slot, req ? req->prompt_text : NULL,
++                                        effective_prompt, loaded_path_out,
++                                        loaded_ext_flags_out, loaded_text_bytes_out,
++                                        req && req->api == API_RESPONSES);
++        if (loaded > 0 || same) {
++            free(rendered);
++            return loaded > 0 ? loaded : 0;
++        }
++    }
++    loaded = kv_cache_try_load_text(s, slot, rendered, effective_prompt,
++                                    loaded_path_out, loaded_ext_flags_out,
++                                    loaded_text_bytes_out, false);
++    free(rendered);
++    if (loaded <= 0) {
++        if (!rendered_first) return 0;
++        return kv_cache_try_load_text(s, slot, req->prompt_text, effective_prompt,
++                                      loaded_path_out, loaded_ext_flags_out,
++                                      loaded_text_bytes_out, false);
++    }
++    pthread_mutex_lock(&s->inference_mu);
++    const ds4_tokens *live = ds4_session_tokens(slot->session);
++    const bool exact = live && live->len == loaded && live->len <= req->prompt.len &&
++                       ds4_tokens_starts_with(&req->prompt, live);
++    if (exact) ds4_tokens_copy(effective_prompt, &req->prompt);
++    else ds4_session_invalidate(slot->session);
++    pthread_mutex_unlock(&s->inference_mu);
++    if (!exact) {
++        server_log(DS4_LOG_KVCACHE,
++                   "ds4-server: kv cache text hit did not match the request's tokens; rebuilding");
++        if (loaded_path_out) { free(*loaded_path_out); *loaded_path_out = NULL; }
++        if (loaded_ext_flags_out) *loaded_ext_flags_out = 0;
++        if (loaded_text_bytes_out) *loaded_text_bytes_out = 0;
++        return 0;
++    }
++    return loaded;
+ }
+ 
+ /* A text-only suffix tokenizer would turn image markers into literal text.
+diff --git a/tests/tok_roundtrip.c b/tests/tok_roundtrip.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..2bd595b11da9386edc87f45a804f9e1af05e7213
+--- /dev/null
++++ b/tests/tok_roundtrip.c
+@@ -0,0 +1,32 @@
++/* Does rendering a token prefix reproduce the prompt's bytes? (kv cache text keys) */
++#include "ds4.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++int main(int argc, char **argv) {
++    if (argc < 3) { fprintf(stderr, "usage: model prompt_file [cut_tokens...]\n"); return 1; }
++    ds4_engine_options opt = { .model_path = argv[1], .backend = DS4_BACKEND_METAL, .n_threads = 1,
++                               .context_size = 1024, .ssd_streaming = true };
++    ds4_engine *e = NULL;
++    if (ds4_engine_open(&e, &opt) != 0) { fprintf(stderr, "open failed\n"); return 1; }
++    FILE *fp = fopen(argv[2], "rb"); fseek(fp, 0, SEEK_END); long n = ftell(fp); fseek(fp, 0, SEEK_SET);
++    char *text = malloc(n + 1); fread(text, 1, n, fp); text[n] = 0; fclose(fp);
++    ds4_tokens t = {0};
++    ds4_tokenize_text(e, text, &t);
++    printf("bytes %ld tokens %d\n", n, t.len);
++    for (int a = 3; a < argc; a++) {
++        int cut = atoi(argv[a]); if (cut > t.len) cut = t.len;
++        size_t off = 0; int first_bad = -1;
++        for (int i = 0; i < cut; i++) {
++            size_t len = 0; char *piece = ds4_token_text(e, t.v[i], &len);
++            if (first_bad < 0 && (off + len > (size_t)n || memcmp(text + off, piece, len) != 0)) {
++                first_bad = i;
++                printf("cut %d: mismatch at token %d byte %zu: piece=%.*s| text=%.*s|\n", cut, i, off,
++                       (int)len, piece, (int)len, text + off);
++            }
++            off += len; free(piece);
++        }
++        printf("cut %d: rendered %zu bytes, %s\n", cut, off, first_bad < 0 ? "byte-exact prefix" : "NOT a prefix");
++    }
++    return 0;
++}

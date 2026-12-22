@@ -1,0 +1,27 @@
+diff --git a/ds4.c b/ds4.c
+index 0fd61c36ce769b636319ed1dcb0d8dc067b1a23f..7d4f25245d937387d5b9fafe08908571fc0f8a3e 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -60458,8 +60458,9 @@ static bool qwen4_graph_forward_tokens_impl(ds4_qwen4_gpu_graph *g, const ds4_mo
+         }
+     }
+     const double t0 = timing ? (inputs_staged ? stage_start : now_sec()) : 0.0;
+-    if (!qwen4_graph_mtp_boundary(g, m, w, tokens[0]) ||
+-        (!inputs_staged && !qwen4_graph_stage_inputs(g, m, w, tokens, T, NULL))) return false;
++    if (!inputs_staged &&
++        (!qwen4_graph_mtp_boundary(g, m, w, tokens[0]) ||
++         !qwen4_graph_stage_inputs(g, m, w, tokens, T, NULL))) return false;
+     const double t1 = timing ? now_sec() : 0.0;
+     if (!glm_graph_begin_commands_if_needed()) return false;
+     /* The predictor boundary above retains its decode policy. Scope only the
+@@ -78055,7 +78056,9 @@ static int ds4_session_sync_internal(ds4_session *s, const ds4_tokens *prompt, c
+             bool ok;
+             if (prefetch.rows) {
+                 const double stage_start = now_sec();
+-                ok = qwen4_graph_stage_inputs(&s->qwen4_graph, &e->model, &e->weights,
++                ok = qwen4_graph_mtp_boundary(&s->qwen4_graph, &e->model, &e->weights,
++                                              prompt->v[i]) &&
++                     qwen4_graph_stage_inputs(&s->qwen4_graph, &e->model, &e->weights,
+                                               prompt->v + i, chunk,
+                                               prefetch_ready ? prefetch.rows : NULL);
+                 prefetch_ready = false;

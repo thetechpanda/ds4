@@ -1,0 +1,127 @@
+diff --git a/.gitignore b/.gitignore
+index d7a13eb8032bf5411b361b6783c456b3fbb5ea52..9abf285e3234efdd256f4c9ad5e6db2e8d866ae5 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -28,6 +28,8 @@
+ /tests/test_metal_tp_spec
+ /tests/test_metal_tp_cancel
+ /tests/test_metal_moe_prefill
++/tests/test_metal_q2_decode_exact
++/tests/test_metal_q8_decode_shape
+ /tests/test_metal_ssd_experts
+ /tests/test_metal_ssd_reuse
+ /tests/test_metal_command_memory
+diff --git a/Makefile b/Makefile
+index 6f5ae72de722e7095719ec1891954aae0ed636b2..0e997fc0c221d51c99c66e53e00405c231e88000 100644
+--- a/Makefile
++++ b/Makefile
+@@ -257,6 +257,20 @@ tests/test_metal_moe_prefill: tests/test_metal_moe_prefill.o $(CORE_OBJS)
+ test-metal-moe-prefill: tests/test_metal_moe_prefill
+ 	./tests/test_metal_moe_prefill
+ 
++tests/test_metal_q2_decode_exact: tests/test_metal_q2_decode_exact.c ds4_gpu.h $(CORE_OBJS)
++	$(CC) $(CFLAGS) -fno-fast-math -I. -o $@ $< $(CORE_OBJS) $(METAL_LDLIBS)
++
++.PHONY: test-metal-q2-decode
++test-metal-q2-decode: tests/test_metal_q2_decode_exact
++	MTL_DEBUG_LAYER=1 ./tests/test_metal_q2_decode_exact
++
++tests/test_metal_q8_decode_shape: tests/test_metal_q8_decode_shape.c ds4_gpu.h $(CORE_OBJS)
++	$(CC) $(CFLAGS) -fno-fast-math -I. -o $@ $< $(CORE_OBJS) $(METAL_LDLIBS)
++
++.PHONY: test-metal-q8-decode-shape
++test-metal-q8-decode-shape: tests/test_metal_q8_decode_shape
++	MTL_DEBUG_LAYER=1 ./tests/test_metal_q8_decode_shape
++
+ tests/test_qwen4_moe_mm_specialize.o: tests/test_qwen4_moe_mm_specialize.c ds4_gpu.h
+ 	$(CC) $(CFLAGS) -fno-fast-math -I. -c -o $@ $<
+ 
+@@ -1645,6 +1659,8 @@ tests/test_session_state_gpu.o tests/test_tokenizer.o: ds4_tool_text.h
+ 
+ clean:
+ 	rm -f tests/test_mmvq_cuda tests/test_mmvq_rocm
++	rm -f tests/test_metal_q2_decode_exact
++	rm -f tests/test_metal_q8_decode_shape
+ 	rm -f tests/test_qwen4_ngrams
+ 	rm -f tests/test_qwen4_memory tests/test_qwen4_mtp_policy tests/test_qwen4_ssd_experts
+ 	rm -f tests/test_chat_markers
+diff --git a/metal/moe.metal b/metal/moe.metal
+index 917db40e8718bde7a5f3a2ae1577d156104d4080..c5c0fb60ad922f5caf74ba074d1e4d7cb7f992d3 100644
+--- a/metal/moe.metal
++++ b/metal/moe.metal
+@@ -6222,7 +6222,7 @@ kernel void kernel_mul_mv_id_q2_K_sum6_f32(
+     const short ir = it%4;
+     const short is = (8*ir)/16;
+ 
+-    for (int expert_slot = 0; expert_slot < args.nei0; expert_slot++) {
++    for (int expert_slot = 0; expert_slot < n_expert; expert_slot++) {
+         const int32_t expert = token_ids[expert_slot];
+         if (!ds4_tp_owns_expert(expert, args.ne02, args.tp_rank, args.tp_world)) continue;
+         device const block_q2_K * x = (device const block_q2_K *)(src0s + (int64_t)(expert - args.tp_expert_base)*args.nb02 + first_row*args.nb01);
+@@ -6244,7 +6244,7 @@ kernel void kernel_mul_mv_id_q2_K_sum6_f32(
+             device const half     * dh = &x[ib].d;
+ 
+             for (short row = 0; row < nr0; row++) {
+-                if (first_row + row < args.ne0) {
++                if (first_row + row < ne0) {
+                     float4 acc1 = {0.f, 0.f, 0.f, 0.f};
+                     float4 acc2 = {0.f, 0.f, 0.f, 0.f};
+                     for (int i = 0; i < 8; i += 2) {
+@@ -6267,9 +6267,9 @@ kernel void kernel_mul_mv_id_q2_K_sum6_f32(
+                                          sumy[2] * (sc[4] & 0xF0) + sumy[3] * (sc[6] & 0xF0));
+                 }
+ 
+-                qs += args.nb01/2;
+-                sc += args.nb01;
+-                dh += args.nb01/2;
++                qs += nb01/2;
++                sc += nb01;
++                dh += nb01/2;
+             }
+ 
+             y4 += 4 * QK_K;
+@@ -6277,7 +6277,7 @@ kernel void kernel_mul_mv_id_q2_K_sum6_f32(
+     }
+ 
+     device float * dst_f32 = (device float *)(dst + (uint64_t)token * args.nb1);
+-    for (int row = 0; row < nr0 && first_row + row < args.ne0; row++) {
++    for (int row = 0; row < nr0 && first_row + row < ne0; row++) {
+         const float sum_all = simd_sum(sumf[row]);
+         if (tiisg == 0) {
+             float outv = sum_all;
+diff --git a/speed-bench/metal_decode_schedule_bench.c b/speed-bench/metal_decode_schedule_bench.c
+index 1628840f0a8328b41d03f30a8e75ec944d235fa2..99b21e325efcae1433e3ef53c6c2fead579e78f6 100644
+--- a/speed-bench/metal_decode_schedule_bench.c
++++ b/speed-bench/metal_decode_schedule_bench.c
+@@ -34,7 +34,7 @@ typedef struct {
+     int warmup;
+     int measured;
+     bool include_selection;
+-    bool ssd_streaming;
++    bool reverse_order;
+     decode_schedule control;
+     decode_schedule candidate;
+ } bench_config;
+@@ -115,6 +115,8 @@ static bench_config parse_options(int argc, char **argv) {
+             cfg.ssd_streaming = true;
+         } else if (!strcmp(arg, "--include-selection")) {
+             cfg.include_selection = true;
++        } else if (!strcmp(arg, "--reverse-order")) {
++            cfg.reverse_order = true;
+         } else if (!strcmp(arg, "--prefix-tokens")) {
+             cfg.prefix_tokens =
+                 parse_int_arg(need_arg(&i, argc, argv, arg), arg, 1);
+@@ -479,10 +481,12 @@ int main(int argc, char **argv) {
+          * Even steps evaluate the control on session 0, then the candidate on
+          * session 1. Odd steps reverse that pairing and candidate order.
+          * This alternates both candidate order and candidate/session pairing.
++         * Repeat with --reverse-order to invert their relationship to periodic
++         * compressor work (every 4/128 token positions).
+          */
+         for (int order = 0; order < VARIANT_COUNT; order++) {
+             const int session_i = order;
+-            const int variant_i = (order + step) & 1;
++            const int variant_i = (order + step + cfg.reverse_order) & 1;
+             if (select_variant(&cfg, variant_i) != 0) goto done;
+ 
+             const double t0 = now_sec();

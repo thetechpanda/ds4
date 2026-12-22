@@ -1,0 +1,237 @@
+diff --git a/ds4.c b/ds4.c
+index be0cdefdcfe8eabf10ad55485c1e6f6ba9989d46..7eef9673dd4cee7d0fbaa641abe8963152e98b9c 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -74414,14 +74414,9 @@ static bool m5_vis_gpu(const ds4_model *vm, const ds4_mistral5_vision_weights *v
+ #endif
+     for (uint32_t i = 0; ok && i < vw->n_layers; i++) {
+         if (i % batch == 0 && !ds4_gpu_begin_commands()) { ok = false; break; }
+-#ifdef __APPLE__
+-#define M5_VIS_BF16 ds4_gpu_m5_vision_matmul_bf16
+-#else
+-#define M5_VIS_BF16 ds4_gpu_glm53_matmul_bf16
+-#endif
+ #define M5_VIS_MM(dst, src, field) \
+-        M5_VIS_BF16(dst, vm->map, vm->size, vw->layer[i].field->abs_offset, \
+-                    vw->layer[i].field->dim[0], vw->layer[i].field->dim[1], src, rows)
++        ds4_gpu_glm53_matmul_bf16(dst, vm->map, vm->size, vw->layer[i].field->abs_offset, \
++                                  vw->layer[i].field->dim[0], vw->layer[i].field->dim[1], src, rows)
+         ok = ds4_gpu_m5_rmsnorm_tensor(norm, x, vm->map, vm->size,
+                     vw->layer[i].attn_norm->abs_offset, rows, vw->dim, 0, vw->norm_eps) &&
+              M5_VIS_MM(q, norm, attn_q) && M5_VIS_MM(k, norm, attn_k) && M5_VIS_MM(v, norm, attn_v) &&
+@@ -74432,7 +74427,6 @@ static bool m5_vis_gpu(const ds4_model *vm, const ds4_mistral5_vision_weights *v
+              M5_VIS_MM(gate, norm, ffn_gate) && M5_VIS_MM(up, norm, ffn_up) &&
+              ds4_gpu_swiglu_tensor(gate, gate, up, ff, 0.0f, 1.0f) &&
+              M5_VIS_MM(q, gate, ffn_down) && ds4_gpu_add_tensor(x, x, q, n);
+-#undef M5_VIS_BF16
+ #undef M5_VIS_MM
+         if (!ok || i + 1 == vw->n_layers || (i + 1) % batch == 0) {
+             if (!ds4_gpu_end_commands()) ok = false;
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index 7ef61c40194e86ea9fc5770f23f5791ce7e03388..f74121dc4cdb52752f41c846d6cde3b9a767f97b 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -3914,16 +3914,6 @@ int ds4_gpu_qwen4_mtp_combine_tensor(
+ /* Mistral 5. The Pixtral encoder has 128-wide heads, interleaved 2D
+  * rotary pairs and unrestricted attention across all patches. */
+ #ifdef __APPLE__
+-int ds4_gpu_m5_vision_matmul_bf16(
+-        ds4_gpu_tensor       *out,
+-        const void           *model_map,
+-        uint64_t              model_size,
+-        uint64_t              weight_offset,
+-        uint32_t              in_dim,
+-        uint32_t              out_dim,
+-        const ds4_gpu_tensor *x,
+-        uint32_t              n_rows);
+-
+ int ds4_gpu_m5_vision_project(
+         ds4_gpu_tensor *x, ds4_gpu_tensor *tmp, const void *map, uint64_t size,
+         uint64_t merger, uint64_t proj0, uint64_t proj2, uint32_t width,
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 7c7c8535455ff68b7859d623d59e66afee72d444..460fe7f3ad51d463978539a7772bb83df15f80d4 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -49188,7 +49188,7 @@ static uint32_t glm53_gpu_bf16_mv_nsg(void) {
+                ? 4u : 8u;
+ }
+ 
+-static int ds4_gpu_matmul_bf16_impl(
++int ds4_gpu_glm53_matmul_bf16(
+         ds4_gpu_tensor       *out,
+         const void           *model_map,
+         uint64_t              model_size,
+@@ -49196,7 +49196,7 @@ static int ds4_gpu_matmul_bf16_impl(
+         uint32_t              in_dim,
+         uint32_t              out_dim,
+         const ds4_gpu_tensor *x,
+-        uint32_t              n_rows, bool m5_vision) {
++        uint32_t              n_rows) {
+     if (!g_initialized && !ds4_gpu_init()) return 0;
+     uint64_t weights = 0, input = 0, output = 0;
+     if (in_dim == 0 || out_dim == 0 || n_rows == 0 ||
+@@ -49220,8 +49220,7 @@ static int ds4_gpu_matmul_bf16_impl(
+         id<MTLComputePipelineState> pipeline = use_mv
+             ? ds4_gpu_get_pipeline("kernel_glm53_mul_mv_bf16_f32")
+             : ds4_gpu_get_mul_mm_pipeline(
+-                m5_vision ? "kernel_m5_mul_mm_bf16_f32" : "kernel_glm53_mul_mm_bf16_f32",
+-                bc_inp, bc_out);
++                "kernel_glm53_mul_mm_bf16_f32", bc_inp, bc_out);
+         if (!pipeline) return 0;
+         int owned = 0;
+         id<MTLCommandBuffer> cb = ds4_gpu_command_buffer(&owned);
+@@ -49254,7 +49253,7 @@ static int ds4_gpu_matmul_bf16_impl(
+                     offset:ds4_gpu_tensor_offset(x) atIndex:2];
+             [enc setBuffer:ds4_gpu_tensor_buffer(out)
+                     offset:ds4_gpu_tensor_offset(out) atIndex:3];
+-            [enc setThreadgroupMemoryLength:(m5_vision ? 12288u : (bc_out ? 8192u : 6144u)) atIndex:0];
++            [enc setThreadgroupMemoryLength:12288u atIndex:0];
+             [enc dispatchThreadgroups:MTLSizeMake((n_rows + 31u) / 32u,
+                                                   (out_dim + 63u) / 64u, 1)
+                 threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+@@ -49264,32 +49263,6 @@ static int ds4_gpu_matmul_bf16_impl(
+     }
+ }
+ 
+-int ds4_gpu_glm53_matmul_bf16(
+-        ds4_gpu_tensor       *out,
+-        const void           *model_map,
+-        uint64_t              model_size,
+-        uint64_t              weight_offset,
+-        uint32_t              in_dim,
+-        uint32_t              out_dim,
+-        const ds4_gpu_tensor *x,
+-        uint32_t              n_rows) {
+-    return ds4_gpu_matmul_bf16_impl(out, model_map, model_size, weight_offset,
+-                                    in_dim, out_dim, x, n_rows, false);
+-}
+-
+-int ds4_gpu_m5_vision_matmul_bf16(
+-        ds4_gpu_tensor       *out,
+-        const void           *model_map,
+-        uint64_t              model_size,
+-        uint64_t              weight_offset,
+-        uint32_t              in_dim,
+-        uint32_t              out_dim,
+-        const ds4_gpu_tensor *x,
+-        uint32_t              n_rows) {
+-    return ds4_gpu_matmul_bf16_impl(out, model_map, model_size, weight_offset,
+-                                    in_dim, out_dim, x, n_rows, true);
+-}
+-
+ int ds4_gpu_glm53_matmul_bf16_qkv(
+         ds4_gpu_tensor       *out_q,
+         ds4_gpu_tensor       *out_k,
+@@ -55350,11 +55323,11 @@ int ds4_gpu_m5_vision_project(
+            qwen4_vis_t(&b[1], tmp, n, "m5 merged patches") &&
+            m5_dispatch(M5_K_VIS_MERGE, shape, sizeof(shape), b, 2,
+                        MTLSizeMake((dim + 255u) / 256u, rows, 1), MTLSizeMake(256, 1, 1)) &&
+-           ds4_gpu_m5_vision_matmul_bf16(x, map, size, merger, 4u * dim, dim, tmp, rows) &&
+-           ds4_gpu_m5_vision_matmul_bf16(tmp, map, size, proj0, dim, out_dim, x, rows) &&
++           ds4_gpu_glm53_matmul_bf16(x, map, size, merger, 4u * dim, dim, tmp, rows) &&
++           ds4_gpu_glm53_matmul_bf16(tmp, map, size, proj0, dim, out_dim, x, rows) &&
+            m5_dispatch(M5_K_VIS_GELU, act, sizeof(act), &b[1], 1,
+                        MTLSizeMake((act[0] + 255u) / 256u, 1, 1), MTLSizeMake(256, 1, 1)) &&
+-           ds4_gpu_m5_vision_matmul_bf16(x, map, size, proj2, out_dim, out_dim, tmp, rows);
++           ds4_gpu_glm53_matmul_bf16(x, map, size, proj2, out_dim, out_dim, tmp, rows);
+ }
+ 
+ int ds4_gpu_m5_vision_attention_tensor(
+diff --git a/metal/glm53_bf16.metal b/metal/glm53_bf16.metal
+index a46dd81cd8e2325f1617feac5eac367e81516470..adae7d35d2d035629bec10c91268d52d5ea67184 100644
+--- a/metal/glm53_bf16.metal
++++ b/metal/glm53_bf16.metal
+@@ -129,15 +129,17 @@ void glm53_dequantize_bf16(
+     reg = (type4x4)values;
+ }
+ 
++/* The tiles stay in F32. A half cannot hold every activation: the last
++ * SwiGLU of the Mistral 5 image encoder goes above 65504. */
+ typedef decltype(kernel_mul_mm<
+-        half, half4x4, simdgroup_half8x8,
+-        half, half2x4, simdgroup_half8x8,
++        float, float4x4, simdgroup_float8x8,
++        float, float2x4, simdgroup_float8x8,
+         glm53_bf16_block16, 1, glm53_dequantize_bf16,
+         float, float4x4, float, float2x4>) glm53_mul_mm_bf16_t;
+ 
+ template [[host_name("kernel_glm53_mul_mm_bf16_f32")]]
+ kernel glm53_mul_mm_bf16_t kernel_mul_mm<
+-        half, half4x4, simdgroup_half8x8,
+-        half, half2x4, simdgroup_half8x8,
++        float, float4x4, simdgroup_float8x8,
++        float, float2x4, simdgroup_float8x8,
+         glm53_bf16_block16, 1, glm53_dequantize_bf16,
+-        half, half4x4, float, float2x4>;
++        float, float4x4, float, float2x4>;
+diff --git a/metal/mistral5.metal b/metal/mistral5.metal
+index a697d634feff6c14d9aab2c04e20a03772193384..d1bf81f6f7913da82a9c27cdb5d5fe16914b88f3 100644
+--- a/metal/mistral5.metal
++++ b/metal/mistral5.metal
+@@ -2393,18 +2393,3 @@ kernel void m5_vis_attend(
+ typedef decltype(m5_vis_attend<1>) m5_vis_attend_t;
+ template [[host_name("kernel_m5_vis_attend")]] kernel m5_vis_attend_t m5_vis_attend<1>;
+ template [[host_name("kernel_m5_vis_attend4")]] kernel m5_vis_attend_t m5_vis_attend<4>;
+-
+-/* The tiles stay in F32. A half cannot hold every activation: the last
+- * SwiGLU of the Mistral 5 image encoder goes above 65504. */
+-typedef decltype(kernel_mul_mm<
+-        float, float4x4, simdgroup_float8x8,
+-        float, float2x4, simdgroup_float8x8,
+-        glm53_bf16_block16, 1, glm53_dequantize_bf16,
+-        float, float4x4, float, float2x4>) m5_mul_mm_bf16_t;
+-
+-template [[host_name("kernel_m5_mul_mm_bf16_f32")]]
+-kernel m5_mul_mm_bf16_t kernel_mul_mm<
+-        float, float4x4, simdgroup_float8x8,
+-        float, float2x4, simdgroup_float8x8,
+-        glm53_bf16_block16, 1, glm53_dequantize_bf16,
+-        float, float4x4, float, float2x4>;
+diff --git a/tests/test_glm53_kda.c b/tests/test_glm53_kda.c
+index aee001aaa51d8e01e23ca0169006ec895962e419..db3cf5c2e94c5f3142177cb1d41c08458027e853 100644
+--- a/tests/test_glm53_kda.c
++++ b/tests/test_glm53_kda.c
+@@ -53,8 +53,14 @@ static void require_ok(int ok, const char *what) {
+     }
+ }
+ 
++static bool finite_f32_bits(float value) {
++    uint32_t bits = 0;
++    memcpy(&bits, &value, sizeof(bits));
++    return (bits & 0x7f800000u) != 0x7f800000u;
++}
++
+ static void require_close(const char *what, float actual, float expected, float tolerance) {
+-    if (!isfinite(actual) || fabsf(actual - expected) > tolerance) {
++    if (!finite_f32_bits(actual) || fabsf(actual - expected) > tolerance) {
+         fprintf(stderr, "%s: got %.9g, expected %.9g (tolerance %.9g)\n",
+                 what, actual, expected, tolerance);
+         exit(1);
+@@ -216,6 +222,27 @@ int main(void) {
+                "BF16 prefill output read");
+     for (uint32_t i = 0; i < BF16_ROWS * BF16_OUT; i++)
+         require_close("BF16 prefill matmul", bf16_actual[i], bf16_expected[i], 2e-4f);
++    /* BF16 tile inputs are F32; values above half's 65504 limit must stay finite. */
++    const float bf16_wide = 1048576.0f;
++    bool wide_input_seen = false;
++    for (uint32_t i = 0; i < BF16_ROWS * BF16_IN; i++) {
++        bf16_input[i] *= bf16_wide;
++        uint32_t bits = 0;
++        memcpy(&bits, &bf16_input[i], sizeof(bits));
++        const uint32_t magnitude = bits & 0x7fffffffu;
++        wide_input_seen |= finite_f32_bits(bf16_input[i]) && magnitude > 0x477fe000u;
++    }
++    require_ok(wide_input_seen, "BF16 wide activation range");
++    require_ok(ds4_gpu_tensor_write(bf16_x, 0, bf16_input, sizeof(bf16_input)),
++               "BF16 wide input write");
++    require_ok(ds4_gpu_glm53_matmul_bf16(
++        bf16_out, model, MODEL_BYTES, BF16_OFFSET,
++        BF16_IN, BF16_OUT, bf16_x, BF16_ROWS), "BF16 wide prefill matmul");
++    require_ok(ds4_gpu_tensor_read(bf16_out, 0, bf16_actual, sizeof(bf16_actual)),
++               "BF16 wide output read");
++    for (uint32_t i = 0; i < BF16_ROWS * BF16_OUT; i++)
++        require_close("BF16 wide prefill matmul", bf16_actual[i],
++                      bf16_expected[i] * bf16_wide, 2e-4f * bf16_wide);
+ 
+ #ifdef DS4_ROCM_BUILD
+     test_block_q4_K *q4_weights = (test_block_q4_K *)(model + Q4_OFFSET);

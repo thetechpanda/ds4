@@ -1,0 +1,38 @@
+diff --git a/gguf-tools/quants.c b/gguf-tools/quants.c
+index 0ba5e48c9db2641b90be19b3751dfb6e802137e1..62fa7575f994af99af8517acce225b71985a4ca4 100644
+--- a/gguf-tools/quants.c
++++ b/gguf-tools/quants.c
+@@ -234,8 +234,11 @@ static float ds4q_make_qkx3_quants(int n, int nmax, const float *x, const float
+         iscale = (rmin + rdelta * is + nmax) / (max - min);
+         float sum_l = 0, sum_l2 = 0, sum_xl = 0;
+         for (int i = 0; i < n; i++) {
+-            int l = ds4q_nearest_int(iscale * (x[i] - min));
+-            l = DS4Q_MAX(0, DS4Q_MIN(nmax, l));
++            // A collapsed weighted fit (near-zero importance on the only
++            // nonzero values) can move min next to max, pushing iscale past
++            // nearest_int's range. Those values clamp to 0 or nmax anyway.
++            float v = iscale * (x[i] - min);
++            int l = v <= 0.0f ? 0 : v >= nmax ? nmax : ds4q_nearest_int(v);
+             Laux[i] = l;
+             float w = weights ? weights[i] : x[i] * x[i];
+             sum_l += w * l;
+diff --git a/tests/test_deepseek41_conversion.py b/tests/test_deepseek41_conversion.py
+index 0ea2fa651d421203b347413e2441632735497237..cd6ef84fe6b3ec432087ad1fddb0c40369f326a2 100644
+--- a/tests/test_deepseek41_conversion.py
++++ b/tests/test_deepseek41_conversion.py
+@@ -92,6 +92,15 @@ class ConversionTests(unittest.TestCase):
+             weights = np.linspace(.01, 2, 256, dtype=np.float32)
+             self.assertEqual(self.q.encode(actual, qt, weights), self.q.encode(expected, qt, weights))
+ 
++    def test_weighted_q2_k_collapsed_fit(self):
++        # A barely-routed expert gave its one nonzero value ~1e-29 importance;
++        # the weighted fit collapsed and the next search step overflowed.
++        values = np.zeros((1, 256), np.float32)
++        values[0, 3] = -0.125
++        weights = np.full(256, 1e-3, np.float32)
++        weights[3] = 1e-29
++        self.assertEqual(len(self.q.encode(values, QTYPE_Q2_K, weights)), qtype_nbytes(QTYPE_Q2_K, (256, 1)))
++
+     def test_engram_pack(self):
+         rng = np.random.default_rng(17)
+         weights = rng.integers(0, 255, (16385, 256), dtype=np.uint8)

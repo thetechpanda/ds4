@@ -1,0 +1,162 @@
+diff --git a/ds4.c b/ds4.c
+index 0ab5a18babf12235e1b800be669cbb1360a9e03f..49301304089048e91ba86642731f10385c33aea9 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -43844,8 +43844,12 @@ static bool ds41_graph_encode_logits(ds41_gpu_graph *g, const ds4_model *m, cons
+ 
+ static bool ds41_graph_logits(ds41_gpu_graph *g, const ds4_model *m,
+                              const ds4_weights *w, float *logits) {
+-    if (!g->valid || !logits || !ds4_gpu_begin_commands()) return false;
+-    bool ok = ds41_graph_encode_logits(g, m, w);
++    if (!g->valid || !logits ||
++        (!ds4_gpu_commands_active() && !ds4_gpu_begin_commands())) return false;
++    bool ok = ds41_hc_sum(g->x, g->residual, g->pre, false) &&
++              ds41_norm(g->norm, g->x, m, w->output_norm) &&
++              ds41_output_projection(g, g->tp_logits_half ? g->tp_logits_half : g->logits,
++                                      m, w, g->norm, 1);
+     if (!ds4_gpu_end_commands()) ok = false;
+     return ok && ds4_gpu_tensor_read(g->logits, 0, logits,
+                                      (uint64_t)DS4_N_VOCAB * sizeof(float));
+@@ -44502,9 +44506,28 @@ static bool ds41_should_forecast(ds41_gpu_graph *g) {
+ 
+ static bool ds41_graph_layer(ds41_gpu_graph *g, const ds4_model *m,
+                             const ds4_layer_weights *l, uint32_t il, int token, bool submit_attention) {
+-    return ds41_graph_before_moe(g, m, l, il, submit_attention) &&
+-        ds41_moe(g, m, l, il, (uint32_t)token) &&
+-        ds41_graph_after_moe(g, m, l, il, il + 1u == DS4_N_LAYER);
++    const char *stage = "attention input";
++    if (!ds41_graph_before_attention(g, m, l, il)) goto failed;
++    stage = "attention";
++    if (!ds41_attention(g, m, l, il, false)) goto failed;
++    stage = "attention submission";
++    if (submit_attention && !ds4_gpu_flush_commands()) goto failed;
++    stage = "FFN input";
++    if (!(g->tp_world == 2 ? ds41_graph_after_attention(g, m, l, il) :
++          ds41_hc_mix(g, m, l, true, g->attn_split))) goto failed;
++    stage = "expert routing";
++    if (!ds41_route_one(g, m, l, il, (uint32_t)token)) goto failed;
++    stage = "routed/shared experts";
++    if (!ds41_moe_selected(g, m, l, il, g->tp_world == 2)) goto failed;
++    stage = "expert reduction";
++    if (!ds41_moe_finish(g, il)) goto failed;
++    stage = "FFN output";
++    if (!ds41_graph_after_moe(g, m, l, il, il + 1u == DS4_N_LAYER)) goto failed;
++    return true;
++failed:
++    fprintf(stderr, "ds4: V4.1 layer %u position %u failed in %s (streaming=%d)\n",
++            il, g->pos, stage, g->streaming);
++    return false;
+ }
+ 
+ #if !defined(__APPLE__) && !defined(DS4_ROCM_BUILD)
+@@ -44798,6 +44821,15 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
+             return false;
+         }
+     }
++    /* Separate Engram input buffers allow resident whole-token queuing. */
++    const bool whole_token =
++#if defined(__APPLE__)
++        g->tp_world == 1 && !g->streaming && !g->quality && !g->imatrix &&
++        !getenv("DS4_METAL_DISABLE_V41_DECODE_QUEUE") &&
++        !getenv("DS4_METAL_DISABLE_V41_WHOLE_TOKEN");
++#else
++        false;
++#endif
+     const float initial_pre[] = {1, 0, 0, 0};
+     bool ok = ds4_gpu_tensor_write(g->pre, 0, initial_pre, sizeof(initial_pre)) &&
+         ds4_gpu_begin_commands() && ds41_embed(g, m, w, g->residual, g->x, token, g->pos);
+@@ -44805,14 +44837,22 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
+      * layer mapped, using the same admitted reserve as layer-major prefill. */
+     const bool layer_resident = g->streaming && g->quality;
+     if (layer_resident && !ds4_gpu_end_commands()) ok = false;
+-    /* Queue the layers in one command stream; a flush every few layers lets
+-     * the GPU start while the host keeps encoding. */
++    /* The token's command buffers stay queued and drain only where the graph
++     * needs it (layer 13, the last layer).  Draining after every one of the
++     * 40 layers instead costs 40 CPU<->GPU round trips per token: measured
++     * 16.9 -> 21.7 t/s on an M3 Ultra with the Q4 model resident, greedy
++     * output byte-identical.  DS4_METAL_DISABLE_V41_DECODE_QUEUE restores
++     * the per-layer drain on a single box. */
+     const bool queue_layers = !g->imatrix && !layer_resident &&
+         (g->tp_world == 2 || !getenv(g->streaming ? "DS4_METAL_DISABLE_V41_STREAM_DECODE_QUEUE"
+                                                    : "DS4_METAL_DISABLE_V41_DECODE_PIPELINE")) &&
+         !getenv(g->tp_world == 2 ? "DS4_METAL_DISABLE_V41_TP_DECODE_QUEUE"
+                                  : "DS4_METAL_DISABLE_V41_DECODE_QUEUE");
+-    const bool queued_head = queue_layers && logits && !ds41_queued_head_off();
++    /* The queued head encodes into the shared output buffer, so it needs the
++     * whole-token placement out of the way and no per-layer remapping.  TP
++     * ranks may queue their half too: the gates order the partial sums. */
++    const bool queued_head = !whole_token && !layer_resident && queue_layers &&
++        logits && !ds41_queued_head_off();
+     /* Streamed decode has to read back the route on each layer. Submit
+      * attention while the CPU encodes the router, in place of the usual
+      * end-of-layer flush. Honour explicit command buffer settings. */
+@@ -44838,13 +44878,15 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
+         const ds4_layer_weights *l = &w->layer[il];
+         if (layer_resident)
+             ok = metal_graph_stream_map_layer(m, w, il) && ds4_gpu_begin_commands();
+-        const unsigned table = il == 1 ? 0 : 1;
+-        if (ds41_engram_layer(il) && (rows[table] || overlap_engram)) {   /* each table joins at its layer */
+-            const bool read = overlap_engram ? ds4_engram_reader_wait(g->engram_reader, table) :
+-                ds4_engram_read_batch_finish(rows[table]);
+-            rows[table] = NULL;
+-            if (ok && !(read && ds4_gpu_tensor_write(table ? g->engram_rows_b : g->engram_rows, 0,
+-                                                    g->rows[table], sizeof(g->rows[table])))) ok = false;
++        if (ok && ds41_engram_layer(il)) {
++            const uint32_t i = il == 1 ? 0 : 1;
++            /* Both Engram layers have distinct input buffers, including in
++             * resident whole-token decode and the SSD streaming path. */
++            const bool read = overlap_engram ? ds4_engram_reader_wait(g->engram_reader, i) :
++                !rows[i] || ds4_engram_read_batch_finish(rows[i]);
++            rows[i] = NULL;
++            ok = read && ds4_gpu_tensor_write(i ? g->engram_rows_b : g->engram_rows,
++                                             0, g->rows[i], sizeof(g->rows[i]));
+         }
+         if (ok) {
+ #if !defined(__APPLE__) && !defined(DS4_ROCM_BUILD)
+@@ -44853,12 +44895,21 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
+             ok = ds41_graph_layer(g, m, l, il, token, submit_attention);
+ #endif
+         }
+-        /* The two Engram uploads have separate buffers. TP gates order the
+-         * partial sums, so each rank can queue its half of the output head
+-         * after the last layer and wait just once before reading logits. */
+-        const bool drain = !queue_layers || il + 1u == DS4_N_LAYER;
+-        if (ok && queued_head && il + 1u == DS4_N_LAYER) ok = ds41_graph_encode_logits(g, m, w);
++        const bool drain = !queue_layers || layer_resident ||
++            (!whole_token && il + 1u == DS4_N_LAYER);
++        /* the head only needs the last layer: encode it before the drain */
++        if (ok && queued_head && il + 1u == DS4_N_LAYER)
++            ok = ds41_graph_encode_logits(g, m, w);
+         if (drain && !ds4_gpu_end_commands()) ok = false;
++        /* Commit the queued layer without waiting so the GPU starts it while
++         * the CPU encodes the next one: 21.6 -> 23.1 t/s on top of the queue
++         * (M3 Ultra, Q4 resident, greedy output byte-identical).
++         * DS4_METAL_DISABLE_V41_DECODE_FLUSH keeps the token in one buffer
++         * between drains.  With attention submitted early (flush_layers 0)
++         * that submission is the point of the gap, so no commit there. */
++        const bool flush_resident_layer = !drain && queue_layers && !g->streaming &&
++            !layer_resident && flush_layers && !getenv("DS4_METAL_DISABLE_V41_DECODE_FLUSH");
++        if (ok && flush_resident_layer && !ds4_gpu_flush_commands()) ok = false;
+         if (g->tp_world == 2 && ds4_gpu_tp_failed()) ok = false;
+         if (ok && g->imatrix)
+             ok = imatrix_collect_tensor_batch(g->imatrix, g->norm, g->mid,
+@@ -44872,11 +44923,16 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
+ #else
+         const bool tp_inline_gates = false;
+ #endif
+-        if (ok && queue_layers && !drain && (g->tp_world != 2 || tp_inline_gates) && flush_layers &&
++        if (ok && !flush_resident_layer && queue_layers && !drain &&
++            (g->tp_world != 2 || tp_inline_gates) && flush_layers &&
++            !getenv("DS4_METAL_DISABLE_V41_DECODE_FLUSH") &&
+             (il == 0 || (il + 1u) % flush_layers == 0))
+             ok = ds4_gpu_flush_commands() != 0;
+     }
+-    g->score_selected_blocks = false;
++    if (ok && whole_token && logits) {
++        ok = ds41_graph_logits(g, m, w, logits);
++        logits = NULL;
++    }
+     g->scalar_decode = false;
+     g->rope_tab_pos = 0;
+     g->tp_gate_fused = false;
