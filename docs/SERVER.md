@@ -152,7 +152,7 @@ Set `DS4_SCHEDULER=exclusive` with `--batched-session` to experiment with
 separate decode and prefill phases. Requests in the active phase share model
 turns, and prefills use the idle prefill quantum. Set
 `DS4_SCHDULER_EXCLUSIVE_MS` to configure how long prefill can wait behind
-decode. The default is 3000 milliseconds. A value of 0 gives prefill priority
+decode. The default is 1500 milliseconds. A value of 0 gives prefill priority
 immediately. When the wait expires, the scheduler finishes the current decode
 batch and lets prefill take over. Set `DS4_SCHEDULER=polite` to give a waiting
 prefill priority as soon as the current decode batch finishes. In both modes,
@@ -160,8 +160,8 @@ decode resumes once the prefill group drains. Long prefills can create gaps in
 a token stream. Decode progress logs exclude these pauses from their
 tokens-per-second figures and elapsed decode time.
 
-With `--batched-session`, set `DS4_CONCURRENT_TG=4` to take up to four
-sessions per decode batch. When the cap is below the resident slot count,
+With `--batched-session`, `DS4_CONCURRENT_TG` defaults to four sessions
+per decode batch. When the cap is below the resident slot count,
 the scheduler keeps the selected group for up to four decode steps and then
 rotates to the next ready slots. Set `DS4_TG_CHUNK_STEPS` to a positive number
 to change the chunk size. A value of `1` rotates after every batch. A group
@@ -169,14 +169,18 @@ yields early if all its sessions are unready after the decode coalescing wait.
 An MTP step can accept more than one token. The scheduler still checks for
 prefill at every batch boundary.
 
-Set `DS4_CONCURRENT_PP=4` to admit up to four prompts at a time. A prompt
-keeps its prefill admission across chunks and releases it when it enters
-generation or exits. The server rotates GPU turns among the admitted prompts
-and admits a waiting prompt as capacity becomes available. With
-`DS4_CONCURRENT_PP=1`, one prompt retains its prefill admission until it
-finishes, so other prompts wait for their turn. The limit applies with the
-default, exclusive, and polite schedulers. Resident KV memory is sized by
-`--batched-session` and `--ctx`.
+`DS4_CONCURRENT_PP` defaults to four admitted prompts. Each prompt retains
+its admission through all prefill chunks until it enters generation or exits.
+Waiting prompts become eligible when an admission is released. With a limit of
+`1`, one prompt is prefilled to completion before another can proceed.
+`DS4_PP_CHUNK_STEPS=4` (the default) controls rotation of GPU turns among the
+admitted prompts; `1` rotates after every turn. These settings apply in all
+scheduler modes.
+
+Both concurrency caps are silently clamped from one through the resident
+slot count. Both chunk sizes are silently clamped from one through one
+less than the resident slot count, with a minimum of one. Resident KV
+memory is sized by `--batched-session` and `--ctx`.
 
 When prefills contend in either mode, the scheduler divides the turn budget
 among ready requests and rotates through them. With Qwen's prefill chunk set
