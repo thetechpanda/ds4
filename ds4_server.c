@@ -14721,7 +14721,35 @@ decode_again:
                             kept, ntok - kept, resample, (now_sec() - rewind_t0) * 1000.0);
             }
         }
-        if (stop_decode) break;
+        if (stop_decode) {
+            /* Speculative decode commits a whole block, so a stop token can
+             * leave accepted-but-unreported draft tokens past the boundary.
+             * Rewind unconditionally rather than only on engines with a
+             * rollback frontier: leaving the drafts in place lets a live
+             * tool-result continuation append after a token the client never
+             * saw.  DeepSeek has no frontier, so this invalidates its
+             * checkpoint and the next matching request rebuilds this prefix
+             * instead of reusing it; PR #1003 restores the snapshot here and
+             * removes that cost.  An invalidated checkpoint must not itself
+             * refuse the continuation -- a text-only one carries no image for
+             * the vision checks to compare, and they now answer before the
+             * checkpoint_valid gate (see ds4_session_vision_prefix_matches), so
+             * the history is replayed rather than rejected with a 409. */
+            if (kept < ntok && !text_stop && !job_cancelled(j) &&
+                strcmp(finish, "error")) {
+                int pos = block_start + kept;
+                const double rewind_t0 = now_sec();
+                if (server_generation_rewind(s, slot, &j->req, pos,
+                        resample, kept ? toks[kept - 1] : 0, err, sizeof(err)) != 0) {
+                    finish = "error";
+                } else {
+                    trace_event(s, trace_id, "speculative stop rewind: from=%d to=%d rewind_ms=%.3f",
+                                ds4_session_pos(slot->session), pos,
+                                (now_sec() - rewind_t0) * 1000.0);
+                }
+            }
+            break;
+        }
     }
     /* A visible Mistral checkpoint includes </s>. Ordinary sampling stops
      * before evaluating EOS, while a speculative block may already own it. */
