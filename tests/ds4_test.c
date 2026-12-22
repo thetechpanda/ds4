@@ -2,6 +2,7 @@
 #define DS4_SERVER_TEST_NO_MAIN
 #include <inttypes.h>
 #include "../ds4_server.c"
+bool ds4_test_gguf_type_sizes(void);
 #ifndef DS4_NO_GPU
 #include "../ds4_gpu.h"
 #include "../ds4_image.h"
@@ -8220,6 +8221,10 @@ static void test_dspark_verify_depth(void) {
 }
 #endif
 
+static void test_gguf_type_sizes(void) {
+    TEST_ASSERT(ds4_test_gguf_type_sizes());
+}
+
 static void test_server_unit_group(void) {
     ds4_server_unit_tests_run();
 }
@@ -8255,6 +8260,7 @@ static const ds4_test_entry test_entries[] = {
     {"--mtp-verify-depth", "mtp-verify-depth", "MTP speculative verify commits autoregressive-identical tokens at draft depth > 2", test_mtp_verify_depth},
     {"--dspark-verify-depth", "dspark-verify-depth", "DSpark speculative verify commits autoregressive-identical tokens at draft depth > 2", test_dspark_verify_depth},
 #endif
+    {"--gguf-types", "gguf-types", "GGUF quant block sizes match ggml's block structs", test_gguf_type_sizes},
     {"--server", "server", "server parser/rendering/cache unit tests", test_server_unit_group},
 };
 
