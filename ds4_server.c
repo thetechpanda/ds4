@@ -13431,6 +13431,37 @@ static void timespec_add_us(struct timespec *ts, long us) {
     ts->tv_nsec %= 1000000000L;
 }
 
+/* True when the turn that just finished is replayed by the client as a closed
+ * assistant message, i.e. when the renderer's end token belongs in the live KV.
+ * A tool-call turn stops as soon as </tool_call> is parsed and never samples the
+ * token; a stop-token turn sampled it but never fed it back.  A client stop
+ * sequence and an output/context limit close nothing the client can replay. */
+static bool live_kv_turn_needs_end_token(const char *finish, int stop_token,
+                                         int end_token) {
+    if (finish && !strcmp(finish, "tool_calls")) return true;
+    return finish && !strcmp(finish, "stop") && stop_token >= 0 &&
+           end_token >= 0 && stop_token == end_token;
+}
+
+/* A Mistral verifier can commit the closing EOS as its final draft. This
+ * token is deliberately absent from the emitted text, but belongs to the
+ * replayed KV turn. Keep that already evaluated boundary only when the
+ * live checkpoint contains exactly the returned block and no other draft
+ * remains hidden. A client stop, length limit or non-EOS control token must
+ * retain the ordinary rewind path. */
+static bool live_kv_mistral_committed_end_token(server_model_syntax syntax,
+        const char *finish, int stop_token, int end_token,
+        const ds4_tokens *live, bool checkpoint_valid, int block_start,
+        const int *tokens, int count, int kept) {
+    return syntax == SERVER_MODEL_SYNTAX_MISTRAL5 && checkpoint_valid &&
+           end_token >= 0 &&
+           live_kv_turn_needs_end_token(finish, stop_token, end_token) &&
+           tokens && count >= 2 && kept == count - 1 && tokens[kept] == end_token &&
+           live && live->v && block_start >= 0 && block_start <= live->len &&
+           live->len - block_start == count &&
+           !memcmp(live->v + block_start, tokens, (size_t)count * sizeof(*tokens));
+}
+
 static void *decode_worker_main(void *arg) {
     server *s = arg;
     ds4_decode_item *items = xmalloc((size_t)s->slot_count * sizeof(*items));
@@ -14432,6 +14463,11 @@ decode_again:
             }
         }
         if (kept < ntok && !text_stop && !job_cancelled(j) && strcmp(finish, "error")) {
+            if (!resample && !g_stop_requested &&
+                live_kv_mistral_committed_end_token(j->req.model_syntax, finish,
+                    stop_token, eos_token, ds4_session_tokens(slot->session),
+                    ds4_session_checkpoint_valid(slot->session), block_start,
+                    toks, ntok, kept)) break;
             int pos = block_start + kept;
             const double rewind_t0 = now_sec();
             trace_event(s, trace_id, "speculative boundary rewind: from=%d to=%d",
