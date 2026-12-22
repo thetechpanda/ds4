@@ -59,6 +59,10 @@ typedef struct {
     uint32_t *perm;
 } ds4_deepseek4_image_layout;
 
+/* Domain-separated Mistral identity for image-conditioned KV checkpoints. */
+void ds4_mistral5_vision_fingerprint(const uint8_t image_fingerprint[32],
+                                    uint8_t out[32]);
+
 int ds4_image_decode_memory(
         ds4_image     *out,
         const uint8_t *encoded,

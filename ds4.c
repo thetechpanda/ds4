@@ -82847,7 +82847,7 @@ static int ds4_engine_vision_encode_image(
         out->height = image->height;
         out->content_width = cw;
         out->content_height = ch;
-        memcpy(out->fingerprint, image->fingerprint, sizeof(out->fingerprint));
+        ds4_mistral5_vision_fingerprint(image->fingerprint, out->fingerprint);
         return 1;
     }
 #ifndef DS4_NO_GPU
