@@ -22,11 +22,51 @@ We test things in integration: model loading, prompt rendering,
 tool calls, KV state, the HTTP server, and the coding agent are built and tested together.
 The repository also includes tools and data for GGUF, imatrix, quality, and speed.
 
+## Panda Curated
+
+<p align="center">
+  <img src="tp-patches/panda-modding-logo.png" alt="PANDA!" width="400">
+</p>
+
+Panda Curated is the project's experimental build track. The ordered
+[patch recipe](tp-patches/README.md) builds on the upstream `main` commit
+pinned in [series.json](tp-patches/series.json). Each patch must apply cleanly
+in order and match its recorded tree. PR-derived patches carry the PR number
+and reviewed head. The [PR audit](tp-patches/ACTIVE_PR_AUDIT.md) records local
+integration and upstream state, including older bundled PRs.
+
+Run `python3 tp-patches/maintain.py` to refresh the upstream refs, replay the
+recipe and run model-free checks. Use `--offline` for the cached refs.
+
+### Request admission gate
+
+The gate caps how many generation requests (chat, responses, completions,
+messages) may be in flight at once, so a burst of clients cannot queue
+unboundedly behind a handful of slow generations. `/v1/embeddings` is
+exempt. Two environment variables, read once at startup; an invalid value
+fails startup with exit code 2:
+
+| Variable                      | Values                          | Default          | Meaning                                                                                                                          |
+| ----------------------------- | ------------------------------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `DS4_MAX_REQUEST_GATE`        | integer                         | unset = gate off | Max concurrent in-flight generation requests, clamped to 1 through the resident slot count                                       |
+| `DS4_MAX_REQUEST_GATE_POLICY` | `reject` \| `delay` \| `silent` | `reject`         | What a request at the cap does: `429` with `Retry-After`, SSE keepalives while parked, or no client-visible bytes until admitted |
+
+```sh
+DS4_MAX_REQUEST_GATE=4 DS4_MAX_REQUEST_GATE_POLICY=reject ./ds4-server --batched-session 8
+```
+
+Patch-by-patch detail: [tp-patches/README.md](tp-patches/README.md). Full
+policy semantics and dashboard counters:
+[docs/SERVER.md](docs/SERVER.md#multiple-sessions). Design brief with edge
+cases and decisions:
+[docs/research/request-gate/REQUEST-GATE.md](docs/research/request-gate/REQUEST-GATE.md).
+Live-server QA checks: [QA_BEFORE_RELEASES.md](QA_BEFORE_RELEASES.md#request-admission-gate).
+
 ## Supported hardware
 
-* **Metal**, the primary target, on Macs with 64 GB (for Qwen Flash next) and 96 GB or more (for DeepSeek and GLM). Smaller machines can use SSD streaming. SSD streaming is also needed in order to run very large models such as full GLM 5.x (not Flash) on 128GB systems.
-* **NVIDIA CUDA**, the DGX Spark is our main gaol. DwarfStar also supports multi-GPU systems that are not supported by other backends, for instance it can run DeepSeek v4 Flash on Ada Lovelace cards.
-* **ROCm** on Strix Halo systems such as the Framework Desktop.
+- **Metal**, the primary target, on Macs with 64 GB (for Qwen Flash next) and 96 GB or more (for DeepSeek and GLM). Smaller machines can use SSD streaming. SSD streaming is also needed in order to run very large models such as full GLM 5.x (not Flash) on 128GB systems.
+- **NVIDIA CUDA**, the DGX Spark is our main gaol. DwarfStar also supports multi-GPU systems that are not supported by other backends, for instance it can run DeepSeek v4 Flash on Ada Lovelace cards.
+- **ROCm** on Strix Halo systems such as the Framework Desktop.
 
 This project would not exist without **llama.cpp and GGML**, make sure to read
 the acknowledgements section, a big thank you to Georgi Gerganov and all the
@@ -38,21 +78,21 @@ workstations. A model may be removed when a better replacement arrives.
 
 # So, what can I do with this software?
 
-* You can run a very capable models in your consumer hardware, a MacBook, a DGX Spark, or a Strix Halo for example. Even if you have not enough RAM, with SSD streaming, you can run it at a decent speed.
-* You can use multiple CUDA cards as a multi-user LLM server. Ada Lovelace, including L40S, is supported: newer models can run here even when their other inference implementations require newer GPUs. Our eight-L40S Flash setup has reached about 126 t/s aggregate generation with 16 sessions.
-* Using two 128 GB Macs connected with RDMA, you can run 4-bit DeepSeek Flash or GLM 5.3 Flash with tensor parallelism. Larger GLM 5.2 quants need larger machines, such as Mac Studios.
-* You can also use pipeline paralellism to glue together multiple systems to sum their RAM and run larger models.
+- You can run a very capable models in your consumer hardware, a MacBook, a DGX Spark, or a Strix Halo for example. Even if you have not enough RAM, with SSD streaming, you can run it at a decent speed.
+- You can use multiple CUDA cards as a multi-user LLM server. Ada Lovelace, including L40S, is supported: newer models can run here even when their other inference implementations require newer GPUs. Our eight-L40S Flash setup has reached about 126 t/s aggregate generation with 16 sessions.
+- Using two 128 GB Macs connected with RDMA, you can run 4-bit DeepSeek Flash or GLM 5.3 Flash with tensor parallelism. Larger GLM 5.2 quants need larger machines, such as Mac Studios.
+- You can also use pipeline paralellism to glue together multiple systems to sum their RAM and run larger models.
 
 ## Motivations
 
-* Capable open-weight models now fit on high-end personal machines.
-* DeepSeek V4 Flash and PRO, GLM 5.2, tolerate aggressive routed-expert quantization.
-* Compressed KV caches and fast local SSDs make long contexts practical.
-* The idea of an inference system specialized for a few models.
+- Capable open-weight models now fit on high-end personal machines.
+- DeepSeek V4 Flash and PRO, GLM 5.2, tolerate aggressive routed-expert quantization.
+- Compressed KV caches and fast local SSDs make long contexts practical.
+- The idea of an inference system specialized for a few models.
 
 # AI full disclosure
 
-* This software is developed with **strong assistance from AI coding agents** and with humans leading the ideas, testing, and debugging. We say this openly because it shaped how the project was built. If you are not happy with AI-developed code, this software is not for you. The acknowledgement below is equally important: this would not exist without `llama.cpp` and GGML, largely written by hand.
+- This software is developed with **strong assistance from AI coding agents** and with humans leading the ideas, testing, and debugging. We say this openly because it shaped how the project was built. If you are not happy with AI-developed code, this software is not for you. The acknowledgement below is equally important: this would not exist without `llama.cpp` and GGML, largely written by hand.
 
 ## Acknowledgements to llama.cpp and GGML
 
@@ -92,11 +132,11 @@ cd ds4
 Choose your build. The platform guides cover prerequisites, memory sizing,
 and hardware-specific setups:
 
-| Platform guide | Build |
-| --- | --- |
-| [Metal on Apple Silicon](docs/METAL.md) | `make` |
-| [DGX Spark](docs/DGX_SPARK.md) | `make cuda-spark` |
-| [Strix Halo / Framework Desktop](docs/STRIX_HALO.md) | `make strix-halo` |
+| Platform guide                                                       | Build               |
+| -------------------------------------------------------------------- | ------------------- |
+| [Metal on Apple Silicon](docs/METAL.md)                              | `make`              |
+| [DGX Spark](docs/DGX_SPARK.md)                                       | `make cuda-spark`   |
+| [Strix Halo / Framework Desktop](docs/STRIX_HALO.md)                 | `make strix-halo`   |
 | [One or more CUDA cards, including Ada/L40S](docs/CUDA_MULTI_GPU.md) | `make cuda-generic` |
 
 For a first run on a 96 or 128 GB machine, download DeepSeek V4 Flash Q2:
@@ -157,13 +197,13 @@ stay on disk after exit and are readable only by your user by default.
 
 Sessions are stored in `~/.ds4/kvcache`:
 
-| Command | Action |
-| --- | --- |
-| `/save` | Save the current session |
-| `/list` | List saved sessions |
-| `/switch <sha>` | Resume a session |
-| `/del <sha>` | Delete a saved session |
-| `/strip <sha>` | Keep text and title, removing the large KV payload |
+| Command         | Action                                             |
+| --------------- | -------------------------------------------------- |
+| `/save`         | Save the current session                           |
+| `/list`         | List saved sessions                                |
+| `/switch <sha>` | Resume a session                                   |
+| `/del <sha>`    | Delete a saved session                             |
+| `/strip <sha>`  | Keep text and title, removing the large KV payload |
 
 Compatible local KV snapshots avoid rebuilding the prompt. Stripped sessions
 and network TP restores require prefill. Sessions containing images cannot yet
@@ -218,11 +258,11 @@ development. We fed it the first 8,192 tokens of *I promessi sposi* and let
 it write another 96. We used greedy decoding and a warm disk cache.
 Speeds are in tokens/s.
 
-| Machine | Read the prompt | Generate | Generate with `--mtp` |
-| --- | ---: | ---: | ---: |
-| M5 Max (40 GPU cores, Metal) | 1,832 | 69.2 | 79.3 |
-| DGX Spark (CUDA) | 2,300 | 35.7 | 40.5 |
-| Gorgon Halo (Radeon 8065S, ROCm) | 1,445 | 25.5 | 30.1 |
+| Machine                          | Read the prompt | Generate | Generate with `--mtp` |
+| -------------------------------- | --------------: | -------: | --------------------: |
+| M5 Max (40 GPU cores, Metal)     |           1,832 |     69.2 |                  79.3 |
+| DGX Spark (CUDA)                 |           2,300 |     35.7 |                  40.5 |
+| Gorgon Halo (Radeon 8065S, ROCm) |           1,445 |     25.5 |                  30.1 |
 
 ```sh
 ./download_model.sh qwen4-35b-q4k
