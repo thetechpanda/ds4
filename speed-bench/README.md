@@ -54,21 +54,18 @@ legacy decode path, including token selection, use:
   --tokens 1024
 ```
 
-For single-host V4.1 Flash SSD decode on Metal, use the per-layer wait
-as the rollback arm. The harness labels the default schedule as control
-and the rollback as candidate.
+To compare the optional SIMD-group FP8 KV max reduction in the fused decode
+norm/RoPE/store finalizer against its original tree on one Metal engine, run
+`make test-fp8-kv-max` and then:
 
-```sh
-./speed-bench/metal_decode_schedule_bench \
-  -m gguf/DeepSeek-V4.1-Flash-Q2.gguf --ssd-streaming \
-  --prompt-file speed-bench/promessi_sposi.txt --prefix-tokens 2048 \
-  --ctx 8257 --tokens 512 --include-selection \
-  --candidate-env DS4_METAL_DISABLE_V41_STREAM_DECODE_QUEUE
+```
+./speed-bench/metal_decode_schedule_bench -m /path/to/flash-0731.gguf \
+  --candidate-env DS4_METAL_FP8_KV_SIMD_MAX --include-selection --tokens 512
 ```
 
-Expert selection and cache replacement synchronize within each layer.
-The default schedule waits at token completion. For the original M2 Ultra
-measurements, see the [SSD decode queue benchmarks](v41_decode_queue_m2_ultra.md).
+The standalone 64-thread FP8 finalizers are not affected. Setting
+`DS4_METAL_FP8_KV_SIMD_MAX=1` for a normal model run selects the SIMD schedule;
+without it the original tree remains the default.
 
 ### Metal prefill variant A/B
 
