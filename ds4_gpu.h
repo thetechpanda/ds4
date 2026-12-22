@@ -4022,6 +4022,9 @@ int ds4_gpu_m5_dense_gemv_tensor(
         const void *model_map, uint64_t model_size, uint64_t w_offset, uint32_t weight_type,
         uint32_t n_tokens, uint32_t in_dim, uint32_t out_dim);
 #ifdef __APPLE__
+/* M5 TensorOps padded decode tile; returns zero for unsupported shapes. */
+int ds4_gpu_m5_matmul_q8_0_padded_tensor(ds4_gpu_tensor *out, const void *model_map, uint64_t model_size,
+        uint64_t weight_offset, uint64_t in_dim, uint64_t out_dim, const ds4_gpu_tensor *x, uint64_t n_tok);
 /* Mistral 5 prefill: F32 weights times n_tok > 8 rows, bit-identical per row
  * to ds4_gpu_matmul_f32_tensor. Returns 0 when the shape does not fit. */
 int ds4_gpu_m5_matmul_f32_tok_tensor(ds4_gpu_tensor *out, const void *model_map, uint64_t model_size,

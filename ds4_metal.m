@@ -20944,6 +20944,47 @@ int ds4_gpu_qwen4_matmul_q8_0_tensor(
         (g_ssd_streaming_mode && n_tok >= 8192u && ds4_gpu_qwen4_legacy_tuning()), true, 0, NULL);
 }
 
+/* The M5 direct RHS tile needs 32 input rows. Resident Mistral decode
+ * scratch usually has enough capacity for a full tile even for 12/24 live
+ * rows. Each output row is independent, and padded rows are never consumed.
+ * Use only complete weight tiles and buffers with verified padded capacity. */
+int ds4_gpu_m5_matmul_q8_0_padded_tensor(
+        ds4_gpu_tensor *out, const void *map, uint64_t size, uint64_t weight_offset,
+        uint64_t in_dim, uint64_t out_dim, const ds4_gpu_tensor *x, uint64_t n_tok) {
+    const char *enabled = getenv("DS4_M5_Q8_PADDED_MPP");
+    if (enabled && strcmp(enabled, "0") == 0) return 0;
+    if (!g_initialized || !g_batch_cb || g_quality_mode || !ds4_gpu_mpp_available() ||
+        !ds4_gpu_device_is_m5_apple_silicon() || n_tok < 12 || n_tok >= 32 ||
+        !in_dim || !out_dim || in_dim % 64u || out_dim % 64u ||
+        in_dim > UINT32_MAX || out_dim > UINT32_MAX ||
+        ds4_gpu_tensor_bytes(x) < 32u * in_dim * sizeof(float) ||
+        ds4_gpu_tensor_bytes(out) < 32u * out_dim * sizeof(float)) return 0;
+    const uint64_t row_bytes = (in_dim / 32u) * 34u;
+    const uint64_t weight_bytes = row_bytes * out_dim;
+    if (weight_offset > size || weight_bytes > size - weight_offset) return 0;
+    @autoreleasepool {
+        uint64_t inner = 0;
+        id<MTLBuffer> wbuf = ds4_gpu_wrap_model_range(map, size, weight_offset, weight_bytes, &inner);
+        id<MTLBuffer> xbuf = ds4_gpu_tensor_buffer(x), outbuf = ds4_gpu_tensor_buffer(out);
+        id<MTLComputePipelineState> pipeline =
+            ds4_gpu_get_mul_mm_pipeline("kernel_mul_mm_q8_0_f32_nax_direct_rhs", false, false);
+        if (!wbuf || !xbuf || !outbuf || !pipeline) return 0;
+        ds4_gpu_mul_mm_args args = ds4_gpu_make_mm_args(in_dim, out_dim, 32u, row_bytes);
+        id<MTLComputeCommandEncoder> enc = ds4_gpu_compute_encoder(g_batch_cb);
+        if (!enc) return 0;
+        [enc setComputePipelineState:pipeline];
+        [enc setBytes:&args length:sizeof(args) atIndex:0];
+        [enc setBuffer:wbuf offset:(NSUInteger)inner atIndex:1];
+        [enc setBuffer:xbuf offset:ds4_gpu_tensor_offset(x) atIndex:2];
+        [enc setBuffer:outbuf offset:ds4_gpu_tensor_offset(out) atIndex:3];
+        [enc setThreadgroupMemoryLength:2u * 64u * 32u * sizeof(uint16_t) atIndex:0];
+        [enc dispatchThreadgroups:MTLSizeMake(1, out_dim / 64u, 1)
+             threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+        ds4_gpu_end_compute_encoder(g_batch_cb, enc);
+        return 1;
+    }
+}
+
 /* Two to eight rows share one pass over the weights (the rows kernels);
  * each row's arithmetic is the single-row matvec's. round_bf16 as in
  * ds4_gpu_matmul_q8_0_tensor_impl; rounding needs the rows kernel. */
