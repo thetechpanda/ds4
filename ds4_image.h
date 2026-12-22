@@ -59,6 +59,13 @@ typedef struct {
     uint32_t *perm;
 } ds4_deepseek4_image_layout;
 
+/* SHA-256 of all file bytes. Returns 1 on success. */
+int ds4_sha256_file(const char *path, uint8_t out[32],
+                    char *error, size_t error_cap);
+int ds4_sha256_file_cancellable(const char *path, uint8_t out[32],
+                                char *error, size_t error_cap,
+                                int (*cancel)(void *), void *cancel_ctx);
+
 /* Domain-separated Mistral identity for image-conditioned KV checkpoints. */
 void ds4_mistral5_vision_fingerprint(const uint8_t image_fingerprint[32],
                                     uint8_t out[32]);
