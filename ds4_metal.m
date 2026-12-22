@@ -55051,6 +55051,7 @@ enum {
     M5_K_MOE_DOWN_MXFP4,
     M5_K_MUL_MV_F32_TOK,
     M5_K_EXPERT_MM64,
+    M5_K_EXPERT_MXFP4_ROUTE_PAIR,
     M5_K_ATTN_QUAD,
     M5_K_DENSE_GEMV,
     M5_K_TP_FILTER,
@@ -55098,6 +55099,7 @@ static const char *const m5_kernel_names[M5_K_COUNT] = {
     "kernel_m5_moe_down_accum_mxfp4",
     "kernel_m5_mul_mv_f32_4_tok",
     "kernel_m5_expert_mm64",
+    "kernel_m5_expert_mxfp4_route_pair",
     "kernel_m5_attn_quad",
     "kernel_m5_dense_gemv",
     "kernel_m5_tp_filter_experts",
@@ -55621,10 +55623,12 @@ int ds4_gpu_m5_expert_mm_tensor(
      * Dispatch by route; the first list entry owns the expert's tile. */
     const bool pair_grid = !pool && pairs < ne;
     const uint32_t grid_experts = pair_grid ? (uint32_t)pairs : ne;
+    const char *quad_env = getenv("DS4_M5_MXFP4_ROUTE_QUAD");
+    const bool route_quad = !quad_env || strcmp(quad_env, "0") != 0;
     struct {
-        uint32_t tokens, top_k, cols, rows, type, stride, up, streamed, tiles, pair_grid;
+        uint32_t tokens, top_k, cols, rows, type, stride, up, streamed, tiles, pair_grid, route_quad;
         float clamp;
-    } args = {tokens, top_k, cols, rows, type, stride, up, pool != NULL, tiles, pair_grid, clamp};
+    } args = {tokens, top_k, cols, rows, type, stride, up, pool != NULL, tiles, pair_grid, route_quad, clamp};
     qwen4_bind b[6];
     if (!stride || !tokens || !top_k || !ne || cols % 32 || rows % 32 ||
         !qwen4_bind_tensor(&b[0], x, (up ? tokens : pairs) * cols * 4, "m5 input") ||
@@ -55634,6 +55638,11 @@ int ds4_gpu_m5_expert_mm_tensor(
         !(pool ? qwen4_bind_tensor(&b[4], pool, bytes, "m5 pool") :
                  qwen4_bind_weight(&b[4], map, size, offset, bytes, "m5 weights")) ||
         !qwen4_bind_tensor(&b[5], out, pairs * rows * 4, "m5 output")) return 0;
+    const char *pair_env = getenv("DS4_M5_MXFP4_ROUTE_PAIR");
+    if (!pool && type == 39u && tokens <= 32u &&
+        (!pair_env || strcmp(pair_env, "0") != 0))
+        return m5_dispatch(M5_K_EXPERT_MXFP4_ROUTE_PAIR, &args, sizeof(args), b, 6,
+                           MTLSizeMake(rows / 8u, grid_experts, 1), MTLSizeMake(32, 4, 1));
     static int r64 = -1;
     if (r64 < 0) r64 = !(getenv("DS4_M5_EXPERT_R64") && getenv("DS4_M5_EXPERT_R64")[0] == '0');
     if (r64 && rows % 64u == 0)

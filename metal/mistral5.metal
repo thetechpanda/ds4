@@ -1501,7 +1501,7 @@ kernel void kernel_m5_moe_router(
 /* --- 10. MoE Routed Experts (multi-quant via qwen4_row_dot) ------------- */
 
 struct m5_mm_args {
-    uint tokens, top_k, cols, rows, type, stride, up, streamed, tiles, pair_grid;
+    uint tokens, top_k, cols, rows, type, stride, up, streamed, tiles, pair_grid, route_quad;
     float clamp_scale;
 };
 
@@ -1800,6 +1800,153 @@ static inline float2 m5_mxfp4_dot2(device const char *row0, device const char *r
         }
     }
     return float2(simd_sum(a0), has_row1 ? simd_sum(a1) : 0.0f);
+}
+
+/* Two output rows and two inputs share each decoded MXFP4 weight block.
+ * Preserve the dot2 lane grouping and the accumulation order for each row. */
+static inline float m5_mxfp4_dot_block(float4 xlo, float4 xhi, float4 wlo, float4 whi) {
+    return xlo.x*wlo.x + xlo.y*wlo.y + xlo.z*wlo.z + xlo.w*wlo.w +
+           xhi.x*whi.x + xhi.y*whi.y + xhi.z*whi.z + xhi.w*whi.w;
+}
+
+static inline float4 m5_mxfp4_dot2x2(device const char *row0, device const char *row1,
+                                    device const float *x0, device const float *x1,
+                                    uint in_dim, ushort lane) {
+    const uint nb = in_dim >> 5;
+    const uint ix = uint(lane) >> 2, it = uint(lane) & 3u;
+    float4 acc = 0.0f;
+    for (uint ib = ix; ib < nb; ib += 8u) {
+        const uint off = (ib << 5) + (it << 2);
+        const float4 x0lo = *(device const float4 *)(x0 + off);
+        const float4 x0hi = *(device const float4 *)(x0 + off + 16u);
+        const float4 x1lo = *(device const float4 *)(x1 + off);
+        const float4 x1hi = *(device const float4 *)(x1 + off + 16u);
+        for (uint r = 0; r < 2; r++) {
+            device const uchar *b = (device const uchar *)((r ? row1 : row0) + (uint64_t)ib * 17u);
+            const float scale = ds4_metal_e8m0_to_f32(b[0]);
+            device const uchar *qp = b + 1u + (it << 2);
+            const uint4 q = uint4(qp[0], qp[1], qp[2], qp[3]);
+            const float4 wlo = float4(ds4_metal_mxfp4_values[q.x & 15u], ds4_metal_mxfp4_values[q.y & 15u],
+                                      ds4_metal_mxfp4_values[q.z & 15u], ds4_metal_mxfp4_values[q.w & 15u]);
+            const float4 whi = float4(ds4_metal_mxfp4_values[q.x >> 4], ds4_metal_mxfp4_values[q.y >> 4],
+                                      ds4_metal_mxfp4_values[q.z >> 4], ds4_metal_mxfp4_values[q.w >> 4]);
+            acc[r] = fma(scale, m5_mxfp4_dot_block(x0lo, x0hi, wlo, whi), acc[r]);
+            acc[r + 2u] = fma(scale, m5_mxfp4_dot_block(x1lo, x1hi, wlo, whi), acc[r + 2u]);
+        }
+    }
+    return float4(simd_sum(acc.x), simd_sum(acc.y), simd_sum(acc.z), simd_sum(acc.w));
+}
+
+/* Two output rows and four inputs: dequantize both weight rows once
+ * per lane and keep each input's accumulator independent. */
+struct m5_mxfp4_quad_result { float4 first, second; };
+static inline m5_mxfp4_quad_result m5_mxfp4_dot2x4(
+        device const char *row0, device const char *row1,
+        device const float *x0, device const float *x1,
+        device const float *x2, device const float *x3,
+        uint in_dim, ushort lane) {
+    const uint nb = in_dim >> 5;
+    const uint ix = uint(lane) >> 2, it = uint(lane) & 3u;
+    float4 acc01 = 0.0f, acc23 = 0.0f;
+    for (uint ib = ix; ib < nb; ib += 8u) {
+        const uint off = (ib << 5) + (it << 2);
+        const float4 x0lo = *(device const float4 *)(x0 + off);
+        const float4 x0hi = *(device const float4 *)(x0 + off + 16u);
+        const float4 x1lo = *(device const float4 *)(x1 + off);
+        const float4 x1hi = *(device const float4 *)(x1 + off + 16u);
+        const float4 x2lo = *(device const float4 *)(x2 + off);
+        const float4 x2hi = *(device const float4 *)(x2 + off + 16u);
+        const float4 x3lo = *(device const float4 *)(x3 + off);
+        const float4 x3hi = *(device const float4 *)(x3 + off + 16u);
+        for (uint r = 0; r < 2; r++) {
+            device const uchar *b = (device const uchar *)((r ? row1 : row0) + (uint64_t)ib * 17u);
+            const float scale = ds4_metal_e8m0_to_f32(b[0]);
+            device const uchar *qp = b + 1u + (it << 2);
+            const uint4 q = uint4(qp[0], qp[1], qp[2], qp[3]);
+            const float4 wlo = float4(ds4_metal_mxfp4_values[q.x & 15u], ds4_metal_mxfp4_values[q.y & 15u],
+                                      ds4_metal_mxfp4_values[q.z & 15u], ds4_metal_mxfp4_values[q.w & 15u]);
+            const float4 whi = float4(ds4_metal_mxfp4_values[q.x >> 4], ds4_metal_mxfp4_values[q.y >> 4],
+                                      ds4_metal_mxfp4_values[q.z >> 4], ds4_metal_mxfp4_values[q.w >> 4]);
+            acc01[r] = fma(scale, m5_mxfp4_dot_block(x0lo, x0hi, wlo, whi), acc01[r]);
+            acc01[r + 2u] = fma(scale, m5_mxfp4_dot_block(x1lo, x1hi, wlo, whi), acc01[r + 2u]);
+            acc23[r] = fma(scale, m5_mxfp4_dot_block(x2lo, x2hi, wlo, whi), acc23[r]);
+            acc23[r + 2u] = fma(scale, m5_mxfp4_dot_block(x3lo, x3hi, wlo, whi), acc23[r + 2u]);
+        }
+    }
+    return {float4(simd_sum(acc01.x), simd_sum(acc01.y), simd_sum(acc01.z), simd_sum(acc01.w)),
+            float4(simd_sum(acc23.x), simd_sum(acc23.y), simd_sum(acc23.z), simd_sum(acc23.w))};
+}
+
+/* Small resident batches often select an expert for only one or two rows.
+ * Use the direct MXFP4 dot product for a singleton and reuse decoded weights
+ * for pairs, avoiding padding a small route list to eight matrix rows. */
+kernel void kernel_m5_expert_mxfp4_route_pair(
+        constant m5_mm_args &a,
+        device const float *x, device const int *lists, device const int *counts,
+        device const int *slots, device const char *weights, device float *out,
+        uint3 group [[threadgroup_position_in_grid]],
+        ushort lane [[thread_index_in_simdgroup]],
+        ushort sg [[simdgroup_index_in_threadgroup]]) {
+    const uint e = a.pair_grid ? uint(slots[group.y]) : group.y;
+    const uint n = counts[e];
+    if (!n) return;
+    device const int *list = lists + (uint64_t)e * a.tokens;
+    if (a.pair_grid && uint(list[0]) != group.y) return;
+    const uint row = group.x * 8u + uint(sg) * 2u;
+    if (row >= a.rows) return;
+    device const char *w = weights + ((uint64_t)e * a.rows + row) * a.stride;
+    for (uint j = 0; j < n;) {
+        const uint p0 = uint(list[j]);
+        const uint src0 = a.up ? p0 / a.top_k : p0;
+        device const float *x0 = x + (uint64_t)src0 * a.cols;
+        if (a.route_quad && j + 3u < n) {
+            const uint p1 = uint(list[j + 1u]), p2 = uint(list[j + 2u]), p3 = uint(list[j + 3u]);
+            const uint src1 = a.up ? p1 / a.top_k : p1;
+            const uint src2 = a.up ? p2 / a.top_k : p2;
+            const uint src3 = a.up ? p3 / a.top_k : p3;
+            const m5_mxfp4_quad_result y = m5_mxfp4_dot2x4(w, w + a.stride, x0,
+                    x + (uint64_t)src1 * a.cols, x + (uint64_t)src2 * a.cols,
+                    x + (uint64_t)src3 * a.cols, a.cols, lane);
+            if (lane == 0) {
+                device float *o0 = out + (uint64_t)p0 * a.rows + row;
+                device float *o1 = out + (uint64_t)p1 * a.rows + row;
+                device float *o2 = out + (uint64_t)p2 * a.rows + row;
+                device float *o3 = out + (uint64_t)p3 * a.rows + row;
+                o0[0] = a.up ? m5_sqrelu_val(y.first.x, a.clamp_scale) : y.first.x;
+                o0[1] = a.up ? m5_sqrelu_val(y.first.y, a.clamp_scale) : y.first.y;
+                o1[0] = a.up ? m5_sqrelu_val(y.first.z, a.clamp_scale) : y.first.z;
+                o1[1] = a.up ? m5_sqrelu_val(y.first.w, a.clamp_scale) : y.first.w;
+                o2[0] = a.up ? m5_sqrelu_val(y.second.x, a.clamp_scale) : y.second.x;
+                o2[1] = a.up ? m5_sqrelu_val(y.second.y, a.clamp_scale) : y.second.y;
+                o3[0] = a.up ? m5_sqrelu_val(y.second.z, a.clamp_scale) : y.second.z;
+                o3[1] = a.up ? m5_sqrelu_val(y.second.w, a.clamp_scale) : y.second.w;
+            }
+            j += 4u;
+            continue;
+        }
+        if (j + 1u < n) {
+            const uint p1 = uint(list[j + 1u]);
+            const uint src1 = a.up ? p1 / a.top_k : p1;
+            device const float *x1 = x + (uint64_t)src1 * a.cols;
+            const float4 y = m5_mxfp4_dot2x2(w, w + a.stride, x0, x1, a.cols, lane);
+            if (lane == 0) {
+                device float *o0 = out + (uint64_t)p0 * a.rows + row;
+                device float *o1 = out + (uint64_t)p1 * a.rows + row;
+                o0[0] = a.up ? m5_sqrelu_val(y.x, a.clamp_scale) : y.x;
+                o0[1] = a.up ? m5_sqrelu_val(y.y, a.clamp_scale) : y.y;
+                o1[0] = a.up ? m5_sqrelu_val(y.z, a.clamp_scale) : y.z;
+                o1[1] = a.up ? m5_sqrelu_val(y.w, a.clamp_scale) : y.w;
+            }
+        } else {
+            const float2 y = m5_mxfp4_dot2(w, w + a.stride, true, x0, a.cols, lane);
+            if (lane == 0) {
+                device float *o0 = out + (uint64_t)p0 * a.rows + row;
+                o0[0] = a.up ? m5_sqrelu_val(y.x, a.clamp_scale) : y.x;
+                o0[1] = a.up ? m5_sqrelu_val(y.y, a.clamp_scale) : y.y;
+            }
+        }
+        j += 2u;
+    }
 }
 
 /* Grid: (ceil(ff_exp / 8), top_k, n_tokens); threadsPerThreadgroup = (32, 4, 1) */
