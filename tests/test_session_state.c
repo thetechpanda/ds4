@@ -3,6 +3,65 @@
 #include "../ds4.c"
 #include <assert.h>
 
+static void test_m5_mixer_aux_layout(void) {
+    const ds4_shape saved_shape = g_ds4_shape;
+    const ds4_mistral5_cfg saved_m5 = g_ds4_m5;
+    g_ds4_shape = DS4_SHAPE_MISTRAL5_NANO;
+    memset(&g_ds4_m5, 0, sizeof(g_ds4_m5));
+    g_ds4_m5.gdp_v_head = 24;
+    g_ds4_m5.gdp_v_head_dim = 64;
+    g_ds4_m5.gdp_num_householder = 3;
+    g_ds4_m5.expert_latent_dim = 768;
+
+    const m5_mixer_aux_layout no_dsa =
+        m5_mixer_aux_plan(DS4_N_EMBD, 4096, 24 * 64, 24, 3, 0, 0);
+    const uint64_t no_dsa_sizes[] = {24, 72, 1536, 4096, 1536, 0, 0, 0, 0};
+    const uint64_t no_dsa_got[] = {no_dsa.dec, no_dsa.beta, no_dsa.gate, no_dsa.out,
+                                   no_dsa.normed_out, no_dsa.idx_qin, no_dsa.idx_qi,
+                                   no_dsa.idx_ki_raw, no_dsa.idx_wi};
+    uint64_t offset = 0;
+    for (size_t i = 0; i < sizeof(no_dsa_sizes) / sizeof(no_dsa_sizes[0]); i++) {
+        assert(no_dsa_got[i] == no_dsa_sizes[i]);
+        offset += no_dsa_got[i];
+    }
+    assert(offset == no_dsa.total && no_dsa.total == 7264);
+    assert(m5_mixer_aux_floats(4096, 24 * 64) == no_dsa.total);
+
+    const m5_mixer_aux_layout dsa =
+        m5_mixer_aux_plan(DS4_N_EMBD, 4096, 24 * 64, 24, 3, 4, 128);
+    const uint64_t max_ff = DS4_N_FF_DENSE > (uint64_t)DS4_N_EXPERT_USED * g_ds4_m5.expert_latent_dim
+        ? DS4_N_FF_DENSE : (uint64_t)DS4_N_EXPERT_USED * g_ds4_m5.expert_latent_dim;
+    assert(dsa.idx_qin == 3072 && dsa.idx_qi == 512 &&
+           dsa.idx_ki_raw == 128 && dsa.idx_wi == 4);
+    assert(max_ff == 12288 && dsa.total == 10980 && dsa.total <= max_ff);
+    assert((uint64_t)2048 * dsa.total * sizeof(float) == 89948160u);
+    assert((uint64_t)4096 * dsa.total * sizeof(float) == 179896320u);
+    const m5_mixer_aux_layout too_big =
+        m5_mixer_aux_plan(DS4_N_EMBD, 4096, 24 * 64, 24, 3, 16, 128);
+    assert(too_big.total == 12528 && too_big.total > max_ff);
+    g_ds4_m5.dsa_n_head = 4;
+    g_ds4_m5.dsa_head_dim = 128;
+    assert(m5_mixer_aux_floats(4096, 24 * 64) == dsa.total);
+    g_ds4_m5.dsa_n_head = 0;
+    g_ds4_m5.dsa_head_dim = 0;
+
+    /* The Metal estimator omits this T-row scratch when it fits in ffn_h. */
+    const uint32_t chunks[] = {2048, 4096};
+    for (size_t i = 0; i < sizeof(chunks) / sizeof(chunks[0]); i++) {
+        const uint32_t chunk = chunks[i];
+        const ds4_context_memory cpu =
+            mistral5_context_memory_estimate(DS4_BACKEND_CPU, 262144, chunk, false);
+        const ds4_context_memory metal =
+            mistral5_context_memory_estimate(DS4_BACKEND_METAL, 262144, chunk, false);
+        assert(cpu.prefill_cap == chunk && metal.prefill_cap == chunk);
+        assert(cpu.scratch_bytes - metal.scratch_bytes ==
+               (uint64_t)chunk * no_dsa.total * sizeof(float));
+    }
+
+    g_ds4_m5 = saved_m5;
+    g_ds4_shape = saved_shape;
+}
+
 static void test_vision_prefix(void) {
     ds4_session *s = calloc(1, sizeof(*s));
     assert(s);
@@ -920,6 +979,7 @@ static void test_qwen4_sampling(void) {
 }
 
 int main(void) {
+    test_m5_mixer_aux_layout();
     test_qwen4_sampling();
     test_dspark_tp_verify_flags();
     test_dspark_tp_split_reserve();

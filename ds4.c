@@ -1292,8 +1292,7 @@ static uint32_t m5_prefill_cap(uint32_t ctx, uint32_t requested, bool ssd) {
     return cap < ctx ? cap : ctx;
 }
 
-/* The indexer is the only allocation proportional to both batch and
- * context. Tile its queries at 128 MiB without shrinking the MoE batch. */
+/* One indexer tile uses at most 128 MiB unless a single row is larger. */
 static uint64_t m5_score_count(uint32_t ctx, uint32_t tokens) {
     const uint64_t full = (uint64_t)ctx * tokens;
     uint64_t limit = (128u << 20) / sizeof(float);
@@ -1301,7 +1300,46 @@ static uint64_t m5_score_count(uint32_t ctx, uint32_t tokens) {
     return full < limit ? full : limit;
 }
 
-static ds4_context_memory mistral5_context_memory_estimate(uint32_t ctx, uint32_t prefill_chunk, bool ssd) {
+typedef struct {
+    uint64_t dec;
+    uint64_t beta;
+    uint64_t gate;
+    uint64_t out;
+    uint64_t normed_out;
+    uint64_t idx_qin;
+    uint64_t idx_qi;
+    uint64_t idx_ki_raw;
+    uint64_t idx_wi;
+    uint64_t total;
+} m5_mixer_aux_layout;
+
+static m5_mixer_aux_layout m5_mixer_aux_plan(uint64_t embd, uint64_t max_o, uint64_t v_dim,
+                                              uint64_t v_heads, uint64_t householder,
+                                              uint64_t dsa_heads, uint64_t dsa_head_dim) {
+    m5_mixer_aux_layout p = {
+        .dec = v_heads,
+        .beta = householder * v_heads,
+        .gate = v_dim,
+        .out = max_o,
+        .normed_out = v_dim,
+        .idx_qin = dsa_heads ? embd : 0,
+        .idx_qi = dsa_heads ? dsa_heads * dsa_head_dim : 0,
+        .idx_ki_raw = dsa_heads ? dsa_head_dim : 0,
+        .idx_wi = dsa_heads,
+    };
+    p.total = p.dec + p.beta + p.gate + p.out + p.normed_out +
+              p.idx_qin + p.idx_qi + p.idx_ki_raw + p.idx_wi;
+    return p;
+}
+
+static uint64_t m5_mixer_aux_floats(uint64_t max_o, uint64_t v_dim) {
+    return m5_mixer_aux_plan(DS4_N_EMBD, max_o, v_dim, g_ds4_m5.gdp_v_head,
+                             g_ds4_m5.gdp_num_householder, g_ds4_m5.dsa_n_head,
+                             g_ds4_m5.dsa_head_dim).total;
+}
+
+static ds4_context_memory mistral5_context_memory_estimate(ds4_backend backend, uint32_t ctx,
+                                                            uint32_t prefill_chunk, bool ssd) {
     ds4_context_memory m = {0};
     if (ctx == 0) ctx = 1u;
     const uint32_t T = m5_prefill_cap(ctx, prefill_chunk, ssd);
@@ -1349,16 +1387,18 @@ static ds4_context_memory mistral5_context_memory_estimate(uint32_t ctx, uint32_
          HT * (QK_DIM + NH * QK_DIM + NH * V_DIM)) * sizeof(float);
     m.compressed_bytes = dsa_cache + gdp_state;
 
-    uint64_t row_f32 = 1u + WR * E + 4u * E + work +
-        (1u + NH) * g_ds4_m5.gdp_v_head + 2u * V_DIM + MAX_O + MAX_FF +
-        NE + 4u * K + 3u * LD;
-    if (g_ds4_m5.dsa_n_head > 0) {
-        row_f32 += E + (uint64_t)g_ds4_m5.dsa_n_head * g_ds4_m5.dsa_head_dim +
-            g_ds4_m5.dsa_head_dim + g_ds4_m5.dsa_n_head + g_ds4_m5.dsa_top_k;
-    }
+    const uint64_t aux_floats = m5_mixer_aux_floats(MAX_O, V_DIM);
+    uint64_t row_f32 = 1u + WR * E + 4u * E + work + MAX_FF + NE + 4u * K + 3u * LD;
+    if (backend != DS4_BACKEND_METAL || aux_floats > MAX_FF) row_f32 += aux_floats;
+    if (g_ds4_m5.dsa_n_head) row_f32 += g_ds4_m5.dsa_top_k;
     /* GPU logits + host logits/sample_probs */
     m.scratch_bytes = ((uint64_t)T * row_f32 + 3u * V) * sizeof(float);
-    if (g_ds4_m5.dsa_n_head > 0) m.scratch_bytes += m5_score_count(ctx, T) * sizeof(float);
+    if (g_ds4_m5.dsa_n_head > 0) {
+        const uint64_t scores = m5_score_count(ctx, T);
+        const uint64_t available = T * (work - MAX_Q - MAX_K - MAX_V);
+        if (backend != DS4_BACKEND_METAL || available < scores)
+            m.scratch_bytes += scores * sizeof(float);
+    }
     if (mtp) m.scratch_bytes += gdp_state + (8u * E + FD + 2u * V) * sizeof(float);
     m.total_bytes = m.raw_bytes + m.compressed_bytes + m.scratch_bytes;
     return m;
@@ -41671,7 +41711,7 @@ ds4_context_memory ds4_context_memory_estimate_with_prefill_mode(
     ds4_context_memory m = {0};
     uint32_t ctx = ctx_size > 0 ? (uint32_t)ctx_size : 1u;
     if (ds4_model_is_mistral5())
-        return mistral5_context_memory_estimate(ctx, prefill_chunk, ssd_streaming);
+        return mistral5_context_memory_estimate(backend, ctx, prefill_chunk, ssd_streaming);
     if (ds4_backend_uses_graph(backend) && ds4_model_is_qwen4())
         return qwen4_graph_memory_estimate(ctx, prefill_chunk);
 
@@ -64192,7 +64232,7 @@ ds4_context_memory ds4_context_memory_estimate_with_prefill_mode(
     ds4_context_memory m = {0};
     uint32_t ctx = ctx_size > 0 ? (uint32_t)ctx_size : 1u;
     if (ds4_model_is_mistral5())
-        return mistral5_context_memory_estimate(ctx, prefill_chunk, ssd_streaming);
+        return mistral5_context_memory_estimate(backend, ctx, prefill_chunk, ssd_streaming);
     if (ds4_backend_uses_graph(backend) && ds4_model_is_qwen4())
         return qwen4_graph_memory_estimate(ctx, prefill_chunk);
 
@@ -74637,6 +74677,10 @@ static ds4_gpu_tensor *m5_take_f32(ds4_gpu_tensor *base, uint64_t *offset, uint6
     return view;
 }
 
+static ds4_gpu_tensor *m5_mixer_aux(ds4_gpu_tensor *shared, uint64_t *offset, uint64_t n) {
+    return shared ? m5_take_f32(shared, offset, n) : m5_alloc_f32(n);
+}
+
 static ds4_gpu_tensor *m5_alloc_i32(uint64_t n) {
     return ds4_gpu_tensor_alloc((n ? n : 1u) * sizeof(int32_t));
 }
@@ -75569,6 +75613,10 @@ static bool m5_graph_alloc(ds4_m5_gpu_graph *g, const ds4_model *m, const ds4_we
     const uint64_t MAX_FF = FF > K * LD ? FF : K * LD;
     const uint64_t mixer = MAX_Q + MAX_K + MAX_V + QK_DIM + NH * (QK_DIM + V_DIM);
     const uint64_t work = mixer > K * FE ? mixer : K * FE;
+    const m5_mixer_aux_layout aux = m5_mixer_aux_plan(E, MAX_O, V_DIM,
+                                                       g_ds4_m5.gdp_v_head, NH,
+                                                       g_ds4_m5.dsa_n_head,
+                                                       g_ds4_m5.dsa_head_dim);
 
     bool ok = true;
     for (uint32_t il = 0; il < g_ds4_m5.n_blocks && ok; il++) {
@@ -75608,12 +75656,19 @@ static bool m5_graph_alloc(ds4_m5_gpu_graph *g, const ds4_model *m, const ds4_we
     g->q_conv        = m5_take_f32(g->moe_h, &off, T * QK_DIM);
     g->k_conv        = m5_take_f32(g->moe_h, &off, T * NH * QK_DIM);
     g->v_conv        = m5_take_f32(g->moe_h, &off, T * NH * V_DIM);
-    g->dec_buf       = m5_alloc_f32(T * g_ds4_m5.gdp_v_head);
-    g->beta_buf      = m5_alloc_f32(T * NH * g_ds4_m5.gdp_v_head);
-    g->gate_buf      = m5_alloc_f32(T * V_DIM);
-    g->o_buf         = m5_alloc_f32(T * MAX_O);
-    g->normed_o      = m5_alloc_f32(T * V_DIM);
-    g->ffn_h         = m5_alloc_f32(T * MAX_FF);
+
+    /* SSD lookahead reads its IDs before the mixer. The FFN reuses this space after it. */
+    g->ffn_h = m5_alloc_f32(T * MAX_FF);
+    ds4_gpu_tensor *shared = NULL;
+#ifdef __APPLE__
+    if (aux.total <= MAX_FF) shared = g->ffn_h;
+#endif
+    off = 0;
+    g->dec_buf       = m5_mixer_aux(shared, &off, T * aux.dec);
+    g->beta_buf      = m5_mixer_aux(shared, &off, T * aux.beta);
+    g->gate_buf      = m5_mixer_aux(shared, &off, T * aux.gate);
+    g->o_buf         = m5_mixer_aux(shared, &off, T * aux.out);
+    g->normed_o      = m5_mixer_aux(shared, &off, T * aux.normed_out);
     g->router_logits = m5_alloc_f32(T * NE);
     g->top_idx       = m5_alloc_i32(T * K);
     g->top_w         = m5_alloc_f32(T * K);
@@ -75671,12 +75726,23 @@ static bool m5_graph_alloc(ds4_m5_gpu_graph *g, const ds4_model *m, const ds4_we
     }
 
     if (ok && g_ds4_m5.dsa_n_head > 0) {
-        const uint64_t IH = g_ds4_m5.dsa_n_head, ID = g_ds4_m5.dsa_head_dim;
-        g->idx_qin    = m5_alloc_f32(T * E);
-        g->idx_qi     = m5_alloc_f32(T * IH * ID);
-        g->idx_ki_raw = m5_alloc_f32(T * ID);
-        g->idx_wi     = m5_alloc_f32(T * IH);
-        g->idx_scores = m5_alloc_f32(m5_score_count(ctx_cap, T));
+        g->idx_qin    = m5_mixer_aux(shared, &off, T * aux.idx_qin);
+        g->idx_qi     = m5_mixer_aux(shared, &off, T * aux.idx_qi);
+        g->idx_ki_raw = m5_mixer_aux(shared, &off, T * aux.idx_ki_raw);
+        g->idx_wi     = m5_mixer_aux(shared, &off, T * aux.idx_wi);
+        const uint64_t scores = m5_score_count(ctx_cap, T);
+#ifdef __APPLE__
+        /* Q, K and V remain live, including the first native batch member.
+         * GDP convolutions and expert activations are unused during attention. */
+        const uint64_t start = T * (MAX_Q + MAX_K + MAX_V);
+        const uint64_t available = T * work - start;
+        if (available >= scores) {
+            const uint64_t full = T * ctx_cap;
+            g->idx_scores = ds4_gpu_tensor_view(g->moe_h, start * sizeof(float),
+                                              (available < full ? available : full) * sizeof(float));
+        } else
+#endif
+            g->idx_scores = m5_alloc_f32(scores);
         g->idx_sel    = m5_alloc_i32(T * g_ds4_m5.dsa_top_k);
         ok = ok && g->idx_qin && g->idx_qi && g->idx_ki_raw && g->idx_wi && g->idx_scores && g->idx_sel;
     }
@@ -75777,7 +75843,8 @@ static bool m5_select_keys_from(ds4_m5_gpu_graph *g, uint32_t il, uint32_t T,
                                 uint32_t pos, uint32_t heads, uint32_t dim,
                                 const ds4_gpu_tensor *queries, const ds4_gpu_tensor *weights) {
     const uint32_t k = g_ds4_m5.dsa_top_k;
-    uint64_t rows = ds4_gpu_tensor_bytes(g->idx_scores) / sizeof(float) / (pos + T);
+    const uint64_t scores = m5_score_count(g->ctx_cap, g->cap_tokens);
+    uint64_t rows = scores / (pos + T);
     if (rows >= T)
         return ds4_gpu_m5_dsa_select_tensor(g->idx_sel, g->idx_scores,
                 queries, weights, g->idx_k[il], T, pos, heads, dim, k);
@@ -75792,8 +75859,13 @@ static bool m5_select_keys_from(ds4_m5_gpu_graph *g, uint32_t il, uint32_t T,
 
     const uint64_t qb = (uint64_t)heads * dim * sizeof(float);
     const uint64_t wb = heads * sizeof(float), sb = k * sizeof(int32_t);
-    for (uint32_t first = 0; first < T; first += rows) {
-        const uint32_t n = T - first < rows ? T - first : (uint32_t)rows;
+    /* Combine only complete matrix tiles when the aliased storage fits.
+     * Retain the Flash tile alignment above and each final short tail. */
+    const uint64_t tiles = rows >= 8 ? ds4_gpu_tensor_bytes(g->idx_scores) / (scores * sizeof(float)) : 1;
+    for (uint32_t first = 0; first < T; ) {
+        const uint32_t left = T - first;
+        const uint32_t whole = left / rows;
+        const uint32_t n = whole ? (uint32_t)(rows * (whole < tiles ? whole : tiles)) : left;
         ds4_gpu_tensor *q = ds4_gpu_tensor_view(queries, first * qb, n * qb);
         ds4_gpu_tensor *w = ds4_gpu_tensor_view(weights, first * wb, n * wb);
         ds4_gpu_tensor *sel = ds4_gpu_tensor_view(g->idx_sel, first * sb, n * sb);
@@ -75803,6 +75875,7 @@ static bool m5_select_keys_from(ds4_m5_gpu_graph *g, uint32_t il, uint32_t T,
         ds4_gpu_tensor_free(w);
         ds4_gpu_tensor_free(q);
         if (!ok) return false;
+        first += n;
     }
     return true;
 }
