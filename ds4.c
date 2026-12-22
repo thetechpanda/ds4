@@ -73695,22 +73695,23 @@ static void mistral5_ref_attention(const ds4_model *m, const ds4_layer_weights *
     uint32_t *sel = xmalloc((size_t)(pos + 1u) * sizeof(uint32_t));
     if (g_ds4_m5.dsa_n_head > 0) {
         const uint32_t ih = g_ds4_m5.dsa_n_head, id = g_ds4_m5.dsa_head_dim;
-        float *qin = xmalloc(E * sizeof(float));
-        float *qi = xmalloc((size_t)ih * id * sizeof(float));
         float *ki_raw = xmalloc(id * sizeof(float));
-        float *wi = xmalloc(ih * sizeof(float));
-        m5_layernorm(qin, x, qwen4_ref_f32(m, l->m5_idx_q_norm),
-                     qwen4_ref_f32(m, l->m5_idx_q_norm_bias), E, 1e-6f);
-        qwen4_ref_matvec(m, l->m5_idx_wq_b, qin, qi);
         qwen4_ref_matvec(m, l->m5_idx_wk, x, ki_raw);
         m5_layernorm(st->idx_k[il] + (uint64_t)pos * id, ki_raw,
                      qwen4_ref_f32(m, l->m5_idx_k_norm),
                      qwen4_ref_f32(m, l->m5_idx_k_norm_bias), id, 1e-6f);
-        qwen4_ref_matvec(m, l->m5_idx_weights, x, wi);
-        const float w_scale = 1.0f / sqrtf((float)(id * ih));
-        for (uint32_t h = 0; h < ih; h++) wi[h] *= w_scale;
+        free(ki_raw);
 
         if (pos + 1u > g_ds4_m5.dsa_top_k) {
+            float *qin = xmalloc(E * sizeof(float));
+            float *qi = xmalloc((size_t)ih * id * sizeof(float));
+            float *wi = xmalloc(ih * sizeof(float));
+            m5_layernorm(qin, x, qwen4_ref_f32(m, l->m5_idx_q_norm),
+                         qwen4_ref_f32(m, l->m5_idx_q_norm_bias), E, 1e-6f);
+            qwen4_ref_matvec(m, l->m5_idx_wq_b, qin, qi);
+            qwen4_ref_matvec(m, l->m5_idx_weights, x, wi);
+            const float w_scale = 1.0f / sqrtf((float)(id * ih));
+            for (uint32_t h = 0; h < ih; h++) wi[h] *= w_scale;
             const uint32_t topk = g_ds4_m5.dsa_top_k;
             float *best_sc = xmalloc(topk * sizeof(float));
             uint32_t *best_idx = xmalloc(topk * sizeof(uint32_t));
@@ -73741,10 +73742,10 @@ static void mistral5_ref_attention(const ds4_model *m, const ds4_layer_weights *
             memcpy(sel, best_idx, topk * sizeof(uint32_t));
             n_sel = topk;
             free(best_idx); free(best_sc);
+            free(wi); free(qi); free(qin);
         } else {
             for (uint32_t j = 0; j <= pos; j++) sel[j] = j;
         }
-        free(wi); free(ki_raw); free(qi); free(qin);
     } else {
         for (uint32_t j = 0; j <= pos; j++) sel[j] = j;
     }
@@ -74620,6 +74621,11 @@ static ds4_gpu_tensor *m5_alloc_i32(uint64_t n) {
     return ds4_gpu_tensor_alloc((n ? n : 1u) * sizeof(int32_t));
 }
 
+/* Cache keys even during dense attention. A captured graph can replay past the cutoff. */
+static bool m5_index_keys_only(uint32_t pos, uint32_t rows) {
+    return pos + rows <= g_ds4_m5.dsa_top_k && !ds4_gpu_decode_graphs_supported();
+}
+
 static bool m5_graph_dense_mm(ds4_gpu_tensor *out, const ds4_model *m, const ds4_tensor *w,
                               const ds4_gpu_tensor *x, uint32_t T) {
     const uint64_t in_dim = w->dim[0];
@@ -74653,12 +74659,16 @@ static bool m5_graph_dense_mm(ds4_gpu_tensor *out, const ds4_model *m, const ds4
 
 /* All of a mixer's input projections consume the same normalized row. */
 static bool m5_mixer_input(ds4_m5_gpu_graph *g, const ds4_model *m,
-                           const ds4_layer_weights *l, uint32_t T) {
+                           const ds4_layer_weights *l, uint32_t T, bool single_session) {
     const bool gdp = l->m5_gdp_q != NULL;
-    const uint32_t n = gdp ? 6 : 3;
+    uint32_t n = gdp ? 6 : 3;
     ds4_gpu_tensor *out[] = {g->q_buf, g->k_buf, g->v_buf, g->dec_buf, g->beta_buf, g->gate_buf};
     const ds4_tensor *w[] = {gdp ? l->m5_gdp_q : l->attn_q, gdp ? l->m5_gdp_k : l->attn_k,
                              gdp ? l->m5_gdp_v : l->attn_v, l->m5_gdp_decay, l->m5_gdp_beta, l->m5_gdp_gate};
+    if (single_session && !gdp && g_ds4_m5.dsa_n_head && m5_index_keys_only(g->pos, T)) {
+        out[n] = g->idx_ki_raw;
+        w[n++] = l->m5_idx_wk;
+    }
 #if !defined(__APPLE__) && !defined(DS4_ROCM_BUILD)
     if (T <= 2 && w[0]->type == DS4_TENSOR_Q8_0) {
         uint64_t offs[6];
@@ -75780,8 +75790,19 @@ static bool m5_graph_batch_mixer_state(ds4_m5_gpu_graph *scratch,
             ds4_gpu_tensor *dec = m5_batch_rows(scratch->dec_buf, row, t, v_h);
             ds4_gpu_tensor *beta = m5_batch_rows(scratch->beta_buf, row, t, nh * v_h);
             const bool snap = t == 2 && g->mtp_h;
-            ok = qc && kc && vc && dec && beta &&
-                 ds4_gpu_m5_conv1d_silu_tensor(qc, g->gdp_q_hist[il],
+            ok = qc && kc && vc && dec && beta;
+            if (ok && ck == 4) {
+                const ds4_gpu_m5_conv qkv[] = {
+                    {qc, g->gdp_q_hist[il], snap ? g->mtp_snap_gdp_q_hist[il] : NULL,
+                     q, l->m5_gdp_q_conv->abs_offset, qk_dim},
+                    {kc, g->gdp_k_hist[il], snap ? g->mtp_snap_gdp_k_hist[il] : NULL,
+                     k, l->m5_gdp_k_conv->abs_offset, nh * qk_dim},
+                    {vc, g->gdp_v_hist[il], snap ? g->mtp_snap_gdp_v_hist[il] : NULL,
+                     v, l->m5_gdp_v_conv->abs_offset, nh * v_dim},
+                };
+                ok = ds4_gpu_m5_conv4_qkv_tensor(qkv, m->map, m->size, t);
+            } else if (ok) {
+                ok = ds4_gpu_m5_conv1d_silu_tensor(qc, g->gdp_q_hist[il],
                     snap ? g->mtp_snap_gdp_q_hist[il] : NULL, q,
                     m->map, m->size, l->m5_gdp_q_conv->abs_offset, t, qk_dim, ck) &&
                  ds4_gpu_m5_conv1d_silu_tensor(kc, g->gdp_k_hist[il],
@@ -75789,7 +75810,9 @@ static bool m5_graph_batch_mixer_state(ds4_m5_gpu_graph *scratch,
                     m->map, m->size, l->m5_gdp_k_conv->abs_offset, t, nh * qk_dim, ck) &&
                  ds4_gpu_m5_conv1d_silu_tensor(vc, g->gdp_v_hist[il],
                     snap ? g->mtp_snap_gdp_v_hist[il] : NULL, v,
-                    m->map, m->size, l->m5_gdp_v_conv->abs_offset, t, nh * v_dim, ck) &&
+                    m->map, m->size, l->m5_gdp_v_conv->abs_offset, t, nh * v_dim, ck);
+            }
+            ok = ok &&
                  ds4_gpu_m5_gdp_scan_tensor(o, g->gdp_state[il],
                     snap ? g->mtp_snap_gdp_state[il] : NULL,
                     qc, kc, vc, dec, beta, m->map, m->size,
@@ -75805,15 +75828,17 @@ static bool m5_graph_batch_mixer_state(ds4_m5_gpu_graph *scratch,
             if (ok && g_ds4_m5.dsa_n_head > 0) {
                 const uint32_t ih = g_ds4_m5.dsa_n_head, id = g_ds4_m5.dsa_head_dim;
                 ds4_gpu_tensor *norm = m5_batch_rows(scratch->normed, row, t, DS4_N_EMBD);
-                ok = norm && ds4_gpu_m5_layernorm_tensor(g->idx_qin, norm, m->map, m->size,
-                        l->m5_idx_q_norm->abs_offset, l->m5_idx_q_norm_bias->abs_offset,
-                        t, DS4_N_EMBD, 0, 1e-6f) &&
-                     m5_graph_dense_mm(g->idx_qi, m, l->m5_idx_wq_b, g->idx_qin, t) &&
-                     m5_graph_dense_mm(g->idx_ki_raw, m, l->m5_idx_wk, norm, t) &&
+                ok = norm && m5_graph_dense_mm(g->idx_ki_raw, m, l->m5_idx_wk, norm, t) &&
                      ds4_gpu_m5_layernorm_tensor(g->idx_k[il], g->idx_ki_raw, m->map, m->size,
-                        l->m5_idx_k_norm->abs_offset, l->m5_idx_k_norm_bias->abs_offset, t, id, pos, 1e-6f) &&
-                     m5_graph_dense_mm(g->idx_wi, m, l->m5_idx_weights, norm, t) &&
-                     m5_select_keys(g, il, t, pos, ih, id);
+                        l->m5_idx_k_norm->abs_offset, l->m5_idx_k_norm_bias->abs_offset, t, id, pos, 1e-6f);
+                if (ok && !m5_index_keys_only(pos, t)) {
+                    ok = ds4_gpu_m5_layernorm_tensor(g->idx_qin, norm, m->map, m->size,
+                            l->m5_idx_q_norm->abs_offset, l->m5_idx_q_norm_bias->abs_offset,
+                            t, DS4_N_EMBD, 0, 1e-6f) &&
+                         m5_graph_dense_mm(g->idx_qi, m, l->m5_idx_wq_b, g->idx_qin, t) &&
+                         m5_graph_dense_mm(g->idx_wi, m, l->m5_idx_weights, norm, t) &&
+                         m5_select_keys(g, il, t, pos, ih, id);
+                }
                 ds4_gpu_tensor_free(norm);
             }
             ok = ok && ds4_gpu_m5_attn_nope_mqa_tensor(o, g->idx_scores, q, g->kv_k[il], g->kv_v[il],
@@ -76007,16 +76032,29 @@ static bool m5_graph_forward_tokens_ex(ds4_m5_gpu_graph *g, const ds4_model *m, 
         if (ds4_m5_has_mixer(il)) {
             ok = ok && ds4_gpu_m5_wr_read_rms_tensor(g->normed, g->R, m->map, m->size,
                     l->m5_attn_read->abs_offset, l->attn_norm->abs_offset, T, E, WR, DS4_RMS_EPS);
-            ok = ok && m5_mixer_input(g, m, l, T);
+            ok = ok && m5_mixer_input(g, m, l, T, true);
             if (ds4_m5_is_gdp(il)) {
                 const bool snap_t0 = (T == 2u && all_logits && g->mtp_h != NULL);
+#ifdef __APPLE__
+                if (ck == 4 && T < 16) {
+                    const ds4_gpu_m5_conv qkv[] = {
+                        {g->q_conv, g->gdp_q_hist[il], snap_t0 ? g->mtp_snap_gdp_q_hist[il] : NULL,
+                         g->q_buf, l->m5_gdp_q_conv->abs_offset, qk_dim},
+                        {g->k_conv, g->gdp_k_hist[il], snap_t0 ? g->mtp_snap_gdp_k_hist[il] : NULL,
+                         g->k_buf, l->m5_gdp_k_conv->abs_offset, nh * qk_dim},
+                        {g->v_conv, g->gdp_v_hist[il], snap_t0 ? g->mtp_snap_gdp_v_hist[il] : NULL,
+                         g->v_buf, l->m5_gdp_v_conv->abs_offset, nh * v_dim},
+                    };
+                    ok = ok && ds4_gpu_m5_conv4_qkv_tensor(qkv, m->map, m->size, T);
+                } else
+#endif
                 ok = ok && ds4_gpu_m5_conv1d_silu_tensor(g->q_conv, g->gdp_q_hist[il],
                         snap_t0 ? g->mtp_snap_gdp_q_hist[il] : NULL, g->q_buf,
-                        m->map, m->size, l->m5_gdp_q_conv->abs_offset, T, qk_dim, ck);
-                ok = ok && ds4_gpu_m5_conv1d_silu_tensor(g->k_conv, g->gdp_k_hist[il],
+                        m->map, m->size, l->m5_gdp_q_conv->abs_offset, T, qk_dim, ck) &&
+                    ds4_gpu_m5_conv1d_silu_tensor(g->k_conv, g->gdp_k_hist[il],
                         snap_t0 ? g->mtp_snap_gdp_k_hist[il] : NULL, g->k_buf,
-                        m->map, m->size, l->m5_gdp_k_conv->abs_offset, T, nh * qk_dim, ck);
-                ok = ok && ds4_gpu_m5_conv1d_silu_tensor(g->v_conv, g->gdp_v_hist[il],
+                        m->map, m->size, l->m5_gdp_k_conv->abs_offset, T, nh * qk_dim, ck) &&
+                    ds4_gpu_m5_conv1d_silu_tensor(g->v_conv, g->gdp_v_hist[il],
                         snap_t0 ? g->mtp_snap_gdp_v_hist[il] : NULL, g->v_buf,
                         m->map, m->size, l->m5_gdp_v_conv->abs_offset, T, nh * v_dim, ck);
                 ok = ok && ds4_gpu_m5_gdp_scan_tensor(g->o_buf, g->gdp_state[il],
@@ -76030,7 +76068,11 @@ static bool m5_graph_forward_tokens_ex(ds4_m5_gpu_graph *g, const ds4_model *m, 
             } else {
                 ok = ok && ds4_gpu_m5_kv_store_tensor(g->kv_k[il], g->kv_v[il], g->k_buf, g->v_buf,
                         T, DS4_N_HEAD_KV * DS4_N_HEAD_DIM, pos0);
-                if (g_ds4_m5.dsa_n_head > 0) {
+                if (g_ds4_m5.dsa_n_head && m5_index_keys_only(pos0, T)) {
+                    ok = ok && ds4_gpu_m5_layernorm_tensor(g->idx_k[il], g->idx_ki_raw, m->map, m->size,
+                            l->m5_idx_k_norm->abs_offset, l->m5_idx_k_norm_bias->abs_offset, T,
+                            g_ds4_m5.dsa_head_dim, pos0, 1e-6f);
+                } else if (g_ds4_m5.dsa_n_head > 0) {
                     const uint32_t ih = g_ds4_m5.dsa_n_head, id = g_ds4_m5.dsa_head_dim;
                     ok = ok && ds4_gpu_m5_layernorm_tensor(g->idx_qin, g->normed, m->map, m->size,
                             l->m5_idx_q_norm->abs_offset, l->m5_idx_q_norm_bias->abs_offset, T, E, 0, 1e-6f);
@@ -76271,7 +76313,7 @@ static bool m5_graph_forward_session_batch(ds4_m5_gpu_graph **graphs,
         if (ok && ds4_m5_has_mixer(il)) {
             ok = ds4_gpu_m5_wr_read_rms_tensor(g->normed, g->R, m->map, m->size,
                     l->m5_attn_read->abs_offset, l->attn_norm->abs_offset, T, E, WR, DS4_RMS_EPS) &&
-                 m5_mixer_input(g, m, l, T) &&
+                 m5_mixer_input(g, m, l, T, false) &&
                  m5_graph_batch_mixer_state(g, graphs, widths, count, m, l, il);
             if (ok && ds4_m5_is_gdp(il)) {
                 uint32_t heads = g_ds4_m5.gdp_qk_head;
@@ -76436,7 +76478,7 @@ static bool m5_graph_mtp_predict_ex(ds4_m5_gpu_graph *g, const ds4_model *m, con
                           1, id, use_dpos ? UINT32_MAX : mpos, 1e-6f);
         }
         if (ok && want_head) {
-            if (has_mtp_dsa) {
+            if (has_mtp_dsa && !m5_index_keys_only(mpos, 1)) {
                 const uint32_t ih = g_ds4_m5.dsa_n_head, id = g_ds4_m5.dsa_head_dim;
                 ok = ok && ds4_gpu_m5_layernorm_tensor(g->idx_qin, g->normed, m->map, m->size,
                               w->m5_mtp_idx_q_norm->abs_offset, w->m5_mtp_idx_q_norm_bias->abs_offset,
