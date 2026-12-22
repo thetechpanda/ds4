@@ -341,6 +341,125 @@ static void test_snapshot_bytes(void) {
     g_ds4_compress_ratios[0] = saved_ratio;
 }
 
+/* Snapshot bulk conversion is opt-in in production. Keep a scalar exact
+ * reference here, compare all half bit patterns and F32 rounding boundaries,
+ * then print a CPU-only conversion screening benchmark. */
+static void test_payload_f16_snapshot_conversion(void) {
+    enum { HALF_N = 65536, F32_N = 262144, BENCH_ITERS = 80 };
+    const char *old_gate = getenv("DS4_KV_SNAPSHOT_NEON");
+    char *saved_gate = old_gate ? strdup(old_gate) : NULL;
+    assert(!old_gate || saved_gate);
+    assert(setenv("DS4_KV_SNAPSHOT_NEON", "0", 1) == 0);
+    assert(!payload_snapshot_neon_enabled());
+    assert(setenv("DS4_KV_SNAPSHOT_NEON", "1", 1) == 0);
+#if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_NEON)
+    assert(payload_snapshot_neon_enabled());
+#else
+    assert(!payload_snapshot_neon_enabled());
+#endif
+
+    uint16_t *half = malloc((size_t)HALF_N * sizeof(*half));
+    float *half_ref = malloc((size_t)HALF_N * sizeof(*half_ref));
+    float *half_bulk = malloc((size_t)HALF_N * sizeof(*half_bulk));
+    float *values = malloc((size_t)F32_N * sizeof(*values));
+    uint16_t *f32_ref = malloc((size_t)F32_N * sizeof(*f32_ref));
+    uint16_t *f32_bulk = malloc((size_t)F32_N * sizeof(*f32_bulk));
+    assert(half && half_ref && half_bulk && values && f32_ref && f32_bulk);
+    if (!half || !half_ref || !half_bulk || !values || !f32_ref || !f32_bulk) {
+        free(half); free(half_ref); free(half_bulk); free(values); free(f32_ref); free(f32_bulk);
+        assert(saved_gate ? setenv("DS4_KV_SNAPSHOT_NEON", saved_gate, 1) == 0 : unsetenv("DS4_KV_SNAPSHOT_NEON") == 0);
+        free(saved_gate);
+        return;
+    }
+
+    for (uint32_t i = 0; i < HALF_N; i++) {
+        half[i] = (uint16_t)i;
+        half_ref[i] = f16_to_f32(half[i]);
+    }
+    payload_convert_f16_to_f32(half, half_bulk, HALF_N, true);
+    assert(memcmp(half_ref, half_bulk, (size_t)HALF_N * sizeof(*half_ref)) == 0);
+    for (size_t n = 0; n <= 17; n++) {
+        payload_convert_f16_to_f32(half + 1, half_bulk, n, true);
+        for (size_t i = 0; i < n; i++) half_ref[i] = f16_to_f32(half[i + 1]);
+        assert(memcmp(half_ref, half_bulk, n * sizeof(*half_ref)) == 0);
+    }
+
+    size_t n_values = 0;
+    for (uint32_t h = 0; h <= 0x7bffu; h++) {
+        values[n_values++] = f16_to_f32((uint16_t)h);
+        values[n_values++] = f16_to_f32((uint16_t)(h | 0x8000u));
+    }
+    for (uint32_t h = 0; h < 0x7bffu; h++) {
+        const float lo = f16_to_f32((uint16_t)h);
+        const float hi = f16_to_f32((uint16_t)(h + 1u));
+        const float midpoint = lo + (hi - lo) * 0.5f;
+        values[n_values++] = nextafterf(midpoint, -FLT_MAX);
+        values[n_values++] = midpoint;
+        values[n_values++] = nextafterf(midpoint, FLT_MAX);
+        values[n_values++] = nextafterf(-midpoint, -FLT_MAX);
+        values[n_values++] = -midpoint;
+        values[n_values++] = nextafterf(-midpoint, FLT_MAX);
+    }
+    const uint32_t special_bits[] = {
+        UINT32_C(0x7f800000), UINT32_C(0xff800000),
+        UINT32_C(0x7fc00000), UINT32_C(0xffc00000),
+    };
+    for (size_t i = 0; i < sizeof(special_bits) / sizeof(special_bits[0]); i++)
+        memcpy(values + n_values++, special_bits + i, sizeof(special_bits[i]));
+    values[n_values++] = 65520.0f;
+    values[n_values++] = -65520.0f;
+    uint32_t rng = 0xd1b54a35u;
+    for (unsigned i = 0; i < 8192; i++) {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        memcpy(values + n_values++, &rng, sizeof(rng));
+    }
+    assert(n_values == F32_N);
+
+    for (size_t i = 0; i < n_values; i++) f32_ref[i] = f32_to_f16(values[i]);
+    payload_convert_f32_to_f16(values, f32_bulk, n_values, false, true);
+    assert(memcmp(f32_ref, f32_bulk, n_values * sizeof(*f32_ref)) == 0);
+    for (size_t i = 0; i < n_values; i++)
+        f32_ref[i] = f32_to_f16(fminf(65504.0f, fmaxf(-65504.0f, values[i])));
+    payload_convert_f32_to_f16(values, f32_bulk, n_values, true, true);
+    assert(memcmp(f32_ref, f32_bulk, n_values * sizeof(*f32_ref)) == 0);
+    for (size_t n = 0; n <= 17; n++) {
+        payload_convert_f32_to_f16(values + 1, f32_bulk, n, false, true);
+        payload_convert_f32_to_f16(values + 1, f32_bulk + 32, n, true, true);
+        for (size_t i = 0; i < n; i++) {
+            f32_ref[i] = f32_to_f16(values[i + 1]);
+            f32_ref[32 + i] = f32_to_f16(fminf(65504.0f, fmaxf(-65504.0f, values[i + 1])));
+        }
+        assert(memcmp(f32_ref, f32_bulk, n * sizeof(*f32_ref)) == 0);
+        assert(memcmp(f32_ref + 32, f32_bulk + 32, n * sizeof(*f32_ref)) == 0);
+    }
+
+    double f16_scalar_t0 = now_sec();
+    for (unsigned i = 0; i < BENCH_ITERS; i++) payload_convert_f16_to_f32(half, half_bulk, HALF_N, false);
+    const double f16_scalar_ms = (now_sec() - f16_scalar_t0) * 1000.0;
+    const double f16_bulk_t0 = now_sec();
+    for (unsigned i = 0; i < BENCH_ITERS; i++) payload_convert_f16_to_f32(half, half_bulk, HALF_N, true);
+    const double f16_bulk_ms = (now_sec() - f16_bulk_t0) * 1000.0;
+    const double f32_scalar_t0 = now_sec();
+    for (unsigned i = 0; i < BENCH_ITERS; i++) payload_convert_f32_to_f16(values, f32_bulk, n_values, true, false);
+    const double f32_scalar_ms = (now_sec() - f32_scalar_t0) * 1000.0;
+    const double f32_bulk_t0 = now_sec();
+    for (unsigned i = 0; i < BENCH_ITERS; i++) payload_convert_f32_to_f16(values, f32_bulk, n_values, true, true);
+    const double f32_bulk_ms = (now_sec() - f32_bulk_t0) * 1000.0;
+#if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_NEON)
+    const char *impl = "Apple arm64 NEON";
+#else
+    const char *impl = "scalar fallback";
+#endif
+    fprintf(stderr, "snapshot F16 conversion (%s, %u values x %u): F16->F32 scalar %.2f ms bulk %.2f ms; F32->F16 scalar %.2f ms bulk %.2f ms\n",
+            impl, HALF_N, BENCH_ITERS, f16_scalar_ms, f16_bulk_ms, f32_scalar_ms, f32_bulk_ms);
+
+    free(half); free(half_ref); free(half_bulk); free(values); free(f32_ref); free(f32_bulk);
+    assert(saved_gate ? setenv("DS4_KV_SNAPSHOT_NEON", saved_gate, 1) == 0 : unsetenv("DS4_KV_SNAPSHOT_NEON") == 0);
+    free(saved_gate);
+}
+
 static void test_text_observations(void) {
     ds4_engine e = {0};
     ds4_vocab *v = &e.vocab;
@@ -1110,6 +1229,7 @@ int main(void) {
     test_session_memory();
     test_payload_tokens();
     test_snapshot_bytes();
+    test_payload_f16_snapshot_conversion();
     test_text_observations();
 #ifndef DS4_NO_GPU
     test_glm_attention_budget();

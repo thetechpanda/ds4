@@ -65856,6 +65856,62 @@ static DS4_MAYBE_UNUSED uint64_t layer_index_state_bytes(uint32_t ratio) {
     return (uint64_t)coff * DS4_N_INDEXER_HEAD_DIM * coff * ratio * sizeof(float);
 }
 
+/* The payload remains F32 on disk for M5S1 and the other model families.
+ * On Apple arm64, use four-lane NEON conversion for Mistral to reduce the scalar
+ * conversion overhead around these streamed tensor reads and writes. */
+static DS4_MAYBE_UNUSED bool payload_snapshot_neon_enabled(void) {
+#if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_NEON)
+    const char *env = getenv("DS4_KV_SNAPSHOT_NEON");
+    return env ? (env[0] != '\0' && strcmp(env, "0") != 0) : ds4_model_is_mistral5();
+#else
+    return false;
+#endif
+}
+
+static DS4_MAYBE_UNUSED void payload_convert_f16_to_f32(const uint16_t *h, float *f, size_t n, bool use_neon) {
+    size_t i = 0;
+#if defined(__ARM_NEON)
+    if (use_neon) {
+        for (; n - i >= 4; i += 4) {
+            const float16x4_t hv = vreinterpret_f16_u16(vld1_u16(h + i));
+            vst1q_f32(f + i, vcvt_f32_f16(hv));
+        }
+    }
+#else
+    (void)use_neon;
+#endif
+    for (; i < n; i++) f[i] = f16_to_f32(h[i]);
+}
+
+static DS4_MAYBE_UNUSED void payload_convert_f32_to_f16(const float *f, uint16_t *h, size_t n,
+                                                        bool saturate, bool use_neon) {
+    size_t i = 0;
+#if defined(__ARM_NEON)
+    if (use_neon) {
+        for (; n - i >= 4; i += 4) {
+            float32x4_t fv = vld1q_f32(f + i);
+            if (saturate) {
+                /* Keep the scalar fmaxf/fminf treatment of NaNs and infinities
+                 * used by existing M5S1 restore. */
+                float clamped[4];
+                vst1q_f32(clamped, fv);
+                for (unsigned lane = 0; lane < 4; lane++)
+                    clamped[lane] = fminf(65504.f, fmaxf(-65504.f, clamped[lane]));
+                fv = vld1q_f32(clamped);
+            }
+            const float16x4_t hv = vcvt_f16_f32(fv);
+            vst1_u16(h + i, vreinterpret_u16_f16(hv));
+        }
+    }
+#else
+    (void)use_neon;
+#endif
+    for (; i < n; i++) {
+        const float value = saturate ? fminf(65504.f, fmaxf(-65504.f, f[i])) : f[i];
+        h[i] = f32_to_f16(value);
+    }
+}
+
 #ifndef DS4_NO_GPU
 /* Only the last logical sliding-window rows are needed from the raw cache.
  * The physical Metal tensor is a ring sized for ubatches, but after restore
@@ -66088,26 +66144,36 @@ static DS4_MAYBE_UNUSED int payload_write_tensor_span_f16_as_f32(FILE *fp, const
         return 1;
     }
 
-    size_t cap_elems = cap / (sizeof(uint16_t) + sizeof(float));
+    const uint16_t *direct = NULL;
+#ifdef __APPLE__
+    const char *direct_env = getenv("DS4_KV_SNAPSHOT_DIRECT");
+    if ((direct_env ? !strcmp(direct_env, "1") : ds4_model_is_mistral5()) &&
+        offset_f16 % sizeof(uint16_t) == 0) {
+        const uint8_t *base = ds4_gpu_tensor_contents((ds4_gpu_tensor *)tensor);
+        if (base) direct = (const uint16_t *)(base + offset_f16);
+    }
+#endif
+    size_t cap_elems = cap / (direct ? sizeof(float) : sizeof(uint16_t) + sizeof(float));
     cap_elems &= ~(size_t)1u;
     if (cap_elems == 0) {
         payload_set_err(err, errlen, "session tensor conversion buffer is too small");
         return 1;
     }
     uint16_t *h = (uint16_t *)buf;
-    float *f = (float *)(void *)(buf + cap_elems * sizeof(uint16_t));
+    float *f = (float *)(void *)(direct ? buf : buf + cap_elems * sizeof(uint16_t));
+    const bool use_neon = payload_snapshot_neon_enabled();
 
     uint64_t done = 0;
     while (done < count) {
         const size_t n = count - done > (uint64_t)cap_elems
             ? cap_elems
             : (size_t)(count - done);
-        if (ds4_gpu_tensor_read(tensor, offset_f16 + done * sizeof(uint16_t),
+        if (!direct && ds4_gpu_tensor_read(tensor, offset_f16 + done * sizeof(uint16_t),
                                 h, n * sizeof(uint16_t)) == 0) {
             payload_set_err(err, errlen, "failed to read Metal F16 session tensor");
             return 1;
         }
-        for (size_t i = 0; i < n; i++) f[i] = f16_to_f32(h[i]);
+        payload_convert_f16_to_f32(direct ? direct + done : h, f, n, use_neon);
         if (payload_write_bytes(fp, f, (uint64_t)n * sizeof(float), err, errlen) != 0) return 1;
         done += n;
     }
@@ -66128,14 +66194,24 @@ static DS4_MAYBE_UNUSED int payload_read_tensor_span_f32_as_f16(FILE *fp, ds4_gp
         return 1;
     }
 
-    size_t cap_elems = cap / (sizeof(uint16_t) + sizeof(float));
+    uint16_t *direct = NULL;
+#ifdef __APPLE__
+    const char *direct_env = getenv("DS4_KV_SNAPSHOT_DIRECT");
+    if ((direct_env ? !strcmp(direct_env, "1") : ds4_model_is_mistral5()) &&
+        offset_f16 % sizeof(uint16_t) == 0) {
+        uint8_t *base = ds4_gpu_tensor_contents(tensor);
+        if (base) direct = (uint16_t *)(base + offset_f16);
+    }
+#endif
+    size_t cap_elems = cap / (direct ? sizeof(float) : sizeof(uint16_t) + sizeof(float));
     cap_elems &= ~(size_t)1u;
     if (cap_elems == 0) {
         payload_set_err(err, errlen, "session tensor conversion buffer is too small");
         return 1;
     }
     uint16_t *h = (uint16_t *)buf;
-    float *f = (float *)(void *)(buf + cap_elems * sizeof(uint16_t));
+    float *f = (float *)(void *)(direct ? buf : buf + cap_elems * sizeof(uint16_t));
+    const bool use_neon = payload_snapshot_neon_enabled();
 
     uint64_t done = 0;
     while (done < count) {
@@ -66143,10 +66219,8 @@ static DS4_MAYBE_UNUSED int payload_read_tensor_span_f32_as_f16(FILE *fp, ds4_gp
             ? cap_elems
             : (size_t)(count - done);
         if (payload_read_bytes(fp, f, (uint64_t)n * sizeof(float), remaining, err, errlen) != 0) return 1;
-        for (size_t i = 0; i < n; i++) {
-            h[i] = f32_to_f16(saturate ? fminf(65504.f, fmaxf(-65504.f, f[i])) : f[i]);
-        }
-        if (ds4_gpu_tensor_write(tensor, offset_f16 + done * sizeof(uint16_t),
+        payload_convert_f32_to_f16(f, direct ? direct + done : h, n, saturate, use_neon);
+        if (!direct && ds4_gpu_tensor_write(tensor, offset_f16 + done * sizeof(uint16_t),
                                  h, n * sizeof(uint16_t)) == 0) {
             payload_set_err(err, errlen, "failed to restore Metal F16 session tensor");
             return 1;
