@@ -75090,7 +75090,23 @@ static bool m5_mixer_input(ds4_m5_gpu_graph *g, const ds4_model *m,
         }
     }
 #endif
-    for (uint32_t i = 0; i < n; i++) {
+    uint32_t first = 0;
+#ifdef __APPLE__
+    const char *overlap = getenv("DS4_M5_BATCH_QKV_OVERLAP");
+    /* The direct padded Q8 products write different buffers and only read
+     * the shared input. Other formats can use global scratch, so restrict
+     * the concurrent region to these three proven independent launches. */
+    if (!single_session && T >= 12 && T < 32 &&
+        ds4_gpu_device_is_m5_apple_silicon() && (!overlap || !strcmp(overlap, "1")) &&
+        w[0]->type == DS4_TENSOR_Q8_0 && w[1]->type == DS4_TENSOR_Q8_0 &&
+        w[2]->type == DS4_TENSOR_Q8_0 && M5_CC_BEGIN()) {
+        while (first < 3 && ds4_gpu_m5_matmul_q8_0_padded_tensor(out[first], m->map, m->size,
+                   w[first]->abs_offset, w[first]->dim[0], w[first]->dim[1], g->normed, T))
+            first++;
+        M5_CC_END();
+    }
+#endif
+    for (uint32_t i = first; i < n; i++) {
 #ifdef __APPLE__
         /* Give two adjacent products one launch. Each output row still
          * uses its own weights and the standalone Q8 reduction. */

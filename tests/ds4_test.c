@@ -3261,6 +3261,43 @@ static void test_metal_inplace_rope_pair_exact(void) {
     TEST_ASSERT(total_affine_tail_mismatch == 0);
 }
 
+static void test_metal_m5_qkv_overlap(void) {
+    enum { E = 3072, ROWS = 512, T = 24, PAD = 32 };
+    TEST_ASSERT(ds4_gpu_init());
+    if (!ds4_gpu_device_is_m5_apple_silicon()) return;
+    const size_t wb = (size_t)E / 32 * 34 * ROWS, page = (size_t)getpagesize();
+    const size_t stride = (wb + page - 1) / page * page, size = stride * 3;
+    void *model = NULL;
+    TEST_ASSERT(posix_memalign(&model, page, size) == 0);
+    if (!model) return;
+    for (int i = 0; i < 3; i++) test_fill_q8_0_weights((uint8_t *)model + i * stride, E, ROWS, i);
+    TEST_ASSERT(ds4_gpu_set_model_map(model, size));
+    ds4_gpu_tensor *x = ds4_gpu_tensor_alloc((uint64_t)PAD * E * sizeof(float));
+    ds4_gpu_tensor *out[2][3];
+    bool ok = x != NULL;
+    for (int mode = 0; mode < 2; mode++) for (int i = 0; i < 3; i++) {
+        out[mode][i] = ds4_gpu_tensor_alloc((uint64_t)PAD * ROWS * sizeof(float));
+        ok = ok && out[mode][i];
+    }
+    TEST_ASSERT(ok);
+    if (ok) {
+        float *data = ds4_gpu_tensor_contents(x);
+        for (int i = 0; i < PAD * E; i++) data[i] = ((i * 13 % 127) - 63) / 71.f;
+        for (int mode = 0; mode < 2; mode++) {
+            TEST_ASSERT(ds4_gpu_begin_commands());
+            if (mode) TEST_ASSERT(ds4_gpu_m5_concurrent_begin());
+            for (int i = 0; i < 3; i++)
+                TEST_ASSERT(ds4_gpu_m5_matmul_q8_0_padded_tensor(out[mode][i], model, size, i * stride, E, ROWS, x, T));
+            if (mode) ds4_gpu_m5_concurrent_end();
+            TEST_ASSERT(ds4_gpu_end_commands());
+        }
+        for (int i = 0; i < 3; i++)
+            TEST_ASSERT(!memcmp(ds4_gpu_tensor_contents(out[0][i]), ds4_gpu_tensor_contents(out[1][i]), T * ROWS * sizeof(float)));
+    }
+    for (int mode = 0; mode < 2; mode++) for (int i = 0; i < 3; i++) ds4_gpu_tensor_free(out[mode][i]);
+    ds4_gpu_tensor_free(x); free(model);
+}
+
 static void test_metal_m5_cache_f16(int H) {
     /* At 32 rows, test one head pair and a full group of four.
      * One row uses split attention. Keep even the sparse walk above 256. */
@@ -8166,6 +8203,10 @@ int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--mistral5-quality-attention")) {
         TEST_ASSERT(ds4_gpu_init());
         test_metal_m5_pair_one_row_scratch();
+        return test_failures ? 1 : 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--mistral5-qkv-overlap")) {
+        test_metal_m5_qkv_overlap();
         return test_failures ? 1 : 0;
     }
     if (argc == 3 && !strcmp(argv[1], "--mistral5-snapshot")) return test_m5_snapshot(argv[2]);
