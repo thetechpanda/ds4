@@ -68128,8 +68128,9 @@ static int mistral5_session_save_payload(ds4_session *s, FILE *fp, char *err, si
         return 1;
     }
 #ifdef DS4_HAS_MISTRAL5_GPU
-    if (gpu_ok && ds4_gpu_synchronize() == 0) {
-        payload_set_err(err, errlen, "failed to synchronize accelerator before Mistral 5 snapshot");
+    if (gpu_ok && (s->m5_graph.pos != (uint32_t)s->checkpoint.len ||
+                   ds4_gpu_synchronize() == 0)) {
+        payload_set_err(err, errlen, "failed to capture Mistral 5 graph at checkpoint");
         return 1;
     }
 #endif
@@ -68369,6 +68370,9 @@ static int mistral5_session_load_payload(ds4_session *s, FILE *fp, const uint32_
         g->mtp_h_rows = 0;
     }
 #endif
+    free(s->checkpoint_images);
+    s->checkpoint_images = NULL;
+    s->checkpoint_image_count = 0;
     token_vec_free(&s->checkpoint);
     s->checkpoint = new_checkpoint;
     s->checkpoint_valid = true;
@@ -86268,22 +86272,27 @@ static int ds4_session_sync_internal(ds4_session *s, const ds4_tokens *prompt, c
                 s->m5_graph.vis_spans = NULL;
                 s->m5_graph.vis_span_count = 0;
                 snprintf(err, errlen, "interrupted");
-                s->checkpoint_valid = s->checkpoint.len > 0;
                 return DS4_SESSION_SYNC_INTERRUPTED;
             }
-            const uint32_t rem = (uint32_t)(prompt->len - i);
             const uint32_t cap = s->m5_graph.cap_tokens;
+            const uint32_t rem = (uint32_t)(prompt->len - i);
             uint32_t step = rem < cap ? rem : cap;
-            if (s->m5_graph.ssd_pair_R && rem >= cap + M5_SSD_PAIR_MIN && !s->sync_image_count &&
+            /* A resumed suffix must stop at the same absolute frontiers as a cold prefill. */
+            const uint32_t to_boundary = cap ? cap - (uint32_t)i % cap : rem;
+            if (step > to_boundary) step = to_boundary;
+            if (cap && (uint32_t)i % cap == 0 && s->m5_graph.ssd_pair_R &&
+                rem >= cap + M5_SSD_PAIR_MIN && !s->sync_image_count &&
                 !e->tp.active && !getenv("DS4_M5_CALIBRATE_DIR")) {
                 /* A short second chunk leaves too little work to hide next-layer reads. */
                 if (rem >= 2u * cap) step = 2u * cap;
                 else if (s->m5_graph.ssd_n_slots < 2u * DS4_N_EXPERT) step = rem;
             }
             const bool last = (i + (int)step == prompt->len);
+            const bool checkpoint = !s->sync_image_count && (s->progress || s->cancel);
+            const bool head = last || checkpoint;
             s->m5_argmax_valid = false;
             if (!m5_graph_forward_tokens(&s->m5_graph, &e->model, &e->weights,
-                                         prompt->v + i, step, false, last ? s->logits : NULL)) {
+                                         prompt->v + i, step, false, head ? s->logits : NULL)) {
                 s->m5_graph.vis_spans = NULL;
                 s->m5_graph.vis_span_count = 0;
                 s->checkpoint_valid = false;
@@ -86292,6 +86301,7 @@ static int ds4_session_sync_internal(ds4_session *s, const ds4_tokens *prompt, c
             }
             for (uint32_t j = 0; j < step; j++) token_vec_push(&s->checkpoint, prompt->v[i + (int)j]);
             i += (int)step;
+            s->checkpoint_valid = head && !s->sync_image_count;
             if (s->progress) s->progress(s->progress_ud, "prefill_chunk", i, prompt->len);
         }
         s->m5_graph.vis_spans = NULL;

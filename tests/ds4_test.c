@@ -636,6 +636,117 @@ static void test_m5_prefill_logits(ds4_session *live, ds4_session *reference,
     TEST_ASSERT(ds4_session_argmax(live) == ds4_session_argmax(reference));
 }
 
+typedef struct {
+    ds4_session *session;
+    ds4_session_payload_file payload;
+    int pos;
+    bool captured;
+} test_m5_scalar_checkpoint;
+
+static void test_m5_capture_scalar_checkpoint(void *ud, const char *event,
+                                               int current, int total) {
+    test_m5_scalar_checkpoint *p = ud;
+    if (!p || strcmp(event, "prefill_chunk") || current <= 0 || current >= total ||
+        p->captured) return;
+    p->captured = true;
+    p->pos = current;
+    char err[192] = {0};
+    int rc = ds4_session_stage_payload(p->session, &p->payload, err, sizeof(err));
+    if (rc) fprintf(stderr, "ds4-test: M5 scalar checkpoint at %d: %s\n", current, err);
+    TEST_ASSERT(rc == 0);
+}
+
+static bool test_m5_cancel_after_scalar_checkpoint(void *ud) {
+    const test_m5_scalar_checkpoint *p = ud;
+    return p && p->captured;
+}
+
+/* The single-session path resumes a prompt after a non-aligned frontier. A
+ * disk restart must reach the same absolute chunk boundary as the original
+ * prefill, and leave logits ready for exact continuation. */
+static int test_m5_scalar_checkpoint_restart(const char *path) {
+    enum { CTX = 128, MAX_TOKENS = 64 };
+    ds4_engine_options opt = {
+        .model_path = path,
+        .backend = DS4_BACKEND_METAL,
+        .context_size = CTX,
+        .prefill_chunk = 16,
+        .quality = false,
+    };
+    ds4_engine *e = NULL;
+    ds4_session *live = NULL, *reference = NULL, *restored = NULL;
+    test_m5_scalar_checkpoint capture = {0};
+    int ids[MAX_TOKENS];
+    ds4_tokens prompt = {.v = ids, .len = 0, .cap = MAX_TOKENS};
+    char err[256] = {0};
+    char *saved_batch = test_save_env("DS4_M5_PREFILL_BATCH");
+    setenv("DS4_M5_PREFILL_BATCH", "0", 1);
+
+    TEST_ASSERT(ds4_engine_open(&e, &opt) == 0);
+    if (!e) goto done;
+    TEST_ASSERT(ds4_engine_is_mistral5(e));
+    TEST_ASSERT(ds4_session_create(&live, e, CTX) == 0);
+    TEST_ASSERT(ds4_session_create(&reference, e, CTX) == 0);
+    TEST_ASSERT(ds4_session_create(&restored, e, CTX) == 0);
+    if (!live || !reference || !restored) goto done;
+
+    const int cap = ds4_session_prefill_cap(live);
+    TEST_ASSERT(cap == 16);
+    if (cap != 16 || 3 * cap + 1 > MAX_TOKENS) goto done;
+    for (int i = 0; i < 3 * cap + 1; i++) ids[i] = 65 + i % 23;
+    const int first_len = cap + 1;
+    prompt.len = first_len;
+    TEST_ASSERT(ds4_session_sync(live, &prompt, err, sizeof(err)) == 0);
+
+    prompt.len = 3 * cap + 1;
+    capture.session = live;
+    ds4_session_set_progress(live, test_m5_capture_scalar_checkpoint, &capture);
+    ds4_session_set_cancel(live, test_m5_cancel_after_scalar_checkpoint, &capture);
+    const int sync_rc = ds4_session_sync(live, &prompt, err, sizeof(err));
+    ds4_session_set_progress(live, NULL, NULL);
+    ds4_session_set_cancel(live, NULL, NULL);
+    TEST_ASSERT(sync_rc == DS4_SESSION_SYNC_INTERRUPTED);
+    TEST_ASSERT(capture.captured && capture.payload.path != NULL);
+    TEST_ASSERT(capture.pos == 2 * cap);
+    TEST_ASSERT(ds4_session_pos(live) == 2 * cap);
+    TEST_ASSERT(ds4_session_checkpoint_valid(live));
+    if (!capture.payload.path) goto done;
+
+    /* Match the resumed batch widths before comparing quantized logits. */
+    prompt.len = first_len;
+    TEST_ASSERT(ds4_session_sync(reference, &prompt, err, sizeof(err)) == 0);
+    prompt.len = capture.pos;
+    TEST_ASSERT(ds4_session_sync(reference, &prompt, err, sizeof(err)) == 0);
+    test_qwen_prefill_scores_equal(live, reference);
+
+    FILE *fp = fopen(capture.payload.path, "rb");
+    TEST_ASSERT(fp != NULL);
+    if (fp) {
+        TEST_ASSERT(ds4_session_load_payload(restored, fp, capture.payload.bytes,
+                                             err, sizeof(err)) == 0);
+        fclose(fp);
+        TEST_ASSERT(ds4_session_pos(restored) == capture.pos);
+        TEST_ASSERT(ds4_session_argmax(restored) == ds4_session_argmax(reference));
+        test_qwen_prefill_scores_equal(restored, reference);
+
+        prompt.len = 3 * cap + 1;
+        TEST_ASSERT(ds4_session_sync(restored, &prompt, err, sizeof(err)) == 0);
+        TEST_ASSERT(ds4_session_sync(live, &prompt, err, sizeof(err)) == 0);
+        TEST_ASSERT(ds4_session_sync(reference, &prompt, err, sizeof(err)) == 0);
+        test_qwen_prefill_scores_equal(restored, reference);
+        test_qwen_prefill_scores_equal(live, reference);
+    }
+done:
+    ds4_session_payload_file_free(&capture.payload);
+    ds4_session_free(restored);
+    ds4_session_free(reference);
+    ds4_session_free(live);
+    ds4_engine_close(e);
+    test_restore_env("DS4_M5_PREFILL_BATCH", saved_batch);
+    if (test_failures) fprintf(stderr, "Mistral 5 scalar checkpoint restart: %s\n", err);
+    return test_failures != 0;
+}
+
 static void test_m5_prefill_cancel_progress(void *ud, const char *event, int current, int total) {
     bool *cancel = ud;
     if (!strcmp(event, "prefill_chunk") && current == total) *cancel = true;
@@ -8210,6 +8321,8 @@ int main(int argc, char **argv) {
         return test_failures ? 1 : 0;
     }
     if (argc == 3 && !strcmp(argv[1], "--mistral5-snapshot")) return test_m5_snapshot(argv[2]);
+    if (argc == 3 && !strcmp(argv[1], "--mistral5-scalar-checkpoint"))
+        return test_m5_scalar_checkpoint_restart(argv[2]);
 #endif
     if (argc == 4 && (!strcmp(argv[1], "--ds41-render") ||
                       !strcmp(argv[1], "--ds41-render-anthropic"))) {
