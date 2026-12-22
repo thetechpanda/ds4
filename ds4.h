@@ -576,6 +576,21 @@ int ds4_sessions_eval_batch(ds4_decode_item *items, int count,
 int ds4_sessions_eval_batch_speculative_argmax(ds4_decode_item *items, int count,
                                                int (*accepted)[2], int *n_accepted,
                                                char *err, size_t errlen);
+/* A zero max_tokens requests ordinary decode. Positive values enable the
+ * session's speculative verifier with its own sampler state and output budget. */
+typedef struct {
+    int max_tokens;
+    int eos_token;
+    float temperature;
+    int top_k;
+    float top_p;
+    float min_p;
+    uint64_t *rng;
+} ds4_batch_sampling;
+int ds4_sessions_eval_mistral_batch(ds4_decode_item *items, int count,
+                                   const ds4_batch_sampling *sampling,
+                                   int (*accepted)[2], int *n_accepted,
+                                   char *err, size_t errlen);
 /* Advance one resumed prefill suffix and an independent decode batch as one
  * scheduling step. Unsupported combinations use the ordinary serialized
  * session operations. */

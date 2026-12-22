@@ -13490,42 +13490,35 @@ static void *decode_worker_main(void *arg) {
         char batch_err[160] = {0};
         const double batch_t0 = log_batches ? now_sec() : 0.0;
         pthread_mutex_lock(&s->inference_mu);
-        int rc = plain_count ? ds4_sessions_eval_batch(items, plain_count,
+        int rc;
+        if (ds4_engine_is_mistral5(s->engine)) {
+            ds4_batch_sampling *sampling = xmalloc((size_t)count * sizeof(*sampling));
+            memset(sampling, 0, (size_t)count * sizeof(*sampling));
+            for (int i = plain_count; i < count; i++) {
+                server_slot *slot = members[i];
+                sampling[i] = (ds4_batch_sampling){
+                    .max_tokens = slot->decode_mtp_max_tokens,
+                    .eos_token = slot->decode_mtp_eos_token,
+                    .temperature = slot->decode_mtp_temperature,
+                    .top_k = slot->decode_mtp_top_k,
+                    .top_p = slot->decode_mtp_top_p,
+                    .min_p = slot->decode_mtp_min_p,
+                    .rng = &slot->decode_mtp_rng,
+                };
+            }
+            rc = ds4_sessions_eval_mistral_batch(items, count, sampling,
+                    accepted, n_accepted, batch_err, sizeof(batch_err));
+            free(sampling);
+        } else {
+            rc = plain_count ? ds4_sessions_eval_batch(items, plain_count,
                                          batch_err, sizeof(batch_err)) : 0;
-        for (int i = 0; i < plain_count; i++) {
-            accepted[i][0] = items[i].token;
-            n_accepted[i] = 1;
-        }
-        if (rc == 0 && count > plain_count) {
-            if (s->mistral5_batch_mtp) {
-                /* Mistral owns one m5_graph per session. Keep its speculative
-                 * verify on that graph and preserve each request's sampler/RNG;
-                 * do not route it through the Qwen-only native batched verifier. */
-                for (int i = plain_count; rc == 0 && i < count; i++) {
-                    server_slot *slot = members[i];
-                    int n = ds4_session_eval_speculative(
-                            slot->session, items[i].token,
-                            slot->decode_mtp_max_tokens,
-                            slot->decode_mtp_eos_token,
-                            slot->decode_mtp_temperature,
-                            slot->decode_mtp_top_k,
-                            slot->decode_mtp_top_p,
-                            slot->decode_mtp_min_p,
-                            &slot->decode_mtp_rng,
-                            accepted[i], 2, batch_err, sizeof(batch_err));
-                    if (n <= 0) {
-                        if (n == 0 && !batch_err[0])
-                            snprintf(batch_err, sizeof(batch_err),
-                                     "Mistral 5 MTP returned no tokens");
-                        rc = 1;
-                    } else {
-                        n_accepted[i] = n;
-                    }
-                }
-            } else {
+            for (int i = 0; i < plain_count; i++) {
+                accepted[i][0] = items[i].token;
+                n_accepted[i] = 1;
+            }
+            if (rc == 0 && count > plain_count)
                 rc = ds4_sessions_eval_batch_speculative_argmax(items + plain_count, count - plain_count,
                         accepted + plain_count, n_accepted + plain_count, batch_err, sizeof(batch_err));
-            }
         }
         if (rc != 0)
             for (int i = 0; i < count; i++) ds4_session_invalidate(items[i].session);
@@ -16205,7 +16198,7 @@ int main(int argc, char **argv) {
                    server_decode_coalesce_us());
         if (s.mistral5_batch_mtp) {
             server_log(DS4_LOG_DEFAULT,
-                       "ds4-server: Mistral 5 MTP enabled in batched mode using per-session speculative verification");
+                       "ds4-server: Mistral 5 MTP enabled in batched mode (native resident Metal target verification where supported)");
         } else if (ds4_engine_mtp_draft_tokens(engine) > 1 && !s.qwen4_batch_mtp) {
             server_log(DS4_LOG_DEFAULT,
                        "ds4-server: MTP speculative decoding is disabled while native session batching is active");
