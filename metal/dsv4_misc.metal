@@ -4475,7 +4475,7 @@ kernel void kernel_glm_attention_indexed_batch_group2(
     }
 }
 
-template <bool assume_valid_rows, bool assume_valid_heads>
+template <bool assume_valid_rows, bool assume_valid_heads, bool rotated = false>
 static inline void glm_attention_indexed_batch_lora_group8_vec_body(
         constant ds4_metal_args_glm_attention_indexed_batch & args,
         device const char *q,
@@ -4664,7 +4664,7 @@ static inline void glm_attention_indexed_batch_lora_group8_vec_body(
     }
 }
 
-template <bool assume_valid_rows, bool assume_valid_heads, bool check_prefix = false>
+template <bool assume_valid_rows, bool assume_valid_heads, bool check_prefix = false, bool rotated = false>
 kernel void kernel_glm_attention_indexed_batch_lora_group8_vec_impl(
         constant ds4_metal_args_glm_attention_indexed_batch & args,
         device const char *q,
@@ -4699,7 +4699,7 @@ kernel void kernel_glm_attention_indexed_batch_lora_group8_vec_impl(
             return;
         }
     }
-    glm_attention_indexed_batch_lora_group8_vec_body<assume_valid_rows, assume_valid_heads>(
+    glm_attention_indexed_batch_lora_group8_vec_body<assume_valid_rows, assume_valid_heads, rotated>(
         args, q, qk_low, kv_lora_cache, k_rope_cache, selected, lora_out,
         scratch, tgpig, tid_u, lane_u, sg_u, active_rows);
 }
@@ -4718,6 +4718,10 @@ kernel_glm_attention_indexed_batch_lora_group8_vec_impl<true, false>;
 template [[host_name("kernel_glm_attention_indexed_batch_lora_group8_vec_valid_fullheads")]]
 kernel glm_attention_indexed_batch_lora_group8_vec_t
 kernel_glm_attention_indexed_batch_lora_group8_vec_impl<true, true>;
+
+template [[host_name("kernel_glm_attention_indexed_batch_lora_group8_vec_valid_rotated")]]
+kernel glm_attention_indexed_batch_lora_group8_vec_t
+kernel_glm_attention_indexed_batch_lora_group8_vec_impl<true, true, false, true>;
 
 template [[host_name("kernel_glm_attention_indexed_batch_lora_group8_vec_prefix_fullheads")]]
 kernel glm_attention_indexed_batch_lora_group8_vec_t
