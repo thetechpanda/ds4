@@ -129,6 +129,13 @@ of 128 MiB and a maximum of 1 GiB. Live prefix reuse still works if images
 fall out of this cache. For streaming V4.1 requests the server sends
 keepalives between images during long encoding runs.
 
+Requests over the image limit fail by default; agent loops that accumulate
+a screenshot per tool round can instead set the environment variable
+`DS4_VISION_KEEP_IMAGES=N` (1 <= N <= 1024) to opt into
+auto-reduction: the server keeps the last N images of the history and serves
+the request, replacing each dropped image sentinel in the transcript with a
+fixed text note.
+
 ## Disk KV cache
 
 Disk caching saves useful prefixes across slot reuse and server restarts:
