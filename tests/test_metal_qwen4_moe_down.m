@@ -59,8 +59,7 @@ static NSString *production_source(NSString *repo, NSString *override) {
     [s appendString:between(m,@"static constant uchar ds4_metal_ksigns_iq2xs[128]",@"#define kmask_iq2xs")];
     [s appendString:between(q,@"constant bool qwen4_expert_addresses ",@"/* --- small multi-output GEMV")];
     [s appendString:between(q,@"constant uint qwen4_mv_type ",@"/* mid[t][s][r] =")];
-    [s appendString:kernel_source(q, @"kernel void kernel_qwen4_moe_down(")];
-    [s appendString:kernel_source(q, @"kernel void kernel_qwen4_moe_down_q2k(")];
+    [s appendString:between(q,@"/* part[t][s][r] = down_row",@"/* MXFP4 routed down rows")];
     return s;
 }
 static uint64_t source_hash(NSString *s) {

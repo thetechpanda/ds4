@@ -45,10 +45,11 @@ static NSString *read_source(NSString *path) {
     return s;
 }
 static NSString *between(NSString *s, NSString *begin, NSString *end) {
-    if ([s componentsSeparatedByString:begin].count != 2 ||
-        [s componentsSeparatedByString:end].count != 2) fail(@"source anchor missing/nonunique");
-    NSRange a = [s rangeOfString:begin], b = [s rangeOfString:end];
-    if (b.location <= a.location) fail(@"invalid source range");
+    if ([s componentsSeparatedByString:begin].count != 2) fail(@"source anchor missing/nonunique");
+    NSRange a = [s rangeOfString:begin];
+    const NSUInteger next = NSMaxRange(a);
+    NSRange b = [s rangeOfString:end options:0 range:NSMakeRange(next, s.length - next)];
+    if (b.location == NSNotFound) fail(@"invalid source range");
     return [s substringWithRange:NSMakeRange(a.location, b.location - a.location)];
 }
 static NSString *production_source(NSString *repo, NSString *qwenPath) {
