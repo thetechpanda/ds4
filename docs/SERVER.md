@@ -149,11 +149,17 @@ batch and lets prefill take over. Exclusive lets decode run during gaps
 when no prefill is ready, and the next ready slice keeps its priority.
 Set `DS4_SCHEDULER=polite` to give a waiting
 prefill priority as soon as the current decode batch finishes. Decode
-resumes once the prefill group drains. Long prefills can create gaps in
-a token stream. Decode progress and batch-summary tokens-per-second
-figures are wall-clock: they include prefill pauses. Every `decode batches`
-line reports the in-window prefill-pause seconds as `paused_s`; while
-decode is parked for a prefill phase the summary emits a zero-batch line
+resumes once the prefill group drains. While decodes are active, the
+prefill quantum is capped by `DS4_ACTIVE_DECODE_PREFILL_QUANTUM`
+(default 1024, accepted 256-4096), and each prefill chunk yields the
+model to the decode worker for `DS4_PREFILL_DECODE_GRACE_MS` (default
+250, accepted 0-1000; 0 disables the yield), released early if every
+active decode finishes. With no active decodes the engine's own prefill
+cap applies. Long prefills can create bounded gaps in a token stream.
+Decode progress and batch-summary tokens-per-second figures are
+wall-clock: they include prefill pauses. Every `decode batches` line
+reports the in-window prefill-pause seconds as `paused_s`; while decode
+is parked for a prefill phase the summary emits a zero-batch line
 (`decode batches requests=[] batches=0 paused_s=X.XXX`) at most once per
 second covering the parked interval. Prefill progress lines are emitted
 during long chunks at regular intervals, at most one per 512 tokens, not
