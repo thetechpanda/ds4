@@ -88888,6 +88888,11 @@ static bool ds4_sessions_eval_batch_metal_supported(
         getenv("DS4_METAL_DECODE_STAGE_PROFILE") != NULL) {
         return false;
     }
+    /* Mistral sessions own m5_graph, not the generic ds4_gpu_graph.  There is
+     * no native multi-session Mistral evaluator here; let the caller use its
+     * per-session evaluator instead of sending a zeroed generic graph through
+     * metal_graph_encode_token_raw_swa (raw_cap == 0). */
+    if (ds4_model_is_mistral5()) return false;
 #if defined(__APPLE__)
     if (DS4_MODEL_FAMILY == DS4_MODEL_FAMILY_DEEPSEEK41)
         return ds41_sessions_batch_supported(items, count, e);
