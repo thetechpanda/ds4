@@ -1201,6 +1201,16 @@ tests/test_qwen4_ngrams.o: tests/test_qwen4_ngrams.c ds4.c ds4.h
 tests/test_qwen4_ngrams: tests/test_qwen4_ngrams.o $(filter-out ds4_cpu.o,$(CPU_CORE_OBJS))
 	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -o $@ $^ $(LDLIBS)
 
+tests/test_chat_markers.o: tests/test_chat_markers.c tests/vocab_fixture.h ds4.c ds4.h ds4_kvstore.h
+	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -Wno-unused-function -DDS4_NO_GPU -I. -c -o $@ $<
+
+tests/test_chat_markers: tests/test_chat_markers.o ds4_kvstore.o rax.o $(filter-out ds4_cpu.o,$(CPU_CORE_OBJS))
+	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -o $@ $^ $(METAL_LDLIBS)
+
+.PHONY: test-chat-markers
+test-chat-markers: tests/test_chat_markers
+	./tests/test_chat_markers
+
 .PHONY: test-qwen4-ngrams
 test-qwen4-ngrams: tests/test_qwen4_ngrams
 	./tests/test_qwen4_ngrams
@@ -1554,6 +1564,7 @@ test: ds4_test ds4_agent_test ds4-eval q4k-dot-test mxfp4-dot-test test-session-
 	./tests/test_gpu_args
 	./tests/test_gpu_args_cli.sh
 	./tests/test_prompt_prefix
+	./tests/test_chat_markers
 	./tests/test_sampling
 	./tests/test_deepseek4_vision_image
 	./tests/test_image_decode
@@ -1620,6 +1631,7 @@ clean:
 	rm -f tests/test_mmvq_cuda tests/test_mmvq_rocm
 	rm -f tests/test_qwen4_ngrams
 	rm -f tests/test_qwen4_memory tests/test_qwen4_mtp_policy tests/test_qwen4_ssd_experts
+	rm -f tests/test_chat_markers
 	rm -f tests/test_qwen4_ngram_state
 	rm -f tests/test_qwen4_mtp_prefill
 	rm -f tests/test_qwen4_generation

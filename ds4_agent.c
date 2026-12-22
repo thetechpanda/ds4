@@ -1650,10 +1650,14 @@ static void agent_append_system_prompt(ds4_engine *engine, ds4_tokens *tokens,
         free(tools_prompt);
         return;
     }
-    if (agent_syntax_is_xml_tool_call(agent_tool_syntax_for_engine(engine)))
+    /* Qwen only: GLM's tool prompt is control text and must be tokenized
+     * below, not appended as plain system content. */
+    if (agent_tool_syntax_for_engine(engine) == AGENT_TOOL_SYNTAX_QWEN)
         ds4_chat_append_message(engine, tokens, "system", tools_prompt);
     else {
-        if (ds4_engine_is_deepseek41(engine))
+        /* GLM's tool prompt is control text too: its <tool_call>/<arg_key>
+         * examples must become the dedicated tokens. */
+        if (ds4_engine_is_deepseek41(engine) || ds4_engine_is_glm_dsa(engine))
             ds4_chat_append_message(engine, tokens, "system", "");
         ds4_tokenize_rendered_chat(engine, tools_prompt, tokens);
     }
@@ -1712,6 +1716,9 @@ static void agent_worker_maybe_append_system_prompt_reminder(agent_worker *w) {
     if (ds4_engine_is_mistral5(w->engine) ||
         agent_tool_syntax_for_engine(w->engine) == AGENT_TOOL_SYNTAX_QWEN) {
         ds4_chat_append_message(w->engine, &w->transcript, "system", reminder);
+    } else if (agent_tool_syntax_for_engine(w->engine) == AGENT_TOOL_SYNTAX_GLM) {
+        ds4_chat_append_message(w->engine, &w->transcript, "system", "");
+        ds4_tokenize_rendered_chat(w->engine, reminder, &w->transcript);
     } else {
         ds4_tokenize_rendered_chat(w->engine, reminder, &w->transcript);
     }

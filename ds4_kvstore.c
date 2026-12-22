@@ -660,15 +660,8 @@ void ds4_kvstore_close(ds4_kvstore *kc) {
 char *ds4_kvstore_render_tokens_text(ds4_engine *engine,
                                      const ds4_tokens *tokens,
                                      size_t *out_len) {
-    kv_buf b = {0};
-    for (int i = 0; i < tokens->len; i++) {
-        size_t len = 0;
-        char *piece = ds4_token_text(engine, tokens->v[i], &len);
-        kv_buf_append(&b, piece, len);
-        free(piece);
-    }
-    if (out_len) *out_len = b.len;
-    return kv_buf_take(&b);
+    /* Same form the server renders prompts in, so the byte keys agree. */
+    return ds4_tokens_render_chat_text(engine, tokens, out_len);
 }
 
 bool ds4_kvstore_byte_prefix_match(const char *text, size_t text_len,
@@ -1198,7 +1191,12 @@ int ds4_kvstore_try_load_text(ds4_kvstore *kc,
     const size_t prompt_bytes = strlen(prompt_text);
     int idx = ds4_kvstore_find_text_prefix(kc, prompt_text, model_id, quant_bits,
                                            ds4_session_ctx(session));
-    if (idx < 0) return 0;
+    if (idx < 0) {
+        kv_logf(kc, DS4_KVSTORE_LOG_DEBUG,
+                "%s: kv cache text lookup miss prompt_bytes=%zu entries=%d",
+                kv_log_name(kc), prompt_bytes, kc->len);
+        return 0;
+    }
 
     ds4_kvstore_entry e = kc->entry[idx];
     char *path = kv_xstrdup(e.path);
