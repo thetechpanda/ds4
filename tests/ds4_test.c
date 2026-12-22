@@ -619,6 +619,139 @@ done:
     ds4_engine_close(e);
     return test_failures != 0;
 }
+
+static void test_m5_prefill_logits(ds4_session *live, ds4_session *reference,
+                                   float *scratch, int vocab, bool quality) {
+    TEST_ASSERT(ds4_session_pos(live) == ds4_session_pos(reference));
+    TEST_ASSERT(ds4_session_copy_logits(live, scratch, vocab) == vocab);
+    TEST_ASSERT(ds4_session_copy_logits(reference, scratch + vocab, vocab) == vocab);
+    float worst = 0.0f;
+    for (int i = 0; i < vocab; i++) {
+        float diff = fabsf(scratch[i] - scratch[vocab + i]);
+        TEST_ASSERT(isfinite(diff));
+        if (diff > worst) worst = diff;
+    }
+    fprintf(stderr, "Mistral 5 packed prefill logits pos=%d max_diff=%.6g\n", ds4_session_pos(live), worst);
+    TEST_ASSERT(worst < (quality ? 1e-4f : 2e-3f));
+    TEST_ASSERT(ds4_session_argmax(live) == ds4_session_argmax(reference));
+}
+
+static void test_m5_prefill_cancel_progress(void *ud, const char *event, int current, int total) {
+    bool *cancel = ud;
+    if (!strcmp(event, "prefill_chunk") && current == total) *cancel = true;
+}
+
+static bool test_m5_prefill_cancelled(void *ud) { return *(bool *)ud; }
+
+static int test_m5_native_prefill(const char *path, bool quality) {
+    enum { CTX = 128, CAP = 64, MEMBERS = 2 };
+    ds4_engine_options opt = {.model_path = path, .backend = DS4_BACKEND_METAL,
+        .context_size = CTX, .prefill_chunk = CAP, .quality = quality, .glm_mtp = true};
+    ds4_engine *e = NULL;
+    ds4_session *live[MEMBERS] = {0}, *reference[MEMBERS] = {0};
+    float *scratch = NULL;
+    bool cancel = false;
+    char err[256] = {0};
+    int ids[MEMBERS][CAP];
+    ds4_tokens prompts[MEMBERS];
+    ds4_prefill_item items[MEMBERS];
+    uint64_t rng[MEMBERS] = {1, 2};
+    ds4_batch_sampling sampling[MEMBERS] = {
+        {.max_tokens = 2, .rng = &rng[0]}, {.max_tokens = 2, .rng = &rng[1]}
+    };
+    TEST_ASSERT(ds4_engine_open(&e, &opt) == 0);
+    if (!e) goto done;
+    int vocab = ds4_engine_vocab_size(e);
+    scratch = malloc((size_t)2 * vocab * sizeof(*scratch));
+    TEST_ASSERT(scratch != NULL);
+    if (!scratch) goto done;
+    for (int i = 0; i < MEMBERS; i++) {
+        TEST_ASSERT(ds4_session_create(&live[i], e, CTX) == 0);
+        TEST_ASSERT(ds4_session_create(&reference[i], e, CTX) == 0);
+        if (!live[i] || !reference[i]) goto done;
+        for (int j = 0; j < CAP; j++) ids[i][j] = 65 + (i * 19 + j * 11) % 91;
+        prompts[i] = (ds4_tokens){.v = ids[i], .len = i ? 29 : 17, .cap = CAP};
+        items[i] = (ds4_prefill_item){live[i], &prompts[i]};
+    }
+    /* Cold unequal widths exercise multirow mixer, then a continued pair
+     * uses one small and one wide suffix. All sessions own independent KV. */
+    for (int cycle = 0; cycle < 2 && !test_failures; cycle++) {
+        if (cycle) {
+            prompts[0].len += 3;
+            prompts[1].len += 19;
+        }
+        for (int i = 0; i < MEMBERS; i++)
+            TEST_ASSERT(ds4_session_sync(reference[i], &prompts[i], err, sizeof(err)) == 0);
+        TEST_ASSERT(ds4_sessions_prefill_mistral_batch(items, MEMBERS, err, sizeof(err)) == 0);
+        if (test_failures) goto done;
+        for (int i = 0; i < MEMBERS; i++) test_m5_prefill_logits(live[i], reference[i], scratch, vocab, quality);
+    }
+    ds4_prefill_item duplicate[MEMBERS] = {items[0], items[0]};
+    TEST_ASSERT(ds4_sessions_prefill_mistral_batch(duplicate, MEMBERS, err, sizeof(err)) == DS4_PREFILL_BATCH_UNSUPPORTED);
+    for (int i = 0; i < MEMBERS; i++) TEST_ASSERT(ds4_session_pos(live[i]) == prompts[i].len);
+
+    /* Cancellation must leave both checkpoints intact. Cancellation from the completed chunk callback
+     * applies at the next boundary, after both members are committed. */
+    ds4_session_set_progress(live[0], test_m5_prefill_cancel_progress, &cancel);
+    ds4_session_set_cancel(live[0], test_m5_prefill_cancelled, &cancel);
+    prompts[0].len++;
+    prompts[1].len += 2;
+    TEST_ASSERT(ds4_sessions_prefill_mistral_batch(items, MEMBERS, err, sizeof(err)) == 0);
+    TEST_ASSERT(cancel);
+    prompts[0].len++;
+    prompts[1].len++;
+    TEST_ASSERT(ds4_sessions_prefill_mistral_batch(items, MEMBERS, err, sizeof(err)) == DS4_SESSION_SYNC_INTERRUPTED);
+    for (int i = 0; i < MEMBERS; i++) TEST_ASSERT(ds4_session_pos(live[i]) == prompts[i].len - 1);
+    ds4_session_set_progress(live[0], NULL, NULL);
+    ds4_session_set_cancel(live[0], NULL, NULL);
+    TEST_ASSERT(ds4_sessions_prefill_mistral_batch(items, MEMBERS, err, sizeof(err)) == 0);
+    for (int i = 0; i < MEMBERS; i++) {
+        TEST_ASSERT(ds4_session_sync(reference[i], &prompts[i], err, sizeof(err)) == 0);
+        test_m5_prefill_logits(live[i], reference[i], scratch, vocab, quality);
+    }
+    if (test_failures) goto done;
+
+    /* Rebuild a divergent prompt while another session extends its prefix. */
+    ids[0][0] = 63;
+    prompts[0].len = 11;
+    prompts[1].len++;
+    TEST_ASSERT(ds4_sessions_prefill_mistral_batch(items, MEMBERS, err, sizeof(err)) == 0);
+    for (int i = 0; i < MEMBERS; i++) {
+        TEST_ASSERT(ds4_session_sync(reference[i], &prompts[i], err, sizeof(err)) == 0);
+        test_m5_prefill_logits(live[i], reference[i], scratch, vocab, quality);
+    }
+    if (test_failures) goto done;
+
+    /* Verify the packed final hidden rows and MTP rollback by running a
+     * speculative decode batch on both the packed and serial prefill states. */
+    for (int step = 0; step < 3 && !test_failures; step++) {
+        ds4_decode_item a[MEMBERS], b[MEMBERS];
+        int accepted[MEMBERS][2] = {{0}}, expected[MEMBERS][2] = {{0}};
+        int n[MEMBERS] = {0}, m[MEMBERS] = {0};
+        for (int i = 0; i < MEMBERS; i++) {
+            int token = ds4_session_argmax(reference[i]);
+            a[i] = (ds4_decode_item){live[i], token};
+            b[i] = (ds4_decode_item){reference[i], token};
+        }
+        TEST_ASSERT(ds4_sessions_eval_mistral_batch(a, MEMBERS, sampling, accepted, n, err, sizeof(err)) == 0);
+        TEST_ASSERT(ds4_sessions_eval_mistral_batch(b, MEMBERS, sampling, expected, m, err, sizeof(err)) == 0);
+        for (int i = 0; i < MEMBERS; i++) {
+            TEST_ASSERT(n[i] == m[i] && n[i] >= 1 && n[i] <= 2);
+            if (n[i] >= 1 && n[i] <= 2) TEST_ASSERT(!memcmp(accepted[i], expected[i], (size_t)n[i] * sizeof(int)));
+            test_m5_prefill_logits(live[i], reference[i], scratch, vocab, quality);
+        }
+    }
+done:
+    if (test_failures) fprintf(stderr, "Mistral 5 native prefill: %s\n", err);
+    for (int i = 0; i < MEMBERS; i++) {
+        ds4_session_free(live[i]);
+        ds4_session_free(reference[i]);
+    }
+    free(scratch);
+    ds4_engine_close(e);
+    return test_failures != 0;
+}
+
 #endif
 
 static void test_session_snapshot_roundtrip(void) {
@@ -8057,6 +8190,8 @@ int main(int argc, char **argv) {
 #if defined(__APPLE__) && !defined(DS4_NO_GPU)
     if (argc == 3 && !strcmp(argv[1], "--mistral5-kv-growth")) return test_m5_kv_growth(argv[2], false);
     if (argc == 3 && !strcmp(argv[1], "--mistral5-kv-growth-quality")) return test_m5_kv_growth(argv[2], true);
+    if (argc == 3 && !strcmp(argv[1], "--mistral5-native-prefill")) return test_m5_native_prefill(argv[2], false);
+    if (argc == 3 && !strcmp(argv[1], "--mistral5-native-prefill-quality")) return test_m5_native_prefill(argv[2], true);
 #endif
     bool run_all = argc == 1;
     bool selected[sizeof(test_entries) / sizeof(test_entries[0])] = {0};
