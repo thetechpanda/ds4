@@ -74734,6 +74734,17 @@ static bool m5_graph_dense_mm(ds4_gpu_tensor *out, const ds4_model *m, const ds4
                                               w->type, T, (uint32_t)in_dim, (uint32_t)out_dim);
             break;
         }
+        /* Batches: the per-row matvec, reading each weight block once per
+         * 8 rows (bit-identical). DS4_M5_F32_TOK=0 disables it. */
+        {
+            static int f32_tok = -1;
+            if (f32_tok < 0) f32_tok = !(getenv("DS4_M5_F32_TOK") && getenv("DS4_M5_F32_TOK")[0] == '0');
+            if (f32_tok && T > 8u &&
+                ds4_gpu_m5_matmul_f32_tok_tensor(out, m->map, m->size, w->abs_offset, in_dim, out_dim, x, T)) {
+                rc = 1;
+                break;
+            }
+        }
 #endif
         rc = ds4_gpu_matmul_f32_tensor(out, m->map, m->size, w->abs_offset, in_dim, out_dim, x, T);
         break;
