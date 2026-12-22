@@ -11,12 +11,21 @@
     if (!strcmp(hr.method, "GET") && !strcmp(hr.path, "/dashboard/stats")) {
         int running = 0;
         unsigned long long waiting = 0;
+        bool gate_enabled = false;
+        int gate_limit = 0, gate_in_flight = 0, gate_waiting = 0;
+        int gate_rejected = 0, gate_max_wait_ms = 0;
         pthread_mutex_lock(&s->mu);
         for (const job *j = s->head; j; j = j->next) waiting++;
         if (s->batched_mode) {
             for (int i = 0; i < s->slot_count; i++) running += s->slots[i].busy;
         }
         const unsigned long long submitted = s->request_seq;
+        gate_enabled = s->gate_enabled;
+        gate_limit = s->gate_limit;
+        gate_in_flight = s->gate_in_flight;
+        gate_waiting = s->gate_waiting;
+        gate_rejected = s->gate_rejected;
+        gate_max_wait_ms = s->gate_max_wait_ms;
         pthread_mutex_unlock(&s->mu);
 
         buf stats = {0}, slots = {0};
@@ -104,6 +113,15 @@
                    waiting, submitted, decoding, s->batched_mode ? "true" : "false",
                    sampled_at, (unsigned long long)pp_total, (unsigned long long)tg_total,
                    (unsigned long long)now.pp, (unsigned long long)now.tg);
+        /* Gate counters are live fields only while the gate is enabled; when
+         * disabled the keys are absent, not zero. */
+        if (gate_enabled) {
+            dashboard_number(&stats, "gate_limit", gate_limit, true);
+            dashboard_number(&stats, "gate_in_flight", gate_in_flight, true);
+            dashboard_number(&stats, "gate_waiting", gate_waiting, true);
+            dashboard_number(&stats, "gate_rejected", gate_rejected, true);
+            dashboard_number(&stats, "gate_max_wait_ms", gate_max_wait_ms, true);
+        }
         /* KV storage: the store path, budget, in-memory index snapshot, and
          * cumulative activity counters. When the store is unconfigured only
          * kv_enabled:false is emitted (the other keys are absent, not zero,
