@@ -150,8 +150,14 @@ when no prefill is ready, and the next ready slice keeps its priority.
 Set `DS4_SCHEDULER=polite` to give a waiting
 prefill priority as soon as the current decode batch finishes. Decode
 resumes once the prefill group drains. Long prefills can create gaps in
-a token stream. Decode progress logs exclude these pauses from their
-tokens-per-second figures and elapsed decode time.
+a token stream. Decode progress and batch-summary tokens-per-second
+figures are wall-clock: they include prefill pauses. Every `decode batches`
+line reports the in-window prefill-pause seconds as `paused_s`; while
+decode is parked for a prefill phase the summary emits a zero-batch line
+(`decode batches requests=[] batches=0 paused_s=X.XXX`) at most once per
+second covering the parked interval. Prefill progress lines are emitted
+during long chunks at regular intervals, at most one per 512 tokens, not
+only at chunk completion.
 
 With `--batched-session`, `DS4_CONCURRENT_TG` defaults to four sessions
 per decode batch. When the cap is below the resident slot count,
@@ -195,7 +201,8 @@ Batched server logs use `req=N` for the request and `slot=N` for its
 resident session. The request ID also identifies the request in `--trace`.
 Queue messages show whether it is waiting for a slot or a prefill turn.
 Set `DS4_SERVER_BATCH_LOG=1` for a once-per-second decode summary with
-request IDs, batch count, maximum batch size, and average batch time.
+request IDs, batch count, maximum batch size, average batch time, and the
+in-window prefill-pause seconds (`paused_s`).
 An unset or empty value disables batch logging. When enabled, failed
 batches are logged immediately.
 
