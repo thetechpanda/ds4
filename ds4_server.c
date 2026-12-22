@@ -486,6 +486,7 @@ static bool json_content_replace(const char **p, char **dst) {
 typedef enum {
     REQ_CHAT,
     REQ_COMPLETION,
+    REQ_EMBEDDING,
 } req_kind;
 
 typedef enum {
@@ -650,6 +651,11 @@ typedef struct {
     size_t image_count;
     char *model;
     bool model_from_request;
+    char **embedding_inputs;
+    int embedding_input_count;
+    /* True when the client asked for OpenAI's base64 encoding form; false
+     * for the default float-array form. */
+    bool embedding_base64;
     stop_list stops;
     char *raw_body;
     char *prompt_text;
@@ -868,6 +874,8 @@ static bool request_validate_ignore_eos(const request *r,
 
 static void request_free(request *r) {
     ds4_tokens_free(&r->prompt);
+    for (int i = 0; i < r->embedding_input_count; i++) free(r->embedding_inputs[i]);
+    free(r->embedding_inputs);
     for (size_t i = 0; i < r->image_count; i++)
         ds4_vision_embedding_free(&r->images[i].embedding);
     free(r->images);
@@ -890,9 +898,6 @@ static void request_free(request *r) {
     memset(r, 0, sizeof(*r));
 }
 
-/* A Mistral control marker is meaningful only when it came from one atomic
- * Tekken control token. The caller checks the sampled token ID before calling
- * this helper; byte offsets remain valid when the output buffer grows. */
 static void mistral_note_control(mistral_output *m, const char *piece,
                                  size_t pos, bool thinking) {
     if (!pos && !strcmp(piece, "[THINK]")) m->opened = true;
@@ -917,6 +922,127 @@ static void mistral_output_truncate(mistral_output *m, size_t len) {
     if (m->think_end > len) m->think_end = 0;
     while (m->calls.len && m->calls.v[m->calls.len - 1] >= len)
         m->calls.len--;
+}
+
+
+#define DS4_EMBEDDING_MAX_BATCH 64
+#define DS4_EMBEDDING_DEFAULT_INPUT_CAP 8192
+
+static bool parse_embedding_input_cap(const char *value, int *cap) {
+    *cap = DS4_EMBEDDING_DEFAULT_INPUT_CAP;
+    if (!value) return true;
+    if (!value[0]) return false;
+    for (const char *p = value; *p; p++)
+        if (*p < '0' || *p > '9') return false;
+    errno = 0;
+    char *end = NULL;
+    long n = strtol(value, &end, 10);
+    if (errno == ERANGE || *end || n < 1 || n > INT_MAX) return false;
+    *cap = (int)n;
+    return true;
+}
+
+static bool embedding_input_fits(int tokens, int cap, int ctx) {
+    return tokens > 0 && tokens <= cap && tokens <= ctx;
+}
+
+static bool parse_embedding_input(const char **p, request *r) {
+    json_ws(p);
+    if (**p == '"') {
+        char *input = NULL;
+        if (!json_string(p, &input) || !input || !input[0]) {
+            free(input);
+            return false;
+        }
+        r->embedding_inputs = xmalloc(sizeof(*r->embedding_inputs));
+        r->embedding_inputs[0] = input;
+        r->embedding_input_count = 1;
+        return true;
+    }
+    if (**p != '[') return false;
+    (*p)++;
+    json_ws(p);
+    while (**p != ']') {
+        if (r->embedding_input_count == DS4_EMBEDDING_MAX_BATCH) return false;
+        char *input = NULL;
+        if (!json_string(p, &input) || !input || !input[0]) {
+            free(input);
+            return false;
+        }
+        r->embedding_inputs = xrealloc(r->embedding_inputs,
+            (size_t)(r->embedding_input_count + 1) * sizeof(*r->embedding_inputs));
+        r->embedding_inputs[r->embedding_input_count++] = input;
+        json_ws(p);
+        if (**p == ']') break;
+        if (**p != ',') return false;
+        (*p)++;
+        json_ws(p);
+        if (**p == ']') return false;
+    }
+    if (**p != ']' || r->embedding_input_count == 0) return false;
+    (*p)++;
+    return true;
+}
+
+static bool parse_embedding_request(const char *body, const char *model_id,
+                                    request *r, char *err, size_t errlen) {
+    request_init(r, REQ_EMBEDDING, 0);
+    free(r->model);
+    r->model = xstrdup(model_id);
+    bool have_input = false, have_model = false, have_format = false;
+    const char *p = body;
+    json_ws(&p);
+    if (*p++ != '{') goto malformed;
+    json_ws(&p);
+    while (*p != '}') {
+        char *key = NULL;
+        if (!json_string(&p, &key)) goto malformed;
+        json_ws(&p);
+        if (*p != ':') { free(key); goto malformed; }
+        p++;
+        bool ok = true;
+        if (!strcmp(key, "input")) {
+            ok = !have_input && parse_embedding_input(&p, r);
+            have_input = true;
+        } else if (!strcmp(key, "model")) {
+            char *value = NULL;
+            ok = !have_model && json_string(&p, &value) &&
+                 value && !strcmp(value, model_id);
+            have_model = true;
+            free(value);
+            if (!ok) snprintf(err, errlen, "unknown embedding model");
+        } else if (!strcmp(key, "encoding_format")) {
+            char *value = NULL;
+            ok = !have_format && json_string(&p, &value) &&
+                 value && (!strcmp(value, "float") || !strcmp(value, "base64"));
+            if (ok && value && !strcmp(value, "base64")) r->embedding_base64 = true;
+            have_format = true;
+            free(value);
+            if (!ok) snprintf(err, errlen, "only float encoding_format is supported");
+        } else if (!strcmp(key, "dimensions")) {
+            ok = false;
+            snprintf(err, errlen, "dimensions cannot be changed for this model");
+        } else {
+            ok = json_skip_value(&p);
+        }
+        free(key);
+        if (!ok) goto malformed;
+        json_ws(&p);
+        if (*p == '}') break;
+        if (*p++ != ',') goto malformed;
+        json_ws(&p);
+        if (*p == '}') goto malformed;
+    }
+    if (*p++ != '}') goto malformed;
+    json_ws(&p);
+    if (*p || !have_input) goto malformed;
+    r->model_from_request = true;
+    return true;
+malformed:
+    if (!err[0]) snprintf(err, errlen, "invalid embedding request: expected nonempty input string or array (up to %d)",
+                          DS4_EMBEDDING_MAX_BATCH);
+    request_free(r);
+    return false;
 }
 
 static ds4_think_mode think_mode_from_enabled(bool enabled, ds4_think_mode effort) {
@@ -7499,6 +7625,7 @@ static bool http_response(int fd, bool enable_cors, int code, const char *type, 
                          code == 400 ? "Bad Request" :
                          code == 404 ? "Not Found" :
                          code == 409 ? "Conflict" :
+                         code == 503 ? "Service Unavailable" :
                          code == 500 ? "Internal Server Error" : "Error";
     const size_t body_len = body ? strlen(body) : 0;
     buf h = {0};
@@ -10834,6 +10961,26 @@ static void id_list_push_unique(stop_list *ids, const char *id);
 
 struct server {
     ds4_engine *engine;
+    bool embeddings_disabled;
+    char embedding_model_id[160];
+    char embedding_mode[96];
+    char embedding_hash_error[256];
+    char *embedding_model_path;
+    pthread_mutex_t embedding_mu;
+    pthread_t embedding_thread;
+    bool embedding_thread_started;
+    bool embedding_hash_cancel;
+    int embedding_input_cap; /* Per-input token cap, read at startup. */
+    int embedding_hash_status; /* 0: pending, 1: ready, -1: failed */
+    pthread_mutex_t embedding_metrics_mu;
+    pthread_t embedding_metrics_thread;
+    bool embedding_metrics_thread_started;
+    bool embedding_metrics_stop;
+    uint64_t embedding_completed;
+    uint64_t embedding_succeeded;
+    uint64_t embedding_vectors;
+    uint64_t embedding_tokens;
+    uint64_t embedding_active;
     ds4_tp *tp_leader;
     server_slot *slots;
     int slot_count;
@@ -10879,6 +11026,109 @@ struct server {
     pthread_mutex_t trace_mu;
     uint64_t trace_seq;
 };
+
+static bool server_embedding_id_snapshot(server *s, char out[160]) {
+    if (s->embeddings_disabled) return false;
+    pthread_mutex_lock(&s->embedding_mu);
+    bool ready = s->embedding_hash_status == 1;
+    if (ready) snprintf(out, 160, "%s", s->embedding_model_id);
+    pthread_mutex_unlock(&s->embedding_mu);
+    return ready;
+}
+
+static int server_embedding_hash_cancelled(void *ctx) {
+    server *s = ctx;
+    return __atomic_load_n(&s->embedding_hash_cancel, __ATOMIC_RELAXED) ||
+           g_stop_requested;
+}
+
+static void *server_embedding_hash_main(void *ctx) {
+    server *s = ctx;
+    uint8_t digest[32];
+    char error[256] = "";
+    bool ok = ds4_sha256_file_cancellable(s->embedding_model_path, digest,
+                                           error, sizeof(error),
+                                           server_embedding_hash_cancelled, s);
+    char id[160] = "";
+    if (ok) {
+        char hex[65];
+        for (size_t i = 0; i < sizeof(digest); i++)
+            snprintf(hex + i * 2, sizeof(hex) - i * 2, "%02x", digest[i]);
+        snprintf(id, sizeof(id), "ds4-token-mean-v1-%s_%s", hex, s->embedding_mode);
+    }
+    pthread_mutex_lock(&s->embedding_mu);
+    if (ok) {
+        snprintf(s->embedding_model_id, sizeof(s->embedding_model_id), "%s", id);
+        s->embedding_hash_status = 1;
+    } else {
+        snprintf(s->embedding_hash_error, sizeof(s->embedding_hash_error), "%s", error);
+        s->embedding_hash_status = -1;
+    }
+    pthread_mutex_unlock(&s->embedding_mu);
+    if (ok)
+        server_log(DS4_LOG_DEFAULT, "ds4-server: embedding model %s (%s)", id, s->embedding_mode);
+    else if (!server_embedding_hash_cancelled(s))
+        server_log(DS4_LOG_ERROR, "ds4-server: embedding model ID unavailable: %s", error);
+    return NULL;
+}
+
+static void *server_embedding_metrics_main(void *ctx) {
+    server *s = ctx;
+    double last = now_sec();
+    for (;;) {
+        struct timespec pause = {.tv_sec = 1, .tv_nsec = 0};
+        while (nanosleep(&pause, &pause) != 0 && errno == EINTR) {}
+        const double now = now_sec();
+        const double elapsed = now - last;
+        pthread_mutex_lock(&s->embedding_metrics_mu);
+        const uint64_t completed = s->embedding_completed;
+        const uint64_t succeeded = s->embedding_succeeded;
+        const uint64_t vectors = s->embedding_vectors;
+        const uint64_t tokens = s->embedding_tokens;
+        const uint64_t active = s->embedding_active;
+        const bool stop = s->embedding_metrics_stop;
+        s->embedding_completed = 0;
+        s->embedding_succeeded = 0;
+        s->embedding_vectors = 0;
+        s->embedding_tokens = 0;
+        pthread_mutex_unlock(&s->embedding_metrics_mu);
+        if (completed || active) {
+            const double rate = elapsed > 0.0 ? 1.0 / elapsed : 0.0;
+            server_log(DS4_LOG_GENERATION,
+                       "ds4-server: embedding %.3fs requests=%llu ok=%llu failed=%llu "
+                       "vectors=%llu tokens=%llu active=%llu rate=%.1f req/s %.1f vec/s %.1f tok/s",
+                       elapsed,
+                       (unsigned long long)completed,
+                       (unsigned long long)succeeded,
+                       (unsigned long long)(completed - succeeded),
+                       (unsigned long long)vectors,
+                       (unsigned long long)tokens,
+                       (unsigned long long)active,
+                       (double)completed * rate,
+                       (double)vectors * rate,
+                       (double)tokens * rate);
+        }
+        if (stop) return NULL;
+        last = now;
+    }
+}
+
+static void server_embedding_metric_begin(server *s) {
+    pthread_mutex_lock(&s->embedding_metrics_mu);
+    s->embedding_active++;
+    pthread_mutex_unlock(&s->embedding_metrics_mu);
+}
+
+static void server_embedding_metric_done(server *s, bool ok,
+                                         int vectors, int tokens) {
+    pthread_mutex_lock(&s->embedding_metrics_mu);
+    if (s->embedding_active) s->embedding_active--;
+    s->embedding_completed++;
+    if (ok) s->embedding_succeeded++;
+    s->embedding_vectors += (uint64_t)vectors;
+    s->embedding_tokens += (uint64_t)tokens;
+    pthread_mutex_unlock(&s->embedding_metrics_mu);
+}
 
 static void server_inference_lock(server *s) {
     pthread_mutex_lock(&s->inference_mu);
@@ -16575,17 +16825,146 @@ decode_again:
     ds4_tokens_free(&effective_prompt);
 }
 
+/* Standard-alphabet base64 with '=' padding. The embedding base64 form and
+ * the unit tests are the only users; no other subsystem needs a decoder. */
+static const char base64_alphabet[] =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+static char *base64_encode(const void *data, size_t len) {
+    const uint8_t *in = data;
+    char *out = xmalloc(((len + 2) / 3) * 4 + 1);
+    size_t o = 0, i = 0;
+    for (; i + 3 <= len; i += 3) {
+        uint32_t v = ((uint32_t)in[i] << 16) | ((uint32_t)in[i + 1] << 8) | in[i + 2];
+        out[o++] = base64_alphabet[(v >> 18) & 63];
+        out[o++] = base64_alphabet[(v >> 12) & 63];
+        out[o++] = base64_alphabet[(v >> 6) & 63];
+        out[o++] = base64_alphabet[v & 63];
+    }
+    if (len - i == 1) {
+        /* The lone byte fills the high 8 bits of the 12-bit group. */
+        uint32_t v = (uint32_t)in[i] << 4;
+        out[o++] = base64_alphabet[(v >> 6) & 63];
+        out[o++] = base64_alphabet[v & 63];
+        out[o++] = '=';
+        out[o++] = '=';
+    } else if (len - i == 2) {
+        uint32_t v = ((uint32_t)in[i] << 16) | ((uint32_t)in[i + 1] << 8);
+        out[o++] = base64_alphabet[(v >> 18) & 63];
+        out[o++] = base64_alphabet[(v >> 12) & 63];
+        out[o++] = base64_alphabet[(v >> 6) & 63];
+        out[o++] = '=';
+    }
+    out[o] = '\0';
+    return out;
+}
+
+/* Copy a float32's bits into 4 little-endian bytes, independent of host
+ * byte order (the repo has no byte-order helper, so the order is explicit). */
+static void float32_to_le_bytes(float f, uint8_t out[4]) {
+    uint32_t bits;
+    memcpy(&bits, &f, sizeof(bits));
+    out[0] = (uint8_t)(bits & 0xff);
+    out[1] = (uint8_t)((bits >> 8) & 0xff);
+    out[2] = (uint8_t)((bits >> 16) & 0xff);
+    out[3] = (uint8_t)((bits >> 24) & 0xff);
+}
+
 /* Keep cancellation installed for the entire request, including every early
  * return in the large protocol/generation path. The callback is cleared before
  * the client thread can destroy its stack-owned job. */
+static void embedding_job(server *s, job *j) {
+    const char *finish = "cancelled";
+    server_embedding_metric_begin(s);
+    const int dim = ds4_engine_embd_dim(s->engine);
+    float *vector = xmalloc((size_t)dim * sizeof(*vector));
+    buf response = {0};
+    buf_puts(&response, "{\"object\":\"list\",\"data\":[");
+    int prompt_tokens = 0;
+    int vectors_done = 0;
+    for (int item = 0; item < j->req.embedding_input_count; item++) {
+        if (job_cancelled(j)) goto done;
+        ds4_tokens tokens = {0};
+        ds4_tokenize_text(s->engine, j->req.embedding_inputs[item], &tokens);
+        if (!embedding_input_fits(tokens.len, s->embedding_input_cap, s->ctx_size) ||
+            prompt_tokens > INT_MAX - tokens.len) {
+            char error[192];
+            snprintf(error, sizeof(error),
+                     "embedding input[%d] has %d tokens; expected 1..%d "
+                     "(DS4_EMBEDDING_INPUT_CAP=%d, context=%d)",
+                     item, tokens.len,
+                     s->embedding_input_cap < s->ctx_size ?
+                         s->embedding_input_cap : s->ctx_size,
+                     s->embedding_input_cap, s->ctx_size);
+            ds4_tokens_free(&tokens);
+            http_error(j->fd, s->enable_cors, 400, error);
+            finish = "invalid-input";
+            goto done;
+        }
+        if (ds4_engine_embed_tokens(s->engine, &tokens, vector, dim) != 0) {
+            ds4_tokens_free(&tokens);
+            http_error(j->fd, s->enable_cors, 500,
+                       "model token embeddings are unavailable");
+            finish = "unavailable";
+            goto done;
+        }
+        prompt_tokens += tokens.len;
+        ds4_tokens_free(&tokens);
+        if (item) buf_putc(&response, ',');
+        buf_printf(&response, "{\"object\":\"embedding\",\"index\":%d,\"embedding\":", item);
+        if (j->req.embedding_base64) {
+            /* OpenAI's base64 form: base64 of the little-endian float32 bytes. */
+            uint8_t *packed = xmalloc((size_t)dim * 4);
+            for (int i = 0; i < dim; i++)
+                float32_to_le_bytes(vector[i], &packed[(size_t)i * 4]);
+            char *enc = base64_encode(packed, (size_t)dim * 4);
+            free(packed);
+            buf_printf(&response, "\"%s\"", enc);
+            free(enc);
+        } else {
+            buf_puts(&response, "[");
+            for (int i = 0; i < dim; i++) {
+                if (i) buf_putc(&response, ',');
+                buf_printf(&response, "%.9g", vector[i]);
+            }
+            buf_puts(&response, "]");
+        }
+        buf_puts(&response, "}");
+        vectors_done++;
+    }
+    if (!job_cancelled(j)) {
+        buf_puts(&response, "],\"model\":");
+        char embedding_id[160];
+        if (!server_embedding_id_snapshot(s, embedding_id)) goto done;
+        json_escape(&response, embedding_id);
+        buf_printf(&response, ",\"usage\":{\"prompt_tokens\":%d,\"total_tokens\":%d}}\n",
+                   prompt_tokens, prompt_tokens);
+        finish = http_response(j->fd, s->enable_cors, 200, "application/json", response.ptr)
+                   ? "ok" : "disconnected";
+    }
+done:
+    server_embedding_metric_done(s, !strcmp(finish, "ok"),
+                                 vectors_done, prompt_tokens);
+    if (!s->embedding_metrics_thread_started)
+        server_log(DS4_LOG_GENERATION,
+                   "ds4-server: embedding requests=1 ok=%d vectors=%d tokens=%d finish=%s",
+                   !strcmp(finish, "ok"), vectors_done, prompt_tokens, finish);
+    free(vector);
+    buf_free(&response);
+}
+
 static void generate_job(server *s, server_slot *slot, job *j) {
     pthread_mutex_lock(&s->model_mu);
     slot->running = j;
     pthread_mutex_unlock(&s->model_mu);
 
-    ds4_session_set_cancel(slot->session, job_cancelled, j);
-    if (!job_cancelled(j)) generate_job_inner(s, slot, j);
-    ds4_session_set_cancel(slot->session, NULL, NULL);
+    if (j->req.kind == REQ_EMBEDDING) {
+        if (!job_cancelled(j)) embedding_job(s, j);
+    } else {
+        ds4_session_set_cancel(slot->session, job_cancelled, j);
+        if (!job_cancelled(j)) generate_job_inner(s, slot, j);
+        ds4_session_set_cancel(slot->session, NULL, NULL);
+    }
 
     pthread_mutex_lock(&s->model_mu);
     if (slot->running == j) slot->running = NULL;
@@ -16648,6 +17027,8 @@ static int job_slot_score(server *s, server_slot *slot, const job *j,
     if (!s || !slot || !j || slot->busy || slot->assigned) return INT_MIN;
     if (required_slot >= 0 && slot->id != required_slot) return INT_MIN;
     if (required_slot == slot->id) return INT_MAX;
+    /* Embedding reads immutable model rows and leaves the slot's KV untouched. */
+    if (j->req.kind == REQ_EMBEDDING) return 0;
     /* Reuse-aware routing: a slot is attractive only when this request would
      * actually reuse its live state - the same verdict the execution ladder
      * reaches via slot_probe_reuse_locked() (dispatch holds tool_mu here).
@@ -16779,13 +17160,16 @@ static void *worker_main(void *arg) {
     for (;;) {
         job *j = dequeue(s);
         if (!j) break;
+        const bool embedding = j->req.kind == REQ_EMBEDDING;
         generate_job(s, &s->slots[0], j);
         job_complete(j);
         /* Mirror slot_worker_main: the checkpoint may have changed in any way
          * during the job, and the memory-text probe tier plus the staleness
          * tiers read the slot's rendered-text cache and activity stamp. */
-        slot_refresh_live_text(s, &s->slots[0]);
-        s->slots[0].last_used = time(NULL);
+        if (!embedding) {
+            slot_refresh_live_text(s, &s->slots[0]);
+            s->slots[0].last_used = time(NULL);
+        }
     }
     return NULL;
 }
@@ -16806,6 +17190,7 @@ static void *slot_worker_main(void *arg) {
         slot->assigned = NULL;
         pthread_mutex_unlock(&s->mu);
 
+        const bool embedding = j->req.kind == REQ_EMBEDDING;
         generate_job(s, slot, j);
         job_complete(j);
         /* The checkpoint may have changed in any way during the job (sync,
@@ -16813,8 +17198,10 @@ static void *slot_worker_main(void *arg) {
          * cache the memory-text probe relies on before the slot becomes
          * visible to the router as free again.  Also stamp the activity
          * time the router's staleness tiers rely on. */
-        slot_refresh_live_text(s, slot);
-        slot->last_used = time(NULL);
+        if (!embedding) {
+            slot_refresh_live_text(s, slot);
+            slot->last_used = time(NULL);
+        }
 
         pthread_mutex_lock(&s->mu);
         slot->busy = false;
@@ -16967,9 +17354,26 @@ static void append_model_json(buf *b, const server *s, const char *id) {
                              ds4_engine_has_vision(s->engine));
 }
 
+static void append_embedding_model_json(buf *b, const server *s, const char *id) {
+    buf_puts(b, "{\"id\":");
+    json_escape(b, id);
+    buf_printf(b, ",\"object\":\"model\",\"owned_by\":\"ds4.c\","
+                  "\"embedding_dimensions\":%d,\"supported_parameters\":[\"input\",\"encoding_format\"]}",
+               ds4_engine_embd_dim(s->engine));
+}
+
 static bool send_model(server *s, int fd, const char *id) {
     buf b = {0};
     append_model_json(&b, s, id);
+    buf_putc(&b, '\n');
+    bool ok = http_response(fd, s->enable_cors, 200, "application/json", b.ptr);
+    buf_free(&b);
+    return ok;
+}
+
+static bool send_embedding_model(server *s, int fd, const char *id) {
+    buf b = {0};
+    append_embedding_model_json(&b, s, id);
     buf_putc(&b, '\n');
     bool ok = http_response(fd, s->enable_cors, 200, "application/json", b.ptr);
     buf_free(&b);
@@ -16995,6 +17399,11 @@ static bool send_models(server *s, int fd) {
         append_model_json(&b, s, "deepseek-v4-flash");
         buf_putc(&b, ',');
         append_model_json(&b, s, "deepseek-v4-pro");
+    }
+    char embedding_id[160];
+    if (server_embedding_id_snapshot(s, embedding_id)) {
+        buf_putc(&b, ',');
+        append_embedding_model_json(&b, s, embedding_id);
     }
     buf_puts(&b, "]}\n");
     bool ok = http_response(fd, s->enable_cors, 200, "application/json", b.ptr);
@@ -17130,6 +17539,17 @@ static void *client_main(void *arg) {
     }
     const char *model_path_prefix = "/v1/models/";
     const size_t model_path_prefix_len = strlen(model_path_prefix);
+    char embedding_id[160];
+    bool embedding_ready = server_embedding_id_snapshot(s, embedding_id);
+    if (!strcmp(hr.method, "GET") &&
+        !strncmp(hr.path, model_path_prefix, model_path_prefix_len) &&
+        embedding_ready &&
+        !strcmp(hr.path + model_path_prefix_len, embedding_id))
+    {
+        send_embedding_model(s, fd, embedding_id);
+        http_request_free(&hr);
+        goto done;
+    }
     if (!strcmp(hr.method, "GET") &&
         !strncmp(hr.path, model_path_prefix, model_path_prefix_len) &&
         server_model_alias_known(hr.path + model_path_prefix_len))
@@ -17140,7 +17560,7 @@ static void *client_main(void *arg) {
     }
 
     request req;
-    char err[160];
+    char err[160] = "";
     bool ok = false;
     const int ctx_size = s->ctx_size;
     if (!strcmp(hr.method, "POST") && !strcmp(hr.path, "/v1/messages")) {
@@ -17155,12 +17575,31 @@ static void *client_main(void *arg) {
     } else if (!strcmp(hr.method, "POST") && !strcmp(hr.path, "/v1/completions")) {
         ok = parse_completion_request(s->engine, hr.body, s->default_tokens,
                                       ctx_size, &req, err, sizeof(err));
+    } else if (!strcmp(hr.method, "POST") && !strcmp(hr.path, "/v1/embeddings")) {
+        if (s->embeddings_disabled) {
+            http_error(fd, s->enable_cors, 404, "embeddings are disabled");
+            http_request_free(&hr);
+            goto done;
+        }
+        if (!embedding_ready) {
+            pthread_mutex_lock(&s->embedding_mu);
+            bool failed = s->embedding_hash_status < 0;
+            pthread_mutex_unlock(&s->embedding_mu);
+            http_error(fd, s->enable_cors, 503,
+                       failed ? "embedding model ID is unavailable" :
+                                "embedding model ID is still being prepared");
+            http_request_free(&hr);
+            goto done;
+        }
+        ok = parse_embedding_request(hr.body, embedding_id,
+                                     &req, err, sizeof(err));
     } else {
         http_error(fd, s->enable_cors, 404, "unknown endpoint");
         http_request_free(&hr);
         goto done;
     }
-    if (ok) req.raw_body = xstrndup(hr.body, hr.body_len);
+    if (ok && req.kind != REQ_EMBEDDING)
+        req.raw_body = xstrndup(hr.body, hr.body_len);
     http_request_free(&hr);
     if (!ok) {
         http_error(fd, s->enable_cors, 400, err);
@@ -17170,7 +17609,7 @@ static void *client_main(void *arg) {
         free(req.model);
         req.model = xstrdup(server_model_id_from_engine(s->engine));
     }
-    if (request_exceeds_context(&req, ctx_size)) {
+    if (req.kind != REQ_EMBEDDING && request_exceeds_context(&req, ctx_size)) {
         http_error_context_length_exceeded(fd, s->enable_cors, &req, req.prompt.len, ctx_size);
         request_free(&req);
         goto done;
@@ -17267,6 +17706,21 @@ typedef struct {
     int mixed_prefill_quantum;
 } server_config;
 
+static void embedding_mode_suffix(const ds4_engine_options *opt,
+                                  bool mtp_ready, int draft_tokens,
+                                  char *out, size_t cap) {
+    char mode[40];
+    if (opt->dspark) {
+        snprintf(mode, sizeof(mode), "spark_spec%d", draft_tokens);
+    } else if (opt->glm_mtp || opt->mtp_path || mtp_ready) {
+        snprintf(mode, sizeof(mode), "mtp");
+    } else {
+        snprintf(mode, sizeof(mode), "base");
+    }
+    snprintf(out, cap, "%s_%s", mode,
+             opt->vision_path && opt->vision_path[0] ? "vision" : "novision");
+}
+
 static int parse_int_arg(const char *s, const char *opt) {
     char *end = NULL;
     long v = strtol(s, &end, 10);
@@ -17337,6 +17791,16 @@ static void log_context_memory(ds4_backend backend, int ctx_size,
     }
 }
 static void server_close_resources(server *s) {
+    pthread_mutex_lock(&s->embedding_metrics_mu);
+    s->embedding_metrics_stop = true;
+    pthread_mutex_unlock(&s->embedding_metrics_mu);
+    if (s->embedding_metrics_thread_started)
+        pthread_join(s->embedding_metrics_thread, NULL);
+    pthread_mutex_destroy(&s->embedding_metrics_mu);
+    __atomic_store_n(&s->embedding_hash_cancel, true, __ATOMIC_RELAXED);
+    if (s->embedding_thread_started) pthread_join(s->embedding_thread, NULL);
+    free(s->embedding_model_path);
+    pthread_mutex_destroy(&s->embedding_mu);
     if (s->trace) {
         fclose(s->trace);
         s->trace = NULL;
@@ -17694,6 +18158,14 @@ int main(int argc, char **argv) {
     sigaction(SIGTERM, &sa, NULL);
 
     server_config cfg = parse_options(argc, argv);
+    int embedding_input_cap;
+    if (!parse_embedding_input_cap(getenv("DS4_EMBEDDING_INPUT_CAP"),
+                                   &embedding_input_cap)) {
+        server_log(DS4_LOG_ERROR,
+                   "ds4-server: DS4_EMBEDDING_INPUT_CAP must be an integer in 1..%d",
+                   INT_MAX);
+        return 2;
+    }
     if (cfg.chdir_path && chdir(cfg.chdir_path) != 0) {
         server_log(DS4_LOG_DEFAULT, "ds4-server: failed to chdir to %s: %s",
                    cfg.chdir_path, strerror(errno));
@@ -17782,12 +18254,18 @@ int main(int argc, char **argv) {
 
     server s = {0};
     s.engine = engine;
-    if (ds4_engine_is_deepseek41(engine))
-        s.idle_prefill_quantum = (int)ds4_context_memory_estimate_with_prefill_mode(
-            cfg.engine.backend, cfg.ctx_size, ds4_engine_prefill_chunk(engine),
-            cfg.engine.ssd_streaming).prefill_cap;
+    const char *disable_embeddings = getenv("DS4_DISABLE_EMBEDDINGS");
+    s.embeddings_disabled = disable_embeddings && disable_embeddings[0] &&
+                            strcmp(disable_embeddings, "0") != 0;
+    if (!s.embeddings_disabled) {
+        embedding_mode_suffix(&cfg.engine, ds4_engine_has_mtp(engine),
+                              ds4_engine_mtp_draft_tokens(engine),
+                              s.embedding_mode, sizeof(s.embedding_mode));
+        s.embedding_model_path = xstrdup(cfg.engine.model_path);
+    }
     s.tp_leader = tp_leader;
     s.ctx_size = cfg.ctx_size;
+    s.embedding_input_cap = embedding_input_cap;
     s.slot_count = slot_count;
     s.batched_mode = cfg.batched_sessions > 0;
     s.prompt_tail_cache = cfg.engine.backend == DS4_BACKEND_METAL;
@@ -17813,6 +18291,8 @@ int main(int argc, char **argv) {
     pthread_cond_init(&s.cv, NULL);
     pthread_cond_init(&s.clients_cv, NULL);
     pthread_mutex_init(&s.tool_mu, NULL);
+    pthread_mutex_init(&s.embedding_mu, NULL);
+    pthread_mutex_init(&s.embedding_metrics_mu, NULL);
     pthread_mutex_init(&s.kv_mu, NULL);
     pthread_mutexattr_t inference_attr;
     pthread_mutexattr_init(&inference_attr);
@@ -17922,6 +18402,28 @@ int main(int argc, char **argv) {
     }
     g_listen_fd = lfd;
     server_log(DS4_LOG_DEFAULT, "ds4-server: listening on http://%s:%d", cfg.host, cfg.port);
+    if (s.embeddings_disabled) {
+        server_log(DS4_LOG_DEFAULT, "ds4-server: embeddings disabled (DS4_DISABLE_EMBEDDINGS)");
+    } else {
+        if (pthread_create(&s.embedding_metrics_thread, NULL,
+                           server_embedding_metrics_main, &s) == 0) {
+            s.embedding_metrics_thread_started = true;
+        } else {
+            server_log(DS4_LOG_ERROR,
+                       "ds4-server: embedding metrics worker unavailable; using per-request logs");
+        }
+        server_log(DS4_LOG_DEFAULT, "ds4-server: hashing model file for embedding ID in background");
+        if (pthread_create(&s.embedding_thread, NULL, server_embedding_hash_main, &s) == 0) {
+            s.embedding_thread_started = true;
+        } else {
+            pthread_mutex_lock(&s.embedding_mu);
+            s.embedding_hash_status = -1;
+            snprintf(s.embedding_hash_error, sizeof(s.embedding_hash_error),
+                     "could not start embedding hash worker");
+            pthread_mutex_unlock(&s.embedding_mu);
+            server_log(DS4_LOG_ERROR, "ds4-server: %s", s.embedding_hash_error);
+        }
+    }
 
     while (!g_stop_requested) {
         int fd = accept(lfd, NULL, NULL);
@@ -28322,7 +28824,187 @@ static void test_deepseek41_live_result_order(void) {
     pthread_mutex_destroy(&s.tool_mu);
 }
 
+static void test_embedding_input_limit(void) {
+    int cap;
+    TEST_ASSERT(parse_embedding_input_cap(NULL, &cap) && cap == 8192);
+    TEST_ASSERT(embedding_input_fits(8192, cap, 32768));
+    TEST_ASSERT(!embedding_input_fits(8193, cap, 32768));
+    TEST_ASSERT(!embedding_input_fits(0, cap, 32768));
+    TEST_ASSERT(embedding_input_fits(4096, cap, 4096));
+    TEST_ASSERT(!embedding_input_fits(4097, cap, 4096));
+    TEST_ASSERT(parse_embedding_input_cap("16384", &cap) && cap == 16384);
+    TEST_ASSERT(embedding_input_fits(8193, cap, 32768));
+    TEST_ASSERT(parse_embedding_input_cap("1", &cap) && cap == 1);
+    TEST_ASSERT(embedding_input_fits(1, cap, 32768));
+    TEST_ASSERT(!embedding_input_fits(2, cap, 32768));
+    const char *invalid[] = {"", "0", "-1", "8192x", "1.5", " 8192", "+8192",
+                             "2147483648", "999999999999999999999999999"};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
+        TEST_ASSERT(!parse_embedding_input_cap(invalid[i], &cap));
+}
+
+static void test_embedding_request_parse(void) {
+    request r;
+    char err[160] = "";
+    TEST_ASSERT(parse_embedding_request(
+        "{\"model\":\"embed-id\",\"input\":[\"one\",\"two\"],\"encoding_format\":\"float\"}",
+        "embed-id", &r, err, sizeof(err)));
+    TEST_ASSERT(r.kind == REQ_EMBEDDING && r.embedding_input_count == 2);
+    TEST_ASSERT(!strcmp(r.embedding_inputs[0], "one") &&
+                !strcmp(r.embedding_inputs[1], "two"));
+    TEST_ASSERT(!r.embedding_base64);
+    request_free(&r);
+
+    err[0] = 0;
+    TEST_ASSERT(parse_embedding_request("{\"input\":\"single\"}",
+                                        "embed-id", &r, err, sizeof(err)));
+    TEST_ASSERT(r.embedding_input_count == 1 && !strcmp(r.model, "embed-id"));
+    TEST_ASSERT(!r.embedding_base64);
+    request_free(&r);
+
+    err[0] = 0;
+    TEST_ASSERT(parse_embedding_request(
+        "{\"input\":\"one\",\"encoding_format\":\"base64\"}",
+        "embed-id", &r, err, sizeof(err)));
+    TEST_ASSERT(r.embedding_input_count == 1 && r.embedding_base64);
+    request_free(&r);
+
+    const char *bad[] = {
+        "{\"input\":[]}",
+        "{\"input\":\"\"}",
+        "{\"input\":[\"one\",null]}",
+        "{\"input\":\"one\",\"model\":\"other\"}",
+        "{\"input\":\"one\",\"encoding_format\":\"FLOAT\"}",
+        "{\"input\":\"one\",\"encoding_format\":\"base64 \"}",
+        "{\"input\":\"one\",\"encoding_format\":\"base64;v2\"}",
+        "{\"input\":\"one\",\"encoding_format\":42}",
+        "{\"input\":\"one\",\"encoding_format\":null}",
+        "{\"input\":\"one\",\"encoding_format\":{}}",
+        "{\"input\":\"one\",\"dimensions\":16}",
+        "{\"input\":\"one\",\"input\":\"two\"}",
+        "{\"input\":\"one\",}",
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        err[0] = 0;
+        TEST_ASSERT(!parse_embedding_request(bad[i], "embed-id",
+                                             &r, err, sizeof(err)));
+    }
+    /* Every encoding_format reject keeps the exact 400 message. */
+    err[0] = 0;
+    TEST_ASSERT(!parse_embedding_request(
+        "{\"input\":\"one\",\"encoding_format\":\"base64;v2\"}",
+        "embed-id", &r, err, sizeof(err)));
+    TEST_ASSERT(!strcmp(err, "only float encoding_format is supported"));
+}
+
+static void test_embedding_base64_encode(void) {
+    struct { const char *in; const char *out; } rfcs[] = {
+        {"", ""},
+        {"f", "Zg=="},
+        {"fo", "Zm8="},
+        {"foo", "Zm9v"},
+        {"foob", "Zm9vYg=="},
+    };
+    for (size_t i = 0; i < sizeof(rfcs) / sizeof(rfcs[0]); i++) {
+        char *enc = base64_encode(rfcs[i].in, strlen(rfcs[i].in));
+        TEST_ASSERT(enc && !strcmp(enc, rfcs[i].out));
+        free(enc);
+    }
+    /* The float32 wire order is little-endian, pinned byte-for-byte so a
+     * native-byte memcpy would fail on a big-endian host. */
+    uint8_t le[4];
+    float32_to_le_bytes(1.0f, le);
+    TEST_ASSERT(le[0] == 0x00 && le[1] == 0x00 && le[2] == 0x80 && le[3] == 0x3f);
+    char *enc = base64_encode(le, sizeof(le));
+    TEST_ASSERT(enc && !strcmp(enc, "AACAPw=="));
+    free(enc);
+    float32_to_le_bytes(-2.0f, le);
+    TEST_ASSERT(le[0] == 0x00 && le[1] == 0x00 && le[2] == 0x00 && le[3] == 0xc0);
+    enc = base64_encode(le, sizeof(le));
+    TEST_ASSERT(enc && !strcmp(enc, "AAAAwA=="));
+    free(enc);
+}
+
+static void test_embedding_file_hash(void) {
+    char path[] = "/tmp/ds4-embedding-hash-XXXXXX";
+    int fd = mkstemp(path);
+    TEST_ASSERT(fd >= 0);
+    TEST_ASSERT(write(fd, "abc", 3) == 3);
+    TEST_ASSERT(close(fd) == 0);
+    uint8_t digest[32];
+    char err[160] = "";
+    TEST_ASSERT(ds4_sha256_file(path, digest, err, sizeof(err)));
+    static const uint8_t expected[32] = {
+        0xba,0x78,0x16,0xbf,0x8f,0x01,0xcf,0xea,
+        0x41,0x41,0x40,0xde,0x5d,0xae,0x22,0x23,
+        0xb0,0x03,0x61,0xa3,0x96,0x17,0x7a,0x9c,
+        0xb4,0x10,0xff,0x61,0xf2,0x00,0x15,0xad,
+    };
+    TEST_ASSERT(!memcmp(digest, expected, sizeof(digest)));
+    server s = {0};
+    s.embedding_model_path = path;
+    snprintf(s.embedding_mode, sizeof(s.embedding_mode), "mtp_vision");
+    TEST_ASSERT(pthread_mutex_init(&s.embedding_mu, NULL) == 0);
+    pthread_t hash_thread;
+    TEST_ASSERT(pthread_create(&hash_thread, NULL, server_embedding_hash_main, &s) == 0);
+    TEST_ASSERT(pthread_join(hash_thread, NULL) == 0);
+    char id[160];
+    TEST_ASSERT(server_embedding_id_snapshot(&s, id));
+    TEST_ASSERT(!strcmp(id,
+        "ds4-token-mean-v1-ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad_mtp_vision"));
+    s.embedding_hash_cancel = true;
+    err[0] = '\0';
+    TEST_ASSERT(!ds4_sha256_file_cancellable(path, digest, err, sizeof(err),
+                                             server_embedding_hash_cancelled, &s));
+    TEST_ASSERT(!strcmp(err, "model hash cancelled"));
+    TEST_ASSERT(pthread_mutex_destroy(&s.embedding_mu) == 0);
+    TEST_ASSERT(unlink(path) == 0);
+}
+
+static void test_embedding_jobs_use_available_slots(void) {
+    server s = {0};
+    server_slot slots[2] = {{0}};
+    s.batched_mode = true;
+    s.slot_count = 2;
+    s.slots = slots;
+    slots[0].id = 0;
+    slots[1].id = 1;
+    pthread_mutex_init(&s.mu, NULL);
+    pthread_mutex_init(&s.tool_mu, NULL);
+    pthread_cond_init(&s.cv, NULL);
+    job a = {0}, b = {0};
+    a.req.kind = REQ_EMBEDDING;
+    b.req.kind = REQ_EMBEDDING;
+    TEST_ASSERT(enqueue(&s, &a));
+    TEST_ASSERT(enqueue(&s, &b));
+    TEST_ASSERT(slots[0].assigned == &a && slots[1].assigned == &b);
+    TEST_ASSERT(slots[0].busy && slots[1].busy && s.head == NULL);
+    pthread_cond_destroy(&s.cv);
+    pthread_mutex_destroy(&s.tool_mu);
+    pthread_mutex_destroy(&s.mu);
+}
+
+static void test_embedding_mode_suffix(void) {
+    ds4_engine_options opt = {0};
+    char suffix[96];
+    embedding_mode_suffix(&opt, false, 0, suffix, sizeof(suffix));
+    TEST_ASSERT(!strcmp(suffix, "base_novision"));
+    opt.glm_mtp = true;
+    opt.vision_path = "encoder.gguf";
+    embedding_mode_suffix(&opt, true, 2, suffix, sizeof(suffix));
+    TEST_ASSERT(!strcmp(suffix, "mtp_vision"));
+    opt.dspark = true;
+    embedding_mode_suffix(&opt, true, 4, suffix, sizeof(suffix));
+    TEST_ASSERT(!strcmp(suffix, "spark_spec4_vision"));
+}
+
 static void ds4_server_unit_tests_run(void) {
+    test_embedding_input_limit();
+    test_embedding_request_parse();
+    test_embedding_base64_encode();
+    test_embedding_file_hash();
+    test_embedding_jobs_use_available_slots();
+    test_embedding_mode_suffix();
     test_deepseek41_server_stream();
     test_deepseek41_server_tools();
     test_deepseek41_anthropic_results();
