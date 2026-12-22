@@ -13802,7 +13802,7 @@ static char *build_qwen_tool_turn_visible_text(const request *r,
                                                const char *content,
                                                const tool_calls *calls) {
     if (!r || !calls || calls->len == 0) return NULL;
-    if (r->kind != REQ_CHAT || r->image_count != 0) return NULL;
+    if (r->kind != REQ_CHAT) return NULL;
     if (r->api == API_RESPONSES || r->api == API_ANTHROPIC) return NULL;
     if (r->model_syntax != SERVER_MODEL_SYNTAX_QWEN) return NULL;
     if (!r->prompt_text || !r->prompt_text[0]) return NULL;
@@ -20818,8 +20818,10 @@ static void test_qwen_tool_visible_checkpoint_boundary(void) {
             TEST_ASSERT(build_qwen_tool_turn_visible_text(
                 &r, "tool_calls", true, assistant.content, &assistant.calls) == NULL);
             r.image_count = 1;
-            TEST_ASSERT(build_qwen_tool_turn_visible_text(
-                &r, "tool_calls", false, assistant.content, &assistant.calls) == NULL);
+            char *with_image = build_qwen_tool_turn_visible_text(
+                &r, "tool_calls", false, assistant.content, &assistant.calls);
+            TEST_ASSERT(with_image && visible && !strcmp(with_image, visible));
+            free(with_image);
             r.image_count = 0;
             r.api = API_RESPONSES;
             TEST_ASSERT(build_qwen_tool_turn_visible_text(
@@ -20852,6 +20854,81 @@ static void test_qwen_tool_visible_checkpoint_boundary(void) {
             free(r.prompt_text);
             chat_msgs_free(&msgs);
         }
+    }
+}
+
+/* A tool turn with images must arm the same visible frontier as a text
+ * turn. Exercise the builder -> remember -> routing path, not a manually
+ * populated visible checkpoint (which missed the image-count exclusion). */
+static void test_multimodal_tool_visible_checkpoint(void) {
+    const server_model_syntax syntaxes[] = {
+        SERVER_MODEL_SYNTAX_QWEN, SERVER_MODEL_SYNTAX_DEEPSEEK,
+        SERVER_MODEL_SYNTAX_DEEPSEEK41, SERVER_MODEL_SYNTAX_GLM,
+    };
+    for (size_t si = 0; si < sizeof(syntaxes) / sizeof(*syntaxes); si++) {
+        server s = {0};
+        pthread_mutex_init(&s.tool_mu, NULL);
+        server_slot slot = {0};
+        int tokens[] = {1, 2, 3, 4, 5, 6};
+        slot.session = ds4_session_new_test_checkpoint(tokens, 6);
+        ds4_vision_span image = {.token_start = 1,
+            .embedding = {.token_count = 2, .fingerprint = {7}}};
+        ds4_session_set_test_images(slot.session, &image, 1);
+        char markers[1][SERVER_IMAGE_MARKER_BYTES] = {"<image_A>"};
+        request r = {.kind = REQ_CHAT, .api = API_OPENAI,
+            .model_syntax = syntaxes[si], .think_mode = DS4_THINK_HIGH,
+            .image_count = 1, .images = &image, .image_markers = markers};
+        chat_msgs msgs = {0};
+        chat_msg user = {.role = xstrdup("user"),
+                         .content = xstrdup("inspect <image_A>")};
+        chat_msgs_push(&msgs, user);
+        r.prompt_text = render_chat_prompt_text_for_syntax(
+            r.model_syntax, &msgs, NULL, NULL, r.think_mode);
+        chat_msg assistant = {.role = xstrdup("assistant"), .content = xstrdup("")};
+        tool_call call = {.name = xstrdup("bash"), .arguments = xstrdup("{}")};
+        tool_calls_push(&assistant.calls, call);
+        assistant.calls.raw_tool_text = xstrdup(
+            r.model_syntax == SERVER_MODEL_SYNTAX_QWEN
+                ? "\n\n<tool_call>\n<function=bash>\n</function>\n</tool_call>"
+                : r.model_syntax == SERVER_MODEL_SYNTAX_GLM
+                ? "\n<tool_call>bash\n<arg_key>cmd</arg_key><arg_value>ls</arg_value>\n</tool_call>"
+                : "\n\n<｜DSML｜tool_calls>\n<｜DSML｜invoke name=\"bash\">\n</｜DSML｜invoke>\n</｜DSML｜tool_calls>");
+        char *visible = build_tool_turn_visible_text(
+            &r, "tool_calls", false, "", &assistant.calls);
+        TEST_ASSERT(visible != NULL);
+        thinking_live_remember(&s, &slot, visible, &r);
+        TEST_ASSERT(slot.thinking_live.valid);
+        chat_msgs_push(&msgs, assistant);
+        chat_msg result = {.role = xstrdup("tool"), .content = xstrdup("ok")};
+        chat_msgs_push(&msgs, result);
+        /* The next request receives a fresh marker nonce but the same image.
+         * Hidden reasoning in the live tokens is absent from this replay. */
+        free(msgs.v[0].content);
+        msgs.v[0].content = xstrdup("inspect <image_B>");
+        strcpy(markers[0], "<image_B>");
+        job next = {0};
+        next.req = r;
+        next.req.prompt_text = render_chat_prompt_text_for_syntax(
+            r.model_syntax, &msgs, NULL, NULL, r.think_mode);
+        ds4_tokens_push(&next.req.prompt, 999);
+        slot_reuse reuse = slot_probe_reuse_locked(&s, &slot, &next.req);
+        TEST_ASSERT(reuse.kind == REUSE_THINKING_VISIBLE);
+        TEST_ASSERT(reuse.reuse_tokens == 6);
+        TEST_ASSERT(job_slot_score(&s, &slot, &next, -1, 100) == 6);
+        /* Equal marker text must never authenticate different pixels. */
+        image.embedding.fingerprint[0]++;
+        TEST_ASSERT(slot_probe_reuse_locked(&s, &slot, &next.req).kind == REUSE_NONE);
+        image.embedding.fingerprint[0]--;
+        next.req.image_count = 0;
+        TEST_ASSERT(slot_probe_reuse_locked(&s, &slot, &next.req).kind == REUSE_NONE);
+        free(next.req.prompt_text);
+        ds4_tokens_free(&next.req.prompt);
+        free(visible);
+        free(r.prompt_text);
+        chat_msgs_free(&msgs);
+        visible_live_free(&slot.thinking_live);
+        ds4_session_free_test_checkpoint(slot.session);
+        pthread_mutex_destroy(&s.tool_mu);
     }
 }
 
@@ -27592,6 +27669,8 @@ static void ds4_server_unit_tests_run(void) {
     test_render_qwen_chat_prompt_text();
     test_render_qwen_tool_round_trip();
     test_qwen_tool_visible_checkpoint_boundary();
+    test_multimodal_tool_visible_checkpoint();
+    test_legacy_qwen_tool_visible_boundary();
     test_qwen_decode_tracker_markers();
     test_parse_qwen_tool_call_message();
     test_qwen_literal_tool_end_in_argument();
