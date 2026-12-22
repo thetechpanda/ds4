@@ -536,6 +536,91 @@ cleanup:
     test_restore_env("DS4_QWEN4_SPEC_FORCE_ACCEPT", saved_force);
 }
 
+#ifdef __APPLE__
+static int test_m5_kv_growth(const char *path, bool quality) {
+    enum { PREFIX = 8192, CTX = PREFIX + 8 };
+    ds4_engine_options opt = {.model_path = path, .backend = DS4_BACKEND_METAL,
+                              .context_size = CTX, .prefill_chunk = 256, .quality = quality};
+    ds4_engine *e = NULL;
+    ds4_session *live = NULL, *restored = NULL, *batch = NULL;
+    char err[256] = {0};
+    int ids[PREFIX];
+    for (int i = 0; i < PREFIX; i++) ids[i] = 65 + (i * 13 + i / 7) % 97;
+    ds4_tokens prompt = {.v = ids, .len = PREFIX, .cap = PREFIX};
+    FILE *fp = tmpfile();
+    FILE *prefix_fp = tmpfile();
+    float *logits = NULL;
+
+    TEST_ASSERT(fp != NULL && prefix_fp != NULL);
+    TEST_ASSERT(ds4_engine_open(&e, &opt) == 0);
+    if (test_failures) goto done;
+    const int vocab = ds4_engine_vocab_size(e);
+    logits = malloc(2u * vocab * sizeof(float));
+    TEST_ASSERT(logits != NULL);
+    TEST_ASSERT(ds4_session_create(&live, e, CTX) == 0);
+    TEST_ASSERT(ds4_session_create(&restored, e, CTX) == 0);
+    if (test_failures) goto done;
+
+    /* Grow once on decode and once by loading the resulting checkpoint. */
+    TEST_ASSERT(ds4_session_sync(live, &prompt, err, sizeof(err)) == 0);
+    TEST_ASSERT(ds4_session_save_payload(live, prefix_fp, err, sizeof(err)) == 0);
+    const off_t prefix_bytes = ftello(prefix_fp);
+    TEST_ASSERT(prefix_bytes > 0);
+    TEST_ASSERT(ds4_session_payload_bytes(live) == (uint64_t)prefix_bytes);
+    TEST_ASSERT(ds4_session_eval(live, 72, err, sizeof(err)) == 0);
+    TEST_ASSERT(ds4_session_save_payload(live, fp, err, sizeof(err)) == 0);
+    const off_t bytes = ftello(fp);
+    TEST_ASSERT(bytes > 0);
+    TEST_ASSERT(ds4_session_payload_bytes(live) == (uint64_t)bytes);
+    if (test_failures) goto done;
+    rewind(fp);
+    TEST_ASSERT(ds4_session_load_payload(restored, fp, (uint64_t)bytes, err, sizeof(err)) == 0);
+    TEST_ASSERT(ds4_session_pos(restored) == PREFIX + 1);
+    if (test_failures) goto done;
+
+    /* Replay into the already grown buffers so a bad copy cannot affect both sides. */
+    ds4_session_invalidate(live);
+    TEST_ASSERT(ds4_session_sync(live, &prompt, err, sizeof(err)) == 0);
+    for (int tok = 72; tok <= 74 && !test_failures; tok++) {
+        TEST_ASSERT(ds4_session_eval(live, tok, err, sizeof(err)) == 0);
+        if (tok != 72) TEST_ASSERT(ds4_session_eval(restored, tok, err, sizeof(err)) == 0);
+        TEST_ASSERT(ds4_session_copy_logits(live, logits, vocab) == vocab);
+        TEST_ASSERT(ds4_session_copy_logits(restored, logits + vocab, vocab) == vocab);
+        TEST_ASSERT(!memcmp(logits, logits + vocab, vocab * sizeof(float)));
+    }
+
+    if (test_failures) goto done;
+    /* Mix an already grown graph with a fresh 8192-row graph. Both have
+     * identical cached history and must produce the same native batch result. */
+    TEST_ASSERT(ds4_session_create(&batch, e, CTX) == 0);
+    if (test_failures) goto done;
+    rewind(prefix_fp);
+    TEST_ASSERT(ds4_session_load_payload(batch, prefix_fp, (uint64_t)prefix_bytes, err, sizeof(err)) == 0);
+    rewind(prefix_fp);
+    TEST_ASSERT(ds4_session_load_payload(live, prefix_fp, (uint64_t)prefix_bytes, err, sizeof(err)) == 0);
+    if (test_failures) goto done;
+    ds4_decode_item items[2] = {{.session = live, .token = 72},
+                                {.session = batch, .token = 72}};
+    int accepted[2][2] = {{0}}, n_accepted[2] = {0};
+    TEST_ASSERT(ds4_sessions_eval_mistral_batch(items, 2, NULL, accepted, n_accepted, err, sizeof(err)) == 0);
+    TEST_ASSERT(n_accepted[0] == 1 && n_accepted[1] == 1);
+    TEST_ASSERT(ds4_session_pos(live) == PREFIX + 1 && ds4_session_pos(batch) == PREFIX + 1);
+    TEST_ASSERT(ds4_session_copy_logits(live, logits, vocab) == vocab);
+    TEST_ASSERT(ds4_session_copy_logits(batch, logits + vocab, vocab) == vocab);
+    TEST_ASSERT(!memcmp(logits, logits + vocab, vocab * sizeof(float)));
+done:
+    if (test_failures) fprintf(stderr, "Mistral 5 KV growth: %s\n", err);
+    if (fp) fclose(fp);
+    if (prefix_fp) fclose(prefix_fp);
+    free(logits);
+    ds4_session_free(batch);
+    ds4_session_free(restored);
+    ds4_session_free(live);
+    ds4_engine_close(e);
+    return test_failures != 0;
+}
+#endif
+
 static void test_session_snapshot_roundtrip(void) {
     ds4_engine *engine = test_get_engine(false);
     if (!engine) return;
@@ -7926,6 +8011,10 @@ int main(int argc, char **argv) {
         free(text); chat_msgs_free(&msgs);
         return 0;
     }
+#if defined(__APPLE__) && !defined(DS4_NO_GPU)
+    if (argc == 3 && !strcmp(argv[1], "--mistral5-kv-growth")) return test_m5_kv_growth(argv[2], false);
+    if (argc == 3 && !strcmp(argv[1], "--mistral5-kv-growth-quality")) return test_m5_kv_growth(argv[2], true);
+#endif
     bool run_all = argc == 1;
     bool selected[sizeof(test_entries) / sizeof(test_entries[0])] = {0};
 
