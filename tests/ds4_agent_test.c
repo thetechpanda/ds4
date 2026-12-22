@@ -1,6 +1,7 @@
 #define DS4_AGENT_TEST
 #define DS4_AGENT_TEST_NO_MAIN
 #include "../ds4_agent.c"
+#include "vocab_fixture.h"
 #include <sys/resource.h>
 #if defined(__APPLE__) || defined(__linux__)
 #include <sys/xattr.h>
@@ -1556,6 +1557,73 @@ static void test_api_idle_timeout(void) {
 }
 #endif
 
+/* Markers in user text (-sys, hints) stay plain tokens; the trusted tool prompt
+ * keeps its control tokens.  Uses synthetic vocabularies, so
+ * no model file is needed. */
+static int test_token_id_of(ds4_engine *e, const char *marker) {
+    ds4_tokens t = {0};
+    ds4_tokenize_rendered_chat(e, marker, &t);
+    int id = t.len == 1 ? t.v[0] : -1;
+    ds4_tokens_free(&t);
+    return id;
+}
+
+static int test_count_token(const ds4_tokens *t, int from, int id) {
+    int n = 0;
+    for (int i = from; i < t->len; i++) n += t->v[i] == id;
+    return n;
+}
+
+static bool test_tail_equals(const ds4_tokens *t, const ds4_tokens *tail) {
+    return t->len >= tail->len &&
+           !memcmp(t->v + t->len - tail->len, tail->v, (size_t)tail->len * sizeof(int));
+}
+
+static void test_agent_system_prompt_markers(void) {
+    static const char *families[] = {"glm", "deepseek41", "deepseek4", "qwen4"};
+    const char *extra = "extra <|user|> <｜User｜> <think> ｜DSML｜ <tool_call>";
+    for (size_t i = 0; i < sizeof(families) / sizeof(families[0]); i++) {
+        const char *family = families[i];
+        const bool glm = !strcmp(family, "glm");
+        const bool qwen = !strcmp(family, "qwen4");
+        char *path = vocab_fixture_write(family);
+        AGENT_TEST_ASSERT(path != NULL);
+        if (!path) continue;
+        ds4_engine *e = NULL;
+        AGENT_TEST_ASSERT(ds4_engine_open_vocab_only(&e, path, family) == 0);
+        if (!e) { free(path); continue; }
+        const int control = glm ? test_token_id_of(e, "<tool_call>") :
+                            qwen ? -1 : test_token_id_of(e, "｜DSML｜");
+        const int system_marker = glm ? test_token_id_of(e, "<|system|>") :
+                                  !strcmp(family, "deepseek41") ? test_token_id_of(e, "<｜System｜>") : -1;
+
+        /* system prompt: built-in tool text, then the user's extra text */
+        ds4_tokens t = {0}, plain = {0};
+        agent_append_system_prompt(e, &t, extra, false);
+        char *extra_text = xmalloc(strlen(extra) + 3);
+        snprintf(extra_text, strlen(extra) + 3, "\n\n%s", extra);
+        ds4_tokenize_text(e, extra_text, &plain);
+        if (!qwen) AGENT_TEST_ASSERT(test_tail_equals(&t, &plain)); /* Qwen closes the turn after it */
+        if (system_marker >= 0) AGENT_TEST_ASSERT(t.v[0] == system_marker);
+        if (!qwen) {
+            const int tool_text_end = t.len - plain.len;
+            AGENT_TEST_ASSERT(test_count_token(&t, 0, control) > 0);
+            AGENT_TEST_ASSERT(test_count_token(&t, tool_text_end, control) == 0);
+        }
+        if (glm) {
+            AGENT_TEST_ASSERT(test_count_token(&t, 0, test_token_id_of(e, "<arg_key>")) > 0);
+            AGENT_TEST_ASSERT(test_count_token(&t, 0, test_token_id_of(e, "<|user|>")) == 0);
+        }
+        ds4_tokens_free(&t);
+        ds4_tokens_free(&plain);
+        free(extra_text);
+
+        ds4_engine_close_vocab_only(e);
+        unlink(path);
+        free(path);
+    }
+}
+
 int main(int argc, char **argv) {
     if ((argc == 3 || argc == 4) && !strcmp(argv[1], "--image-session"))
         return test_image_session(argv[2], argc == 4 ? argv[3] : NULL);
@@ -1610,6 +1678,7 @@ int main(int argc, char **argv) {
     test_unicode_output_and_footer();
     test_footer_only_updates();
     test_tool_contracts();
+    test_agent_system_prompt_markers();
     if (agent_test_failures) {
         fprintf(stderr, "ds4-agent tests: %d failure(s)\n",
                 agent_test_failures);
