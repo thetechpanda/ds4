@@ -55765,10 +55765,14 @@ static int m5_expert_mm(
     const uint32_t tiles = large_up ? (tokens + 511u) / 512u :
                            (split_down || large_down) ? (tokens + 31u) / 32u :
                            tokens >= 2048 ? 4u : tokens >= 512 ? 2u : 1u;
+    /* Small resident batches contain far fewer routes than model experts.
+     * Dispatch by route; the first list entry owns the expert's tile. */
+    const bool pair_grid = !pool && pairs < ne;
+    const uint32_t grid_experts = pair_grid ? (uint32_t)pairs : ne;
     struct {
-        uint32_t tokens, top_k, cols, rows, type, stride, up, streamed, tiles;
+        uint32_t tokens, top_k, cols, rows, type, stride, up, streamed, tiles, pair_grid;
         float clamp;
-    } args = {tokens, top_k, cols, rows, type, stride, up, pool != NULL, tiles, clamp};
+    } args = {tokens, top_k, cols, rows, type, stride, up, pool != NULL, tiles, pair_grid, clamp};
     qwen4_bind b[6];
     if (!stride || !tokens || !top_k || !ne || cols % 32 || rows % 32 ||
         !qwen4_bind_tensor(&b[0], x, (up ? tokens : pairs) * cols * 4, "m5 input") ||
@@ -55816,12 +55820,12 @@ static int m5_expert_mm(
     if (r64 < 0) r64 = !(getenv("DS4_M5_EXPERT_R64") && getenv("DS4_M5_EXPERT_R64")[0] == '0');
     if (r64 && rows % 64u == 0 && !g_m5_simd_tuning)
         return m5_dispatch(M5_K_EXPERT_MM64, &args, sizeof(args), b, 6,
-                           MTLSizeMake(rows / 64u, ne, tiles), MTLSizeMake(256, 1, 1));
+                           MTLSizeMake(rows / 64u, grid_experts, tiles), MTLSizeMake(256, 1, 1));
     const int kernel = type == 39u ? M5_K_EXPERT_MM_MXFP4 :
                        type == 10u ? M5_K_EXPERT_MM_Q2K : M5_K_EXPERT_MM;
     // Schedule a given expert's route tiles together to reuse its weights.
     return m5_dispatch(kernel, &args, sizeof(args), b, 6,
-                       MTLSizeMake(rows / 32u, tiles, ne), MTLSizeMake(128, 1, 1));
+                       MTLSizeMake(rows / 32u, tiles, grid_experts), MTLSizeMake(128, 1, 1));
 }
 
 int ds4_gpu_m5_expert_mm_tensor(

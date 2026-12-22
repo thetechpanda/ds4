@@ -1685,7 +1685,7 @@ static inline float m5_expert_dot(device const char *row, device const float *x,
 }
 
 struct m5_mm_args {
-    uint tokens, top_k, cols, rows, type, stride, up, streamed, tiles;
+    uint tokens, top_k, cols, rows, type, stride, up, streamed, tiles, pair_grid;
     float clamp_scale;
 };
 
@@ -1820,10 +1820,12 @@ kernel void kernel_m5_expert_mm_t(
         uint3 group [[threadgroup_position_in_grid]],
         ushort tid [[thread_index_in_threadgroup]],
         ushort sg [[simdgroup_index_in_threadgroup]]) {
-    const uint e = group.z, row = group.x * 32u;
+    const uint e = a.pair_grid ? uint(slots[group.z]) : group.z, row = group.x * 32u;
     const uint n = counts[e];
     if (group.y * 32u >= n) return;
     device const int *list = lists + e * a.tokens;
+    // Only the first listed route for an expert owns its output tile.
+    if (a.pair_grid && uint(list[0]) != group.z) return;
     const uint slot = a.streamed ? uint(slots[list[0]]) : e;
     const uint wr = Q ? 8u * sg + (uint)dsv41_mma_coord(tid & 31u).y : tid / 4u;
     device const char *w = weights + ((uint64_t)slot * a.rows + row + wr) * a.stride;
@@ -2264,10 +2266,13 @@ kernel void kernel_m5_expert_mm64(
         uint3 group [[threadgroup_position_in_grid]],
         ushort tid [[thread_index_in_threadgroup]],
         ushort sg [[simdgroup_index_in_threadgroup]]) {
-    const uint e = group.y, row = group.x * 64u;
+    const uint e = a.pair_grid ? uint(slots[group.y]) : group.y;
+    const uint row = group.x * 64u;
     const uint n = counts[e];
     if (!n) return;
     device const int *list = lists + e * a.tokens;
+    // Only the first listed route for an expert owns its output tile.
+    if (a.pair_grid && uint(list[0]) != group.y) return;
     const uint slot = a.streamed ? uint(slots[list[0]]) : e;
     device const char *w = weights + ((uint64_t)slot * a.rows + row + tid / 4) * a.stride;
     /* A (64 rows x 32), then up to 64 routes x 32; the output transpose
