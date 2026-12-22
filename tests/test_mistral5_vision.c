@@ -94,6 +94,94 @@ static bool check_patch_rows(const ds4_model *vm, const ds4_tensor *w) {
     return ok;
 }
 
+/* Independent scalar area-resize reference. Integrate source-pixel coverage
+ * directly instead of reusing m5_vis_area_span's tap construction. */
+static double area_axis_weight(uint32_t dst_i, uint32_t src, uint32_t dst,
+                               uint32_t src_i) {
+    const double lo = (double)dst_i * src / dst;
+    const double hi = (double)(dst_i + 1u) * src / dst;
+    const double overlap = fmin(hi, (double)src_i + 1.0) - fmax(lo, src_i);
+    return overlap > 0.0 ? overlap * dst / src : 0.0;
+}
+
+static float *reference_area_patches(const ds4_mistral5_vision_weights *vw,
+                                     const ds4_image *image,
+                                     uint32_t tw, uint32_t th) {
+    const uint32_t P = vw->patch_size;
+    float *patches = xmalloc((size_t)3 * th * tw * sizeof(*patches));
+    for (uint32_t y = 0; y < th; y++) {
+        for (uint32_t x = 0; x < tw; x++) {
+            double rgb[3] = {0};
+            for (uint32_t sy = 0; sy < image->height; sy++) {
+                const double wy = area_axis_weight(y, image->height, th, sy);
+                if (wy == 0.0) continue;
+                const uint8_t *row = image->rgb + (size_t)sy * image->width * 3;
+                for (uint32_t sx = 0; sx < image->width; sx++) {
+                    const double weight = wy * area_axis_weight(x, image->width, tw, sx);
+                    if (weight == 0.0) continue;
+                    for (uint32_t c = 0; c < 3; c++) rgb[c] += weight * row[3 * sx + c];
+                }
+            }
+            const size_t patch = (size_t)(y / P) * (tw / P) + x / P;
+            for (uint32_t c = 0; c < 3; c++) {
+                const float value = (float)(rgb[c] / 255.0);
+                patches[((patch * 3 + c) * P + y % P) * P + x % P] =
+                    (value - vw->mean[c]) / vw->std[c];
+            }
+        }
+    }
+    return patches;
+}
+
+static bool check_area_patch_reference(const ds4_mistral5_vision_weights *vw) {
+    struct {
+        uint32_t sw, sh, tw, th;
+    } cases[] = {
+        {83, 57, 84, 84},       /* both axes grow to cover partial patches */
+        {280, 224, 140, 112},   /* both axes shrink */
+    };
+    const uint32_t P = vw->patch_size;
+    for (size_t ci = 0; ci < sizeof(cases) / sizeof(cases[0]); ci++) {
+        const uint32_t sw = cases[ci].sw, sh = cases[ci].sh;
+        const uint32_t tw = cases[ci].tw, th = cases[ci].th;
+        if (tw % P || th % P) {
+            fprintf(stderr, "area reference target %ux%u is not patch aligned (P=%u)\n",
+                    tw, th, P);
+            return false;
+        }
+        ds4_image image = {.width = sw, .height = sh};
+        image.rgb = xmalloc((size_t)sw * sh * 3);
+        for (uint32_t y = 0; y < sh; y++) {
+            for (uint32_t x = 0; x < sw; x++) {
+                const size_t i = ((size_t)y * sw + x) * 3;
+                image.rgb[i] = (uint8_t)(17u * x + 31u * y + 3u);
+                image.rgb[i + 1] = (uint8_t)(11u * x + 7u * y + 101u);
+                image.rgb[i + 2] = (uint8_t)(5u * x + 19u * y + 211u);
+            }
+        }
+        float *actual = m5_vis_patches(vw, &image, tw, th);
+        float *expected = reference_area_patches(vw, &image, tw, th);
+        const size_t values = (size_t)3 * th * tw;
+        bool ok = true;
+        for (size_t i = 0; i < values; i++) {
+            const float error = fabsf(actual[i] - expected[i]);
+            if (!(error <= 2e-5f * (1.0f + fabsf(expected[i])))) {
+                fprintf(stderr,
+                        "area reference mismatch %ux%u->%ux%u value=%zu actual=%.9g expected=%.9g\n",
+                        sw, sh, tw, th, i, actual[i], expected[i]);
+                ok = false;
+                break;
+            }
+        }
+        free(expected);
+        free(actual);
+        ds4_image_free(&image);
+        if (!ok) return false;
+    }
+    puts("Mistral 5 patch rows match independent area reference (grow/shrink)");
+    return true;
+}
+
 static bool check(ds4_engine *engine, uint32_t width, uint32_t height) {
     ds4_image image = {.width = width, .height = height};
     image.rgb = xmalloc((size_t)width * height * 3);
@@ -107,6 +195,13 @@ static bool check(ds4_engine *engine, uint32_t width, uint32_t height) {
     ok = ok && ds4_engine_vision_encode_image(engine, &image, &gpu, err, sizeof(err)) &&
          gpu.token_count && gpu.token_count == cpu.token_count &&
          gpu.grid_width == cpu.grid_width && gpu.grid_height == cpu.grid_height;
+    const uint32_t unit = engine->mistral5_vision_weights.patch_size *
+                         engine->mistral5_vision_weights.spatial_merge_size;
+    const uint32_t expected_w = ((width + unit - 1u) / unit) * unit;
+    const uint32_t expected_h = ((height + unit - 1u) / unit) * unit;
+    const uint32_t expected_gw = expected_w / unit;
+    const uint32_t expected_gh = expected_h / unit;
+    ok = ok && gpu.grid_width == expected_gw && gpu.grid_height == expected_gh;
     const uint32_t dim = engine->mistral5_vision_weights.proj_dim;
     double worst = 0;
     for (uint32_t i = 0; ok && i < gpu.token_count; ++i) {
@@ -118,7 +213,11 @@ static bool check(ds4_engine *engine, uint32_t width, uint32_t height) {
             norm += ref * ref;
         }
         double error = sqrt(diff / fmax(norm, 1e-30));
-        if (!(error <= 0.005)) ok = false;
+        if (!(error <= 0.005)) {
+            fprintf(stderr, "%ux%u merged token %u relative L2 %.7g exceeds 0.005\n",
+                    width, height, i, error);
+            ok = false;
+        }
         worst = fmax(worst, error);
     }
     printf("%ux%u: %u rows, worst relative L2 %.7g\n", width, height, gpu.token_count, worst);
@@ -131,8 +230,9 @@ static bool check(ds4_engine *engine, uint32_t width, uint32_t height) {
 
 int main(int argc, char **argv) {
     const bool bench = argc >= 4 && strcmp(argv[2], "--bench") == 0;
-    if (argc != 2 && !bench) {
-        fprintf(stderr, "usage: %s VISION-BF16.gguf [--bench IMAGE ...]\n", argv[0]);
+    const bool preprocess_only = argc == 3 && strcmp(argv[2], "--preprocess-only") == 0;
+    if (argc != 2 && !bench && !preprocess_only) {
+        fprintf(stderr, "usage: %s VISION-BF16.gguf [--preprocess-only | --bench IMAGE ...]\n", argv[0]);
         return 2;
     }
     ds4_engine *e = xcalloc(1, sizeof(*e));
@@ -149,6 +249,13 @@ int main(int argc, char **argv) {
     mistral5_vision_weights_bind(&e->mistral5_vision_weights, vm);
     e->vision_kind = DS4_VISION_MISTRAL5;
     e->vision_ready = true;
+    if (preprocess_only) {
+        bool ok = check_area_patch_reference(&e->mistral5_vision_weights);
+        if (vm->map) model_close(vm);
+        if (language.map) model_close(&language);
+        free(e);
+        return ok ? 0 : 1;
+    }
     e->vision_map_ready = ds4_gpu_init() && ds4_gpu_set_model_map_range(vm->map, vm->size,
             vm->tensor_data_pos, vm->size - vm->tensor_data_pos, vm->max_tensor_bytes);
 #if defined(__APPLE__)

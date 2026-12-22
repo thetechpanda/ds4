@@ -127,6 +127,20 @@ static void ds4_sha256_final(ds4_sha256 *sha, uint8_t out[32]) {
     }
 }
 
+void ds4_mistral5_vision_fingerprint(const uint8_t image_fingerprint[32],
+                                    uint8_t out[32]) {
+    /* Bump the final component when Mistral preprocessing changes. Keeping the
+     * source image digest in the domain-separated hash preserves distinctness
+     * for equal-row-count images. */
+    static const char domain[] = "ds4/mistral5-vision/mistral-common-area-v1";
+    if (!image_fingerprint || !out) return;
+    ds4_sha256 sha;
+    ds4_sha256_init(&sha);
+    ds4_sha256_update(&sha, domain, sizeof(domain) - 1);
+    ds4_sha256_update(&sha, image_fingerprint, 32);
+    ds4_sha256_final(&sha, out);
+}
+
 static void ds4_image_error(char *error, size_t cap, const char *message) {
     if (!error || cap == 0) return;
     snprintf(error, cap, "%s", message);

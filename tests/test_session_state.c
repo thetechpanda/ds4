@@ -62,6 +62,33 @@ static void test_m5_mixer_aux_layout(void) {
     g_ds4_shape = saved_shape;
 }
 
+static void test_mistral5_area_patches(void) {
+    ds4_mistral5_vision_weights vw = {.patch_size = 2, .std = {1, 1, 1}};
+    uint8_t rgb[] = {0,0,0, 50,0,0, 100,0,0, 150,0,0, 200,0,0,
+                     0,0,0, 50,0,0, 100,0,0, 150,0,0, 200,0,0};
+    ds4_image im = {.width = 5, .height = 2, .rgb = rgb};
+    /* INTER_AREA averages 2.5 source pixels per column unless the other axis grows. */
+    float *p = m5_vis_patches(&vw, &im, 2, 2);
+    assert(fabsf(p[0] * 255 - 40) < 1e-4f && fabsf(p[1] * 255 - 160) < 1e-4f);
+    free(p);
+    im.height = 1;
+    p = m5_vis_patches(&vw, &im, 2, 2);
+    assert(fabsf(p[0] * 255 - 30) < 1e-4f && fabsf(p[3] * 255 - 140) < 1e-4f);
+    free(p);
+    im.width = 3;
+    p = m5_vis_patches(&vw, &im, 4, 2);
+    assert(fabsf(p[1] * 255 - 100.f / 3) < 1e-4f && fabsf(p[12] * 255 - 200.f / 3) < 1e-4f);
+    free(p);
+
+    /* At 1280 -> 1288, OpenCV samples column 639 for output column 644. */
+    uint8_t stripe[1280 * 3] = {0};
+    stripe[639 * 3] = 255;
+    im = (ds4_image){.width = 1280, .height = 1, .rgb = stripe};
+    p = m5_vis_patches(&vw, &im, 1288, 2);
+    assert(p[(644 / 2) * 12] == 1.f);
+    free(p);
+}
+
 static void test_vision_prefix(void) {
     ds4_session *s = calloc(1, sizeof(*s));
     assert(s);
@@ -174,6 +201,22 @@ static void test_vision_fingerprint_prefix(void) {
     assert(!ds4_session_vision_fingerprint_prefix_matches(s, images, 2));
     assert(!ds4_session_vision_fingerprint_prefix_matches(NULL, images, 2));
     free(s);
+
+    /* Same pixel hash and row count still miss an old Mistral checkpoint
+     * whose identity was the raw image hash before the resize algorithm fix. */
+    ds4_session old_m5 = {0};
+    old_m5.checkpoint_valid = true;
+    old_m5.checkpoint.len = 100;
+    uint8_t raw[32] = {0x47};
+    ds4_vision_identity old_identity = {.token_start = 20, .token_count = 10};
+    memcpy(old_identity.fingerprint, raw, sizeof(raw));
+    old_m5.checkpoint_images = &old_identity;
+    old_m5.checkpoint_image_count = 1;
+    ds4_vision_span new_m5 = {.token_start = 20, .embedding = {.token_count = 10}};
+    ds4_mistral5_vision_fingerprint(raw, new_m5.embedding.fingerprint);
+    assert(!ds4_session_vision_fingerprint_prefix_matches(&old_m5, &new_m5, 1));
+    memcpy(old_identity.fingerprint, new_m5.embedding.fingerprint, sizeof(raw));
+    assert(ds4_session_vision_fingerprint_prefix_matches(&old_m5, &new_m5, 1));
 }
 
 static void test_rewind(void) {
@@ -1371,6 +1414,7 @@ int main(void) {
     test_qwen4_sampling();
     test_dspark_tp_verify_flags();
     test_dspark_tp_split_reserve();
+    test_mistral5_area_patches();
     test_vision_prefix();
     test_vision_fingerprint_prefix();
     test_rewind();
