@@ -1,0 +1,282 @@
+diff --git a/.gitignore b/.gitignore
+index 987b7caed44095478022fa652d0535fac4843a0a..d7a13eb8032bf5411b361b6783c456b3fbb5ea52 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -102,6 +102,7 @@
+ /tests/test_deepseek4_vision_image
+ /tests/test_image_decode
+ /tests/test_deepseek41_metal
++/tests/test_fp8_kv_max
+ /tests/test_deepseek41_cuda
+ /tests/test_cuda_q8_rows
+ /tests/test_cuda_reductions
+diff --git a/Makefile b/Makefile
+index 16e4a3a171fd7591177f846daed8321494cf4049..6f5ae72de722e7095719ec1891954aae0ed636b2 100644
+--- a/Makefile
++++ b/Makefile
+@@ -418,6 +418,13 @@ tests/test_deepseek41_metal: tests/test_deepseek41_metal.o $(CORE_OBJS)
+ test-deepseek41-metal: tests/test_deepseek41_metal
+ 	./tests/test_deepseek41_metal
+ 
++tests/test_fp8_kv_max: tests/test_fp8_kv_max.c ds4_gpu.h $(CORE_OBJS)
++	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -I. -o $@ $< $(CORE_OBJS) $(METAL_LDLIBS)
++
++.PHONY: test-fp8-kv-max
++test-fp8-kv-max: tests/test_fp8_kv_max
++	./tests/test_fp8_kv_max
++
+ tests/test_deepseek41_graph.o: tests/test_deepseek41_graph.c ds4.c ds4_gpu.h ds4_engram.h
+ 	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -Wno-unused-function -I. -c -o $@ $<
+ 
+@@ -1651,6 +1658,7 @@ clean:
+ 	rm -f tests/test_metal_ssd_reuse
+ 	rm -f tests/test_metal_command_memory
+ 	rm -f tests/test_deepseek41_metal
++	rm -f tests/test_fp8_kv_max
+ 	rm -f tests/test_deepseek41_cuda
+ 	rm -f tests/test_cuda_q8_rows
+ 	rm -f tests/test_cuda_q8_pair
+diff --git a/metal/norm.metal b/metal/norm.metal
+index 31adbb171a1adebc4a4ccfb2b3bc4165cc7583d0..c1f6a756163d3284f8a8723b5fd60c23f7abb233 100644
+--- a/metal/norm.metal
++++ b/metal/norm.metal
+@@ -243,12 +243,11 @@ kernel void kernel_dsv4_qkv_rms_norm_f32_4(
+ // FP8/raw finalizer were three back-to-back dispatches on the same rows.
+ // The q threadgroup is byte-identical to kernel_dsv4_qkv_rms_norm_f32_4.
+ // The kv threadgroup continues with the shared affine-row RoPE helper (lane
+-// mapping preserved: r == lane on the first 64 lanes) and a verbatim copy of
+-// kernel_dsv4_kv_fp8_store_f32 with its work predicated to the first 64
+-// lanes (barriers stay uniform across the whole threadgroup).  Arithmetic,
+-// order and rounding are unchanged; gated and verified against
+-// full-vocabulary logits before promotion.
+-kernel void kernel_dsv4_qkv_rms_norm_kv_rope_fp8_store_f32(
++// mapping preserved: r == lane on the first 64 lanes) and the original FP8
++// finalizer tree. The optional SIMD max schedule changes only the reduction
++// and lane assignment; scale, quantization and round-trip stay identical.
++template <bool SIMD_MAX>
++kernel void kernel_dsv4_qkv_rms_norm_kv_rope_fp8_store_f32_impl(
+         constant ds4_metal_args_qkv_rms_norm & args,
+         constant ds4_metal_args_dsv4_rope_affine_pair & rope,
+         constant ds4_metal_args_dsv4_kv_fp8_store & store,
+@@ -314,7 +313,7 @@ kernel void kernel_dsv4_qkv_rms_norm_kv_rope_fp8_store_f32(
+         return;
+     }
+ 
+-    // KV RoPE tail in place, then the FP8/raw finalizer (verbatim bodies).
++    // KV RoPE tail in place, then the FP8/raw finalizer.
+     threadgroup_barrier(mem_flags::mem_device_and_threadgroup);
+ 
+     device char *kv_row = (device char *)(kv_dst + row * row_stride4);
+@@ -344,12 +343,42 @@ kernel void kernel_dsv4_qkv_rms_norm_kv_rope_fp8_store_f32(
+     device float *raw = raw_cache + (int64_t)store.raw_row * head_dim;
+     threadgroup float *scratch = shmem_f32 + 32;
+ 
++    if (SIMD_MAX) {
++        // A SIMD group owns one 64-value chunk; each lane owns two stores.
++        // The RoPE producer barrier above covers all groups before these loads.
++        for (int off = (int)sgitg * 64; off < n_nope; off += (int)ntg.x * 2) {
++            const int i0 = off + (int)tiisg;
++            const int i1 = i0 + 32;
++            const float v0 = i0 < n_nope ? kv[i0] : 0.0f;
++            const float v1 = i1 < n_nope ? kv[i1] : 0.0f;
++            const float amax = max(simd_max(max(abs(v0), abs(v1))), 1.0e-4f);
++            const float fp8_scale = exp2(ceil(log2(amax / 448.0f)));
++            if (i0 < n_nope) {
++                const float q = dsv4_e4m3fn_dequant(clamp(v0 / fp8_scale, -448.0f, 448.0f)) * fp8_scale;
++                kv[i0] = q;
++#ifdef DS4_METAL_KV_RAW_F32
++                raw[i0] = q;
++#else
++                raw[i0] = (float)((half)q);
++#endif
++            }
++            if (i1 < n_nope) {
++                const float q = dsv4_e4m3fn_dequant(clamp(v1 / fp8_scale, -448.0f, 448.0f)) * fp8_scale;
++                kv[i1] = q;
++#ifdef DS4_METAL_KV_RAW_F32
++                raw[i1] = q;
++#else
++                raw[i1] = (float)((half)q);
++#endif
++            }
++        }
++    } else {
+     for (int off = 0; off < n_nope; off += 64) {
+         float v = 0.0f;
+         if (tid < 64u && off + (int)tid < n_nope) {
+             v = kv[off + tid];
+-            scratch[tid] = abs(v);
+         }
++        if (tid < 64u) scratch[tid] = abs(v);
+         threadgroup_barrier(mem_flags::mem_threadgroup);
+ 
+         for (uint stride = 32; stride > 0; stride >>= 1) {
+@@ -372,6 +401,7 @@ kernel void kernel_dsv4_qkv_rms_norm_kv_rope_fp8_store_f32(
+         }
+         threadgroup_barrier(mem_flags::mem_threadgroup);
+     }
++    }
+ 
+     if (tid < 64u) {
+         for (int i = n_nope + tid; i < head_dim; i += 64) {
+@@ -383,3 +413,14 @@ kernel void kernel_dsv4_qkv_rms_norm_kv_rope_fp8_store_f32(
+         }
+     }
+ }
++
++typedef decltype(kernel_dsv4_qkv_rms_norm_kv_rope_fp8_store_f32_impl<false>)
++        dsv4_qkv_rms_norm_kv_rope_fp8_store_t;
++
++template [[host_name("kernel_dsv4_qkv_rms_norm_kv_rope_fp8_store_f32")]]
++kernel dsv4_qkv_rms_norm_kv_rope_fp8_store_t
++kernel_dsv4_qkv_rms_norm_kv_rope_fp8_store_f32_impl<false>;
++
++template [[host_name("kernel_dsv4_qkv_rms_norm_kv_rope_fp8_store_f32_simd_max")]]
++kernel dsv4_qkv_rms_norm_kv_rope_fp8_store_t
++kernel_dsv4_qkv_rms_norm_kv_rope_fp8_store_f32_impl<true>;
+diff --git a/speed-bench/README.md b/speed-bench/README.md
+index f39c0d77cd45628df5c1a6e1e7210b10c4695677..53c8342e719136e64434978a875f0fb89328892a 100644
+--- a/speed-bench/README.md
++++ b/speed-bench/README.md
+@@ -54,21 +54,18 @@ legacy decode path, including token selection, use:
+   --tokens 1024
+ ```
+ 
+-For single-host V4.1 Flash SSD decode on Metal, use the per-layer wait
+-as the rollback arm. The harness labels the default schedule as control
+-and the rollback as candidate.
++To compare the optional SIMD-group FP8 KV max reduction in the fused decode
++norm/RoPE/store finalizer against its original tree on one Metal engine, run
++`make test-fp8-kv-max` and then:
+ 
+-```sh
+-./speed-bench/metal_decode_schedule_bench \
+-  -m gguf/DeepSeek-V4.1-Flash-Q2.gguf --ssd-streaming \
+-  --prompt-file speed-bench/promessi_sposi.txt --prefix-tokens 2048 \
+-  --ctx 8257 --tokens 512 --include-selection \
+-  --candidate-env DS4_METAL_DISABLE_V41_STREAM_DECODE_QUEUE
++```
++./speed-bench/metal_decode_schedule_bench -m /path/to/flash-0731.gguf \
++  --candidate-env DS4_METAL_FP8_KV_SIMD_MAX --include-selection --tokens 512
+ ```
+ 
+-Expert selection and cache replacement synchronize within each layer.
+-The default schedule waits at token completion. For the original M2 Ultra
+-measurements, see the [SSD decode queue benchmarks](v41_decode_queue_m2_ultra.md).
++The standalone 64-thread FP8 finalizers are not affected. Setting
++`DS4_METAL_FP8_KV_SIMD_MAX=1` for a normal model run selects the SIMD schedule;
++without it the original tree remains the default.
+ 
+ ### Metal prefill variant A/B
+ 
+diff --git a/tests/test_fp8_kv_max.c b/tests/test_fp8_kv_max.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..0b3a4c6b105562217894186b0be241161c38e7e5
+--- /dev/null
++++ b/tests/test_fp8_kv_max.c
+@@ -0,0 +1,105 @@
++#include "ds4_gpu.h"
++
++#include <math.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++#define CHECK(x) do { if (!(x)) { \
++    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); return 1; \
++} } while (0)
++
++enum { Q_N = 1024, KV_MAX = 576, RAW_CAP = 2 };
++
++int main(void) {
++    const size_t page = (size_t)getpagesize();
++    const size_t model_bytes = page * 2;
++    void *model = NULL;
++    CHECK(!posix_memalign(&model, page, model_bytes));
++    float *q_weight = model;
++    float *kv_weight = (float *)((char *)model + page);
++    for (int i = 0; i < Q_N; i++) q_weight[i] = 1.0f;
++    CHECK(ds4_gpu_set_model_map(model, model_bytes));
++
++    ds4_gpu_tensor *q = ds4_gpu_tensor_alloc_managed(Q_N * sizeof(float));
++    ds4_gpu_tensor *q_out = ds4_gpu_tensor_alloc_managed(Q_N * sizeof(float));
++    ds4_gpu_tensor *kv = ds4_gpu_tensor_alloc_managed(KV_MAX * sizeof(float));
++    ds4_gpu_tensor *kv_out = ds4_gpu_tensor_alloc_managed(KV_MAX * sizeof(float));
++    ds4_gpu_tensor *raw = ds4_gpu_tensor_alloc_managed(RAW_CAP * KV_MAX * sizeof(float));
++    CHECK(q && q_out && kv && kv_out && raw);
++
++    float q_input[Q_N], kv_input[KV_MAX], raw_input[RAW_CAP * KV_MAX];
++    float q_ref[Q_N], kv_ref[KV_MAX], raw_ref[RAW_CAP * KV_MAX];
++    float q_new[Q_N], kv_new[KV_MAX], raw_new[RAW_CAP * KV_MAX];
++    for (int i = 0; i < Q_N; i++) q_input[i] = (float)(i % 31 - 15) / 32.0f;
++    const int shapes[][2] = {{64, 64}, {68, 64}, {128, 64}, {128, 66},
++                             {132, 64}, {256, 64}, {512, 64}, {576, 64}};
++    unsigned finite_cases = 0, nonfinite_matches = 0;
++    for (unsigned shape = 0; shape < sizeof(shapes) / sizeof(*shapes); shape++) {
++        const int n = shapes[shape][0], rot = shapes[shape][1];
++        for (int mode = 0; mode < 8; mode++) {
++            for (int i = 0; i < n; i++) {
++                const float boundary[] = {0x1p-20f, 0x1p-12f, 0x1p-4f,
++                                          0.9999f, 1.0f, 1.0001f, 448.0f};
++                const float v = mode == 0 ? 0.0f : mode == 1 ? boundary[i % 7] :
++                    mode == 2 ? (float)((i * 7919) % 4093) / 123.0f :
++                    mode == 3 ? (i % 3 ? 0x1p-18f : 0x1p-25f) :
++                    (float)((i * 17) % 63 + 1) / 16.0f;
++                kv_input[i] = i & 1 ? -v : v;
++                kv_weight[i] = 1.0f;
++            }
++            // Norm's input stays finite, but its output has one non-finite
++            // non-RoPE value for the reduction's NaN/Inf characterization.
++            if (mode >= 4 && n > rot) {
++                int lane = mode < 6 ? 0 : mode == 6 ? 33 : 63;
++                if (lane >= n - rot) lane = n - rot - 1;
++                kv_weight[lane] = (mode & 1) ? INFINITY : NAN;
++            }
++            for (int i = 0; i < RAW_CAP * n; i++) raw_input[i] = -123.0f;
++            for (int variant = 0; variant < 2; variant++) {
++                if (variant) setenv("DS4_METAL_FP8_KV_SIMD_MAX", "1", 1);
++                else unsetenv("DS4_METAL_FP8_KV_SIMD_MAX");
++                CHECK(ds4_gpu_tensor_write(q, 0, q_input, sizeof(q_input)));
++                CHECK(ds4_gpu_tensor_write(kv, 0, kv_input, n * sizeof(float)));
++                CHECK(ds4_gpu_tensor_write(raw, 0, raw_input, RAW_CAP * n * sizeof(float)));
++                CHECK(ds4_gpu_dsv4_qkv_rms_norm_kv_rope_fp8_store_tensor(
++                    q_out, q, model, model_bytes, 0, Q_N,
++                    kv_out, kv, page, n, raw, RAW_CAP, 1, rot,
++                    97, 4096, 10000.0f, 1.0f, 0.0f, 1.0f, 32.0f, 1.0f, 1e-6f));
++                float *qo = variant ? q_new : q_ref;
++                float *ko = variant ? kv_new : kv_ref;
++                float *ro = variant ? raw_new : raw_ref;
++                CHECK(ds4_gpu_tensor_read(q_out, 0, qo, sizeof(q_ref)));
++                CHECK(ds4_gpu_tensor_read(kv_out, 0, ko, n * sizeof(float)));
++                CHECK(ds4_gpu_tensor_read(raw, 0, ro, RAW_CAP * n * sizeof(float)));
++            }
++            const int same = !memcmp(q_ref, q_new, sizeof(q_ref)) &&
++                             !memcmp(kv_ref, kv_new, n * sizeof(float)) &&
++                             !memcmp(raw_ref, raw_new, RAW_CAP * n * sizeof(float));
++            if (mode < 4) {
++                if (!same) fprintf(stderr, "finite mismatch: head=%d rot=%d mode=%d\n", n, rot, mode);
++                CHECK(same);
++                finite_cases++;
++            } else {
++                nonfinite_matches += same;
++                const int lane = mode < 6 ? 0 : mode == 6 ? 33 : 63;
++                const int active_lane = lane < n - rot ? lane : n - rot - 1;
++                fprintf(stderr, "nonfinite head=%d rot=%d %s: %s (KV=%a raw=%a)\n",
++                        n, rot, mode & 1 ? "Inf" : "NaN",
++                        same ? "bitwise match" : "differs",
++                        active_lane >= 0 ? kv_ref[active_lane] : 0.0f,
++                        active_lane >= 0 ? raw_ref[n + active_lane] : 0.0f);
++            }
++        }
++    }
++    unsetenv("DS4_METAL_FP8_KV_SIMD_MAX");
++    fprintf(stderr, "FP8 fused max: %u finite byte-exact cases; %u/32 nonfinite bitwise matches\n",
++            finite_cases, nonfinite_matches);
++    ds4_gpu_tensor_free(q); ds4_gpu_tensor_free(q_out);
++    ds4_gpu_tensor_free(kv); ds4_gpu_tensor_free(kv_out); ds4_gpu_tensor_free(raw);
++    ds4_gpu_cleanup();
++    free(model);
++    return 0;
++}

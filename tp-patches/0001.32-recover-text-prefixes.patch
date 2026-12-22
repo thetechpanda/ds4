@@ -1,0 +1,165 @@
+diff --git a/docs/PREFIX-RECOVERY.md b/docs/PREFIX-RECOVERY.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..9287e64e94c3db5ecdca31ac6b36df4354ef4d1f
+--- /dev/null
++++ b/docs/PREFIX-RECOVERY.md
+@@ -0,0 +1,25 @@
++# Prefix recovery after history rewrites
++
++Clients may replace old image results with omission notices. This changes
++historical tokens and image identities, so the latest live checkpoint cannot
++serve as a prefix of the next request. DeepSeek compressor state cannot be
++rewound to an arbitrary common prefix by truncating the token list.
++
++The server automatically retains one text session snapshot per slot. For long
++text requests it saves the first 8,192 tokens. For image requests it saves up to
++8,192 tokens before the first image, provided at least 512 text tokens precede
++that image. The existing `--image-prefix-snapshot` option retains its larger
++chat-anchor snapshot behavior.
++
++Both slot routing and execution recognize this snapshot when its token prefix
++matches the incoming prompt and no incoming image starts inside that prefix.
++Restoration validates the loaded frontier and confirms it contains no vision
++state. A restore failure invalidates the session and falls back to normal
++prefill. Successful recovery reports `cache_source: prefix-snapshot` in traces
++and includes the restored tokens in cache-read usage.
++
++This avoids rebuilding the saved text prefix; changed history and the suffix
++still require prefill. It does not preserve the entire common prefix through
++earlier images. Snapshot storage consumes additional memory per slot and is
++unsupported for distributed sessions by the current snapshot API. A running
++server must be restarted with the rebuilt executable to use this behavior.
+diff --git a/ds4_server.c b/ds4_server.c
+index 723497f1aa7c5003e0186e7f3779a6685fa583ee..0d49096af34df5413fcf6f4b9b9057aeb1124964 100644
+--- a/ds4_server.c
++++ b/ds4_server.c
+@@ -12341,6 +12341,7 @@ typedef enum {
+     REUSE_MEMORY_TOKEN,
+     REUSE_THINKING_VISIBLE,
+     REUSE_MEMORY_TEXT,
++    REUSE_PREFIX_SNAPSHOT,
+ } slot_reuse_kind;
+ 
+ typedef struct {
+@@ -12350,8 +12351,36 @@ typedef struct {
+     int matched_ids;    /* tool-output tiers: number of bound call ids */
+ } slot_reuse;
+ 
++/* These snapshots contain text state only. Reject an image starting inside
++ * their prefix even when the placeholder token ids happen to match. */
++static int slot_snapshot_prefix(const server_slot *slot, const request *req) {
++    int n = slot->image_prefix_tokens.len;
++    if (n <= 0 || !slot->image_prefix_snap.len || req->prompt.len <= n ||
++        memcmp(slot->image_prefix_tokens.v, req->prompt.v,
++               (size_t)n * sizeof(req->prompt.v[0]))) return 0;
++    for (size_t i = 0; i < req->image_count; i++)
++        if (req->images[i].token_start < (uint32_t)n) return 0;
++    return n;
++}
++
++static slot_reuse slot_probe_live_locked(server *s, server_slot *slot,
++                                         const request *req);
++
+ static slot_reuse slot_probe_reuse_locked(server *s, server_slot *slot,
+                                           const request *req) {
++    slot_reuse pr = slot_probe_live_locked(s, slot, req);
++    if (pr.kind == REUSE_NONE && slot && req) {
++        int n = slot_snapshot_prefix(slot, req);
++        if (n > 0) {
++            pr.kind = REUSE_PREFIX_SNAPSHOT;
++            pr.reuse_tokens = n;
++        }
++    }
++    return pr;
++}
++
++static slot_reuse slot_probe_live_locked(server *s, server_slot *slot,
++                                         const request *req) {
+     slot_reuse pr = { REUSE_NONE, 0, 0, 0 };
+     if (!s || !slot || !slot->session || !req) return pr;
+     if (!ds4_session_checkpoint_valid(slot->session)) return pr;
+@@ -14720,6 +14749,11 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+         cache_source = "memory-text";
+         prompt_for_sync = &effective_prompt;
+         break;
++    case REUSE_PREFIX_SNAPSHOT:
++        cached = image_prefix_try_restore(s, slot, &j->req.prompt,
++                                          reuse.reuse_tokens);
++        if (cached > 0) cache_source = "prefix-snapshot";
++        break;
+     case REUSE_NONE:
+     default:
+         cached = 0;
+@@ -14775,6 +14809,45 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+             cached = disk_cached;
+             cache_source = "disk-text";
+             prompt_for_sync = &effective_prompt;
++            if ((disk_cache_ext_flags & KV_EXT_THINKING_VISIBLE) &&
++                disk_cache_text_bytes > 0 && j->req.prompt_text &&
++                disk_cache_text_bytes <= strlen(j->req.prompt_text))
++            {
++                /* The restored payload holds hidden reasoning keyed by this
++                 * visible prefix.  Re-arm the visible frontier so checkpoints
++                 * written while prefilling the rest of this prompt (continued
++                 * stores) are keyed by client-visible text again instead of
++                 * by the detokenized hidden tokens. */
++                char *visible = xstrndup(j->req.prompt_text, disk_cache_text_bytes);
++                thinking_live_remember(s, slot, visible, &j->req);
++                free(visible);
++                thinking_live_rearmed_from_disk = true;
++            }
++        }
++    }
++    int image_prefix_store_len = 0;
++    if (cached == 0) {
++        /* DeepSeek cannot roll back compressor state to an arbitrary common
++         * prefix. Keep a bounded, valid text frontier instead. Image requests
++         * stop before the first image; long text requests keep the first 8K.
++         * The explicit image option keeps its historical chat-anchor choice. */
++        int anchor = multimodal ? image_prefix_anchor(s, &j->req) :
++                     (j->req.prompt.len > 8192 ? 8192 : 0);
++        if (multimodal && !s->image_prefix_snapshot) {
++            uint32_t first = UINT32_MAX;
++            for (size_t i = 0; i < j->req.image_count; i++)
++                if (j->req.images[i].token_start < first)
++                    first = j->req.images[i].token_start;
++            anchor = first > 8192 ? 8192 : (int)first;
++            if (anchor < 512) anchor = 0;
++        }
++        const int restored = image_prefix_try_restore(s, slot, &j->req.prompt,
++                                                      anchor);
++        if (restored > 0) {
++            cached = restored;
++            cache_source = "image-prefix";
++        } else {
++            image_prefix_store_len = anchor;
+         }
+     }
+     const bool responses_reasoning_state_preserved =
+@@ -17668,6 +17741,26 @@ static void test_slot_probe_and_routing_scores(void) {
+     TEST_ASSERT(slot_probe_reuse_locked(&s, &tslot, &txt.req).kind ==
+                 REUSE_NONE);
+ 
++    /* Rewritten history can restore a saved prefix even with an invalid live
++     * frontier. Routing must recognize that work before choosing a victim. */
++    ds4_tokens_push(&tslot.image_prefix_tokens, 5);
++    ds4_tokens_push(&tslot.image_prefix_tokens, 6);
++    tslot.image_prefix_snap.len = 1;
++    pr = slot_probe_reuse_locked(&s, &tslot, &txt.req);
++    TEST_ASSERT(pr.kind == REUSE_PREFIX_SNAPSHOT && pr.reuse_tokens == 2);
++    TEST_ASSERT(job_slot_score(&s, &tslot, &txt, -1, now) == 2);
++    ds4_vision_span image = {.token_start = 1};
++    txt.req.images = &image;
++    txt.req.image_count = 1;
++    TEST_ASSERT(slot_snapshot_prefix(&tslot, &txt.req) == 0);
++    image.token_start = 2;
++    TEST_ASSERT(slot_snapshot_prefix(&tslot, &txt.req) == 2);
++    txt.req.prompt.v[1] = 999;
++    TEST_ASSERT(slot_snapshot_prefix(&tslot, &txt.req) == 0);
++    txt.req.images = NULL;
++    txt.req.image_count = 0;
++    ds4_tokens_free(&tslot.image_prefix_tokens);
++
+     ds4_session_free_test_checkpoint(tslot.session);
+     ds4_session_free_test_checkpoint(slots[0].session);
+     ds4_session_free_test_checkpoint(slots[1].session);

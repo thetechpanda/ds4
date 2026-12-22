@@ -1,0 +1,495 @@
+diff --git a/ds4_kvstore.c b/ds4_kvstore.c
+index be302c702fc97c2430dee77e6d46afe2733a51d2..fece99ca6644ef2621a2f1d065ccd8c2865e3667 100644
+--- a/ds4_kvstore.c
++++ b/ds4_kvstore.c
+@@ -635,22 +635,32 @@ double ds4_kvstore_entry_eviction_score(
+     return score;
+ }
+ 
+-void ds4_kvstore_evict(ds4_kvstore *kc, const ds4_tokens *live,
++/* Returns false only when the budget cannot be met without deleting the
++ * checkpoint protected by incoming->protect_text; nothing is evicted then. */
++bool ds4_kvstore_evict(ds4_kvstore *kc, const ds4_tokens *live,
+                        uint64_t extra_bytes,
+                        const ds4_kvstore_eviction_context *incoming) {
+-    if (!kc->enabled || kc->budget_bytes == 0) return;
+-    if (extra_bytes > kc->budget_bytes) return;
++    if (!kc->enabled || kc->budget_bytes == 0) return true;
++    if (extra_bytes > kc->budget_bytes) return true;
+     kv_cache_refresh(kc);
+     const uint64_t now = (uint64_t)time(NULL);
+     uint64_t total = 0;
+     for (int i = 0; i < kc->len; i++) total += kc->entry[i].file_size;
+     const uint64_t target = kc->budget_bytes - extra_bytes;
++    int protect = -1;
++    if (total > target && incoming && incoming->protect_text) {
++        protect = kv_cache_best_text_prefix(kc, incoming->protect_text,
++                                            incoming->model_id,
++                                            incoming->quant_bits,
++                                            (int)incoming->ctx_size);
++        if (protect >= 0 && kc->entry[protect].file_size > target)
++            return false;
++    }
+     while (total > target && kc->len > 0) {
+-        int victim = 0;
+-        double victim_score =
+-            ds4_kvstore_entry_eviction_score(&kc->entry[0], live, now,
+-                                             incoming);
+-        for (int i = 1; i < kc->len; i++) {
++        int victim = -1;
++        double victim_score = 0.0;
++        for (int i = 0; i < kc->len; i++) {
++            if (i == protect) continue;
+             double score =
+                 kv_cache_eviction_score(kc, &kc->entry[i], live, now, incoming);
+             if (victim < 0 || score < victim_score ||
+@@ -661,6 +671,7 @@ void ds4_kvstore_evict(ds4_kvstore *kc, const ds4_tokens *live,
+                 victim_score = score;
+             }
+         }
++        if (victim < 0) return false;
+         ds4_kvstore_entry e = kc->entry[victim];
+         if (unlink(e.path) == 0) {
+             kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
+@@ -679,7 +690,9 @@ void ds4_kvstore_evict(ds4_kvstore *kc, const ds4_tokens *live,
+         memmove(kc->entry + victim, kc->entry + victim + 1,
+                 (size_t)(kc->len - victim - 1) * sizeof(kc->entry[0]));
+         kc->len--;
++        if (protect > victim) protect--;
+     }
++    return true;
+ }
+ 
+ bool ds4_kvstore_open(ds4_kvstore *kc, const char *dir, uint64_t budget_mb,
+@@ -1000,6 +1013,7 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
+                                         const char *cache_text_override,
+                                         uint8_t cache_text_ext,
+                                         const char *cache_text_key,
++                                        const char *protect_text,
+                                         const ds4_kvstore_trailer_hooks *hooks,
+                                         char *err,
+                                         size_t err_len) {
+@@ -1075,6 +1089,54 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
+         return true;
+     }
+ 
++    ds4_session_payload_file staged = {0};
++    if (ds4_session_stage_payload(session, &staged,
++                                  save_err, sizeof(save_err)) != 0) {
++        kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
++                "%s: kv cache skipped tokens=%d reason=%s because KV payload staging failed: %s",
++                kv_log_name(kc),
++                store_tokens.len,
++                reason,
++                save_err[0] ? save_err : "unknown error");
++        if (err && err_len) snprintf(err, err_len, "%s",
++                                     save_err[0] ? save_err : "unknown error");
++        free(text);
++        free(path);
++        ds4_tokens_free(&store_tokens);
++        return false;
++    }
++    uint64_t payload_bytes = staged.bytes;
++
++    uint64_t est_file_bytes = 0, est_required_bytes = 0;
++    if (!ds4_kvstore_file_size_fits(kc, (uint64_t)text_len, payload_bytes,
++                                    trailer_est_bytes,
++                                    &est_file_bytes, &est_required_bytes)) {
++        kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
++                "%s: kv cache skipped tokens=%d reason=%s because estimated file size %.2f MiB (%.2f MiB with safety) exceeds budget %.2f MiB",
++                kv_log_name(kc),
++                store_tokens.len,
++                reason,
++                (double)est_file_bytes / (1024.0 * 1024.0),
++                (double)est_required_bytes / (1024.0 * 1024.0),
++                (double)kc->budget_bytes / (1024.0 * 1024.0));
++        ds4_session_payload_file_free(&staged);
++        free(text);
++        free(path);
++        ds4_tokens_free(&store_tokens);
++        return false;
++    }
++
++    ds4_kvstore_eviction_context incoming = {
++        .text = text,
++        .text_len = text_len,
++        .model_id = (uint8_t)model_id,
++        .quant_bits = (uint8_t)quant_bits,
++        .ctx_size = (uint32_t)ds4_session_ctx(session),
++        .reject_different_quant = kc->reject_different_quant,
++        .protect_text = protect_text,
++    };
++    ds4_kvstore_evict(kc, live_tokens, est_file_bytes, &incoming);
++
+     kv_buf tmpb = {0};
+     kv_buf_printf(&tmpb, "%s.tmp.%ld", path, (long)getpid());
+     char *tmp = kv_buf_take(&tmpb);
+@@ -1198,7 +1260,7 @@ bool ds4_kvstore_store_live_prefix(ds4_kvstore *kc,
+                                    size_t err_len) {
+     return ds4_kvstore_store_live_prefix_text(kc, engine, session, tokens,
+                                               store_len, reason, NULL, 0, NULL,
+-                                              hooks, err, err_len);
++                                              NULL, hooks, err, err_len);
+ }
+ 
+ bool ds4_kvstore_maybe_store_continued(ds4_kvstore *kc,
+diff --git a/ds4_kvstore.h b/ds4_kvstore.h
+index 1b85fc1461aff58c84e8799739698a17efc06fb8..2f8973c1c12972fe193a9f2d6360d3c9d4b98b8f 100644
+--- a/ds4_kvstore.h
++++ b/ds4_kvstore.h
+@@ -87,6 +87,9 @@ typedef struct {
+     uint8_t quant_bits;
+     uint32_t ctx_size;
+     bool reject_different_quant;
++    /* Prompt text of the request that will load from disk right after this
++     * store.  The checkpoint it would load is never chosen as a victim. */
++    const char *protect_text;
+ } ds4_kvstore_eviction_context;
+ 
+ typedef struct {
+@@ -154,7 +157,7 @@ double ds4_kvstore_entry_eviction_score(const ds4_kvstore_entry *e,
+                                         const ds4_tokens *live,
+                                         uint64_t now,
+                                         const ds4_kvstore_eviction_context *incoming);
+-void ds4_kvstore_evict(ds4_kvstore *kc, const ds4_tokens *live,
++bool ds4_kvstore_evict(ds4_kvstore *kc, const ds4_tokens *live,
+                        uint64_t extra_bytes,
+                        const ds4_kvstore_eviction_context *incoming);
+ int ds4_kvstore_find_text_prefix(ds4_kvstore *kc, const char *prompt_text,
+@@ -169,6 +172,7 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
+                                         const char *cache_text_override,
+                                         uint8_t cache_text_ext,
+                                         const char *cache_text_key,
++                                        const char *protect_text,
+                                         const ds4_kvstore_trailer_hooks *hooks,
+                                         char *err,
+                                         size_t err_len);
+diff --git a/ds4_server.c b/ds4_server.c
+index 021de2dfcfd1ad58e9ea3d7febc985e6831013e9..8130a9a52aa8ce1f4512b23e734553d394b7d6a5 100644
+--- a/ds4_server.c
++++ b/ds4_server.c
+@@ -11446,10 +11446,10 @@ static double kv_entry_eviction_score(const kv_entry *e, const ds4_tokens *live,
+ #endif
+ 
+ #ifdef DS4_SERVER_TEST
+-static void kv_cache_evict(kv_disk_cache *kc, const ds4_tokens *live,
++static bool kv_cache_evict(kv_disk_cache *kc, const ds4_tokens *live,
+                            uint64_t extra_bytes,
+                            const ds4_kvstore_eviction_context *incoming) {
+-    ds4_kvstore_evict(kc, live, extra_bytes, incoming);
++    return ds4_kvstore_evict(kc, live, extra_bytes, incoming);
+ }
+ #endif
+ 
+@@ -11568,7 +11568,8 @@ static bool kv_cache_store_live_prefix_text(server *s, server_slot *slot,
+                                             int store_len, const char *reason,
+                                             const char *cache_text_override,
+                                             uint8_t cache_text_ext,
+-                                            const char *cache_text_key) {
++                                            const char *cache_text_key,
++                                            const char *protect_text) {
+     if (!s || !slot) return false;
+     char err[160] = {0};
+     ds4_kvstore_trailer_hooks hooks = kv_cache_tool_map_hooks(s, NULL);
+@@ -11589,6 +11590,7 @@ static bool kv_cache_store_live_prefix_text(server *s, server_slot *slot,
+                                                   cache_text_override,
+                                                   cache_text_ext,
+                                                   cache_text_key,
++                                                  protect_text,
+                                                   &hooks, err, sizeof(err));
+     pthread_mutex_unlock(&s->kv_mu);
+     pthread_mutex_unlock(&s->inference_mu);
+@@ -11603,7 +11605,8 @@ static bool kv_cache_store_live_prefix(server *s, server_slot *slot,
+ }
+ 
+ static void kv_cache_store_current(server *s, server_slot *slot,
+-                                   const char *reason) {
++                                   const char *reason,
++                                   const char *protect_text) {
+     if (!s || !slot) return;
+     const ds4_tokens *tokens = ds4_session_tokens(slot->session);
+     if (!tokens) return;
+@@ -11639,10 +11642,12 @@ static void kv_cache_store_current(server *s, server_slot *slot,
+      * tokenizes only the visible suffix that follows this key. */
+     if (visible_text) {
+         kv_cache_store_live_prefix_text(s, slot, tokens, tokens->len, reason,
+-                                        visible_text, visible_ext, visible_key);
++                                        visible_text, visible_ext, visible_key,
++                                        protect_text);
+         free(visible_text);
+     } else {
+-        kv_cache_store_live_prefix(s, slot, tokens, tokens->len, reason);
++        kv_cache_store_live_prefix_text(s, slot, tokens, tokens->len, reason,
++                                        NULL, 0, NULL, protect_text);
+     }
+ }
+ 
+@@ -16949,7 +16954,7 @@ int main(int argc, char **argv) {
+         server_log(DS4_LOG_KVCACHE,
+                    "ds4-server: persisting resident KV cache before shutdown slot=%d tokens=%d",
+                    i, tokens->len);
+-        kv_cache_store_current(&s, slot, "shutdown");
++        kv_cache_store_current(&s, slot, "shutdown", NULL);
+     }
+     server_close_resources(&s);
+     return 0;
+@@ -24070,10 +24075,11 @@ static void test_kv_stub_file(const char *dir, const char *sha,
+     free(path);
+ }
+ 
+-static void test_kv_text_stub_file_model(const char *dir, const char *text,
+-                                         uint8_t model_id, uint8_t reason,
+-                                         uint32_t tokens,
+-                                         uint64_t payload_bytes) {
++static void test_kv_text_stub_file_used(const char *dir, const char *text,
++                                        uint8_t model_id, uint8_t reason,
++                                        uint32_t tokens, uint32_t hits,
++                                        uint64_t created_at, uint64_t last_used,
++                                        uint64_t payload_bytes) {
+     char sha[41];
+     sha1_bytes_hex(text, strlen(text), sha);
+     char name[44];
+@@ -24087,8 +24093,8 @@ static void test_kv_text_stub_file_model(const char *dir, const char *text,
+     }
+ 
+     uint8_t h[KV_CACHE_FIXED_HEADER];
+-    ds4_kvstore_fill_header(h, model_id, 2, reason, 0, tokens, 0,
+-                            32768, 100, 100, payload_bytes);
++    ds4_kvstore_fill_header(h, model_id, 2, reason, 0, tokens, hits,
++                            32768, created_at, last_used, payload_bytes);
+     uint8_t text_len[4];
+     le_put32(text_len, (uint32_t)strlen(text));
+     TEST_ASSERT(fwrite(h, 1, sizeof(h), fp) == sizeof(h));
+@@ -24101,6 +24107,14 @@ static void test_kv_text_stub_file_model(const char *dir, const char *text,
+     free(path);
+ }
+ 
++static void test_kv_text_stub_file_model(const char *dir, const char *text,
++                                         uint8_t model_id, uint8_t reason,
++                                         uint32_t tokens,
++                                         uint64_t payload_bytes) {
++    test_kv_text_stub_file_used(dir, text, model_id, reason, tokens, 0,
++                                100, 100, payload_bytes);
++}
++
+ static void test_kv_text_stub_file(const char *dir, const char *text,
+                                    uint8_t reason,
+                                    uint32_t tokens, uint64_t payload_bytes) {
+@@ -24647,6 +24661,207 @@ static void test_kv_cache_eviction_decayed_hits_tie_break_by_age(void) {
+     rmdir(dir);
+ }
+ 
++static char *test_kv_text_path(const char *dir, const char *text) {
++    char sha[41], name[44];
++    sha1_bytes_hex(text, strlen(text), sha);
++    snprintf(name, sizeof(name), "%.40s.kv", sha);
++    return path_join(dir, name);
++}
++
++/* Sum of the sizes of the .kv files left in dir, measured with stat so it does
++ * not depend on the cache's own bookkeeping. */
++static uint64_t test_kv_dir_bytes(const char *dir) {
++    uint64_t total = 0;
++    DIR *d = opendir(dir);
++    TEST_ASSERT(d != NULL);
++    if (!d) return 0;
++    struct dirent *de;
++    while ((de = readdir(d)) != NULL) {
++        size_t n = strlen(de->d_name);
++        if (n < 3 || strcmp(de->d_name + n - 3, ".kv") != 0) continue;
++        char *path = path_join(dir, de->d_name);
++        struct stat st;
++        TEST_ASSERT(stat(path, &st) == 0);
++        if (stat(path, &st) == 0) total += (uint64_t)st.st_size;
++        free(path);
++    }
++    closedir(d);
++    return total;
++}
++
++/* Session switch: the main agent's evict snapshot is fresh with no hits, an
++ * older session has decayed hits that score higher, and the subagent's
++ * outgoing snapshot needs room for one eviction.  The main agent is the
++ * request about to load. */
++static void test_kv_cache_eviction_protects_checkpoint_about_to_load(void) {
++    const char *old_text = "old session transcript";
++    const char *main_text = "main agent transcript";
++    const char *sub_text = "subagent transcript";
++    const char *next_prompt = "main agent transcript\nuser: subagent result";
++    const uint64_t now = (uint64_t)time(NULL);
++    const uint64_t hour_ago = now - 3600u;
++
++    for (int protect = 1; protect >= 0; protect--) {
++        char tmpl[] = "/tmp/ds4-kv-protect-load-test.XXXXXX";
++        char *dir = mkdtemp(tmpl);
++        TEST_ASSERT(dir != NULL);
++        if (!dir) return;
++
++        test_kv_text_stub_file_used(dir, old_text, 0, KV_REASON_COLD,
++                                    2048, 3, hour_ago, hour_ago, 2048);
++        test_kv_text_stub_file_used(dir, main_text, 0, KV_REASON_EVICT,
++                                    2048, 0, now, now, 2048);
++        char *old_path = test_kv_text_path(dir, old_text);
++        char *main_path = test_kv_text_path(dir, main_text);
++
++        kv_disk_cache kc = {0};
++        kc.enabled = true;
++        kc.dir = xstrdup(dir);
++        kc.opt = kv_cache_default_options();
++        uint64_t incoming_bytes =
++            KV_CACHE_FIXED_HEADER + 4u + strlen(sub_text) + 2048u;
++        kc.budget_bytes =
++            incoming_bytes + KV_CACHE_FIXED_HEADER + 4u + strlen(old_text) + 2048u;
++        ds4_kvstore_eviction_context incoming = {
++            .text = sub_text,
++            .text_len = strlen(sub_text),
++            .model_id = 0,
++            .quant_bits = 2,
++            .ctx_size = 32768,
++            .reject_different_quant = false,
++            .protect_text = protect ? next_prompt : NULL,
++        };
++        TEST_ASSERT(kv_cache_evict(&kc, NULL, incoming_bytes, &incoming));
++        TEST_ASSERT(test_kv_dir_bytes(dir) + incoming_bytes <= kc.budget_bytes);
++
++        if (protect) {
++            TEST_ASSERT(access(main_path, F_OK) == 0);
++            TEST_ASSERT(access(old_path, F_OK) != 0);
++        } else {
++            /* Without protection the older session's hits score higher, so
++             * the main agent's snapshot is evicted: the failure this test
++             * guards against. */
++            TEST_ASSERT(access(main_path, F_OK) != 0);
++            TEST_ASSERT(access(old_path, F_OK) == 0);
++        }
++
++        kv_cache_close(&kc);
++        unlink(old_path);
++        unlink(main_path);
++        free(old_path);
++        free(main_path);
++        rmdir(dir);
++    }
++}
++
++static void test_kv_cache_eviction_protects_after_earlier_victims(void) {
++    char tmpl[] = "/tmp/ds4-kv-protect-shift-test.XXXXXX";
++    char *dir = mkdtemp(tmpl);
++    TEST_ASSERT(dir != NULL);
++    if (!dir) return;
++
++    /* Equal-length texts give equal file sizes.  readdir order is arbitrary,
++     * so first observe it, then make the last entry the protected one.  Both
++     * victims sit before it and are deleted first, which shifts its index. */
++    const char *texts[3] = {"transcript a", "transcript b", "transcript c"};
++    for (int i = 0; i < 3; i++)
++        test_kv_text_stub_file_used(dir, texts[i], 0, KV_REASON_COLD,
++                                    2048, 0, 100, 100, 2048);
++
++    kv_disk_cache kc = {0};
++    kc.enabled = true;
++    kc.dir = xstrdup(dir);
++    kc.opt = kv_cache_default_options();
++    int last = -1;
++    for (int i = 0; i < 3; i++)
++        if (kv_cache_find_text_prefix(&kc, texts[i], 2, 32768) == 2) last = i;
++    TEST_ASSERT(last >= 0);
++    if (last < 0) last = 0;
++
++    /* The protected entry is the cheapest victim: a stale, never-hit
++     * continued checkpoint.  Rewriting in place keeps the directory order. */
++    test_kv_text_stub_file_used(dir, texts[last], 0, KV_REASON_CONTINUED,
++                                2048, 0, 100, 100, 2048);
++    char protect_text[64];
++    snprintf(protect_text, sizeof(protect_text), "%s\nuser: next", texts[last]);
++
++    const char *sub_text = "subagent transcript";
++    uint64_t incoming_bytes =
++        KV_CACHE_FIXED_HEADER + 4u + strlen(sub_text) + 2048u;
++    kc.budget_bytes =
++        incoming_bytes + KV_CACHE_FIXED_HEADER + 4u + strlen(texts[last]) + 2048u;
++    ds4_kvstore_eviction_context incoming = {
++        .text = sub_text,
++        .text_len = strlen(sub_text),
++        .model_id = 0,
++        .quant_bits = 2,
++        .ctx_size = 32768,
++        .reject_different_quant = false,
++        .protect_text = protect_text,
++    };
++    TEST_ASSERT(kv_cache_evict(&kc, NULL, incoming_bytes, &incoming));
++    TEST_ASSERT(test_kv_dir_bytes(dir) + incoming_bytes <= kc.budget_bytes);
++
++    for (int i = 0; i < 3; i++) {
++        char *path = test_kv_text_path(dir, texts[i]);
++        TEST_ASSERT((access(path, F_OK) == 0) == (i == last));
++        unlink(path);
++        free(path);
++    }
++    kv_cache_close(&kc);
++    rmdir(dir);
++}
++
++static void test_kv_cache_eviction_keeps_protected_checkpoint_when_full(void) {
++    char tmpl[] = "/tmp/ds4-kv-protect-full-test.XXXXXX";
++    char *dir = mkdtemp(tmpl);
++    TEST_ASSERT(dir != NULL);
++    if (!dir) return;
++
++    const char *small_text = "small unrelated transcript";
++    const char *main_text = "main agent transcript";
++    const char *sub_text = "subagent transcript";
++    const uint64_t now = (uint64_t)time(NULL);
++    test_kv_text_stub_file_used(dir, small_text, 0, KV_REASON_COLD,
++                                1024, 0, 100, 100, 256);
++    test_kv_text_stub_file_used(dir, main_text, 0, KV_REASON_EVICT,
++                                2048, 0, now, now, 2048);
++    char *small_path = test_kv_text_path(dir, small_text);
++    char *main_path = test_kv_text_path(dir, main_text);
++
++    kv_disk_cache kc = {0};
++    kc.enabled = true;
++    kc.dir = xstrdup(dir);
++    kc.opt = kv_cache_default_options();
++    uint64_t incoming_bytes =
++        KV_CACHE_FIXED_HEADER + 4u + strlen(sub_text) + 2048u;
++    kc.budget_bytes =
++        incoming_bytes + KV_CACHE_FIXED_HEADER + 4u + strlen(main_text) + 2047u;
++    ds4_kvstore_eviction_context incoming = {
++        .text = sub_text,
++        .text_len = strlen(sub_text),
++        .model_id = 0,
++        .quant_bits = 2,
++        .ctx_size = 32768,
++        .reject_different_quant = false,
++        .protect_text = "main agent transcript\nuser: subagent result",
++    };
++    /* Even deleting every other entry cannot make room next to the
++     * protected checkpoint: report failure and delete nothing. */
++    const uint64_t bytes_before = test_kv_dir_bytes(dir);
++    TEST_ASSERT(!kv_cache_evict(&kc, NULL, incoming_bytes, &incoming));
++    TEST_ASSERT(test_kv_dir_bytes(dir) == bytes_before);
++    TEST_ASSERT(access(main_path, F_OK) == 0);
++    TEST_ASSERT(access(small_path, F_OK) == 0);
++
++    kv_cache_close(&kc);
++    unlink(small_path);
++    unlink(main_path);
++    free(small_path);
++    free(main_path);
++    rmdir(dir);
++}
++
+ static void test_kv_cache_eviction_keeps_aligned_continued_frontiers(void) {
+     char tmpl[] = "/tmp/ds4-kv-live-prefix-test.XXXXXX";
+     char *dir = mkdtemp(tmpl);
+@@ -25578,6 +25793,9 @@ static void ds4_server_unit_tests_run(void) {
+     test_kv_cache_eviction_score_decays_stale_hits();
+     test_kv_cache_eviction_decayed_hits_tie_break_by_age();
+     test_kv_cache_eviction_keeps_aligned_continued_frontiers();
++    test_kv_cache_eviction_protects_checkpoint_about_to_load();
++    test_kv_cache_eviction_protects_after_earlier_victims();
++    test_kv_cache_eviction_keeps_protected_checkpoint_when_full();
+ }
+ 
+ #ifndef DS4_SERVER_TEST_NO_MAIN

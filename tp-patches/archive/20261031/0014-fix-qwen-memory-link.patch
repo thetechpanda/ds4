@@ -1,0 +1,13 @@
+diff --git a/Makefile b/Makefile
+index 4191fb7c05980f342ec1cbcafee9deadf64011a3..80091b3dda50f59564121c3202a7b4bbfa29e610 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1190,7 +1190,7 @@ tests/test_qwen4_memory.o: tests/test_qwen4_memory.c ds4.c ds4.h
+ 	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -Wno-unused-function -I. -c -o $@ $<
+ 
+ tests/test_qwen4_memory: tests/test_qwen4_memory.o $(filter-out ds4_cpu.o,$(CPU_CORE_OBJS))
+-	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -o $@ $^ $(LDLIBS)
++	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -o $@ $^ $(METAL_LDLIBS)
+ 
+ .PHONY: test-qwen4-memory
+ test-qwen4-memory: tests/test_qwen4_memory

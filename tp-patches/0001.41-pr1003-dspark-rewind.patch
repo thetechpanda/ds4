@@ -1,0 +1,282 @@
+diff --git a/docs/SPECULATIVE_DECODING.md b/docs/SPECULATIVE_DECODING.md
+index a689e8b72138819bec787fe3be97172cd9396618..1876acd028f0407ee82be175a72b61fd48a96fb6 100644
+--- a/docs/SPECULATIVE_DECODING.md
++++ b/docs/SPECULATIVE_DECODING.md
+@@ -189,3 +189,16 @@ different hardware or execution configurations.
+ 
+ Session-batched serving uses ordinary target decoding instead of combining
+ DSpark/MTP with the session batch. See [serving](SERVER.md#multiple-sessions).
++
++## Immediate Session Rewind
++
++On resident, text-only, non-TP Metal DSpark sessions, `ds4_session_rewind()`
++can reuse one existing compressor snapshot from the last fully accepted
++greedy-verifier block, including default opportunistic sampling. It replays
++only the retained tail instead of rebuilding the full prefix, without allocating
++another tensor snapshot or saving logits.
++
++The fast path requires a still-usable snapshot and cache history, with at least
++one retained token after the snapshot to regenerate logits. On a miss, DeepSeek
++still removes discarded history and invalidates the checkpoint; sync the retained
++prefix before further evaluation, using multimodal sync for image-conditioned state.
+diff --git a/ds4.c b/ds4.c
+index 49301304089048e91ba86642731f10385c33aea9..d094056272166d33348649e479f80a0a96f8cb78 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -65857,6 +65857,11 @@ struct ds4_session {
+     int dspark_rewind_start;
+     int dspark_rewind_end;
+     uint32_t dspark_rewind_prefixes;
++    /* Weak handle to graph.spec_* storage, not a second tensor snapshot.
++     * end == 0 expires it; recoverable positions are (start, end). */
++    ds4_spec_frontier dspark_rollback;
++    int dspark_rollback_start;
++    int dspark_rollback_end;
+ #endif
+     ds4_kv_cache cpu_cache;
+     ds4_cpu_decode_scratch cpu_scratch;
+@@ -66930,7 +66935,16 @@ static bool ds4_session_is_ds41(const ds4_session *s) {
+     return s && s->engine && DS4_MODEL_FAMILY == DS4_MODEL_FAMILY_DEEPSEEK41;
+ }
+ 
++static void ds4_session_dspark_rollback_invalidate(ds4_session *s) {
++#ifndef DS4_NO_GPU
++    if (s) s->dspark_rollback_end = 0;
++#else
++    (void)s;
++#endif
++}
++
+ static void ds4_session_dspark_capture_invalidate(ds4_session *s) {
++    ds4_session_dspark_rollback_invalidate(s);
+ #ifndef DS4_NO_GPU
+     if (!s) return;
+     s->dspark_rewind_end = 0;
+@@ -66968,6 +66982,24 @@ static bool ds4_session_is_qwen4(const ds4_session *s) {
+ }
+ 
+ #ifndef DS4_NO_GPU
++/* Shared by the DSpark rollback arm and rewind-consume sites so the
++ * eligibility predicates cannot drift between them. */
++static bool ds4_session_dspark_rollback_eligible(const ds4_session *s) {
++    const ds4_engine *e = s ? s->engine : NULL;
++    return e && e->backend == DS4_BACKEND_METAL && !e->tp.active &&
++           !e->ssd_streaming && !s->distributed &&
++           !ds4_session_is_glm(s) && !ds4_session_is_qwen4(s) &&
++           !ds4_session_has_vision_state(s);
++}
++
++/* Replay from the frontier reads raw rows [start - raw_window, len); they
++ * must all still fit in the raw ring. */
++static bool dspark_rollback_replay_fits(uint32_t start, uint32_t len,
++                                        uint32_t raw_window, uint32_t raw_cap) {
++    const uint32_t oldest = start > raw_window ? start - raw_window : 0;
++    return oldest < len && len - oldest <= raw_cap;
++}
++
+ static void ds4_session_glm_reset_dense_cache(ds4_session *s) {
+     if (!s) return;
+     s->glm_dense_cache_len = 0;
+@@ -67411,6 +67443,7 @@ int ds4_session_load_layer_payload(ds4_session *s, FILE *fp,
+                                    const int *tokens, uint32_t n_tokens,
+                                    uint32_t layer_start, uint32_t layer_end,
+                                    char *err, size_t errlen) {
++    ds4_session_dspark_rollback_invalidate(s);
+     if (!s || !fp || !tokens ||
+         !ds4_layer_payload_range_valid(layer_start, layer_end)) {
+         payload_set_err(err, errlen, "invalid session layer payload load");
+@@ -67985,6 +68018,9 @@ static bool spec_frontier_copy(const ds4_gpu_copy_span *spans, uint32_t n) {
+ 
+ static bool spec_frontier_snapshot(ds4_spec_frontier *f, ds4_session *s) {
+     s->dspark_rewind_end = 0;
++    /* All writers of the shared snapshot tensors pass here, including failed
++     * saves. Sessions follow the existing serialized graph execution rule. */
++    ds4_session_dspark_rollback_invalidate(s);
+     memset(f, 0, sizeof(*f));
+     ds4_gpu_graph *g = &s->graph;
+     if (!metal_graph_dspark_cache_current_window_valid(g)) return false;
+@@ -69349,6 +69385,7 @@ int ds4_session_save_payload(ds4_session *s, FILE *fp, char *err, size_t errlen)
+ }
+ 
+ int ds4_session_load_payload(ds4_session *s, FILE *fp, uint64_t payload_bytes, char *err, size_t errlen) {
++    ds4_session_dspark_rollback_invalidate(s);
+     if (!s || !fp) {
+         payload_set_err(err, errlen, "invalid session payload load");
+         return 1;
+@@ -70742,6 +70779,7 @@ bool ds4_session_can_eval_argmax(const ds4_session *s) {
+ }
+ 
+ int ds4_session_eval_argmax(ds4_session *s, int token, char *err, size_t errlen) {
++    ds4_session_dspark_rollback_invalidate(s);
+     if (!s) return -1;
+ #ifdef DS4_HAS_MISTRAL5_GPU
+     if (ds4_model_is_mistral5() && !ds4_session_is_cpu(s) &&
+@@ -85708,6 +85746,7 @@ int ds4_session_eval_layer_slice(ds4_session *s,
+                                  float *logits,
+                                  char *err,
+                                  size_t errlen) {
++    ds4_session_dspark_rollback_invalidate(s);
+     if (!s || !s->engine) {
+         if (errlen) snprintf(err, errlen, "missing layer-slice session");
+         return 1;
+@@ -86620,6 +86659,7 @@ int ds4_session_sync_multimodal(
+ }
+ 
+ static int ds4_session_sync_internal(ds4_session *s, const ds4_tokens *prompt, char *err, size_t errlen) {
++    ds4_session_dspark_rollback_invalidate(s);
+     if (!s || !prompt) {
+         snprintf(err, errlen, "missing session or prompt");
+         return 1;
+@@ -88985,6 +89025,7 @@ static bool ds4_session_prepare_dspark_draft_impl(ds4_session *s,
+ static bool ds4_session_prepare_dspark_draft(ds4_session *s,
+                                              int token,
+                                              uint32_t pos) {
++    ds4_session_dspark_rollback_invalidate(s);
+     ds4_gpu_graph *g = &s->graph;
+     const int exec_tier =
+         g->dspark_exec_tier >= 0 && g->dspark_exec_tier < DS4_MAX_GPUS
+@@ -89023,6 +89064,7 @@ static void ds4_session_prepare_support_draft(ds4_session *s,
+ 
+ static int ds4_session_eval_internal(ds4_session *s, int token, bool probe_mtp,
+                                      char *err, size_t errlen) {
++    ds4_session_dspark_rollback_invalidate(s);
+     if (!s) return 1;
+ #ifndef DS4_NO_GPU
+     s->dspark_rewind_end = 0;
+@@ -91979,6 +92021,8 @@ int ds4_sessions_eval_batch(ds4_decode_item *items, int count,
+     if (e->backend == DS4_BACKEND_CUDA) {
+         return ds4_sessions_eval_batch_cuda(items, count, err, errlen);
+     }
++    for (int i = 0; i < count; i++)
++        ds4_session_dspark_rollback_invalidate(items[i].session);
+     if (ds4_sessions_eval_batch_metal_supported(items, count, e)) {
+         return ds4_sessions_eval_batch_native(items, count, e, NULL, NULL, err, errlen);
+     }
+@@ -92055,6 +92099,9 @@ int ds4_sessions_eval_batch_with_prefill(
+         return ds4_sessions_eval_batch_with_prefill_cuda(
+                 items, count, prefill_session, prefill_prompt, err, errlen);
+     }
++    ds4_session_dspark_rollback_invalidate(prefill_session);
++    for (int i = 0; i < count; i++)
++        ds4_session_dspark_rollback_invalidate(items[i].session);
+     if (ds4_sessions_eval_batch_with_prefill_metal_supported(
+                 items, count, prefill_session, prefill_prompt)) {
+         return ds4_sessions_eval_batch_with_prefill_metal(
+@@ -92445,6 +92492,18 @@ static int ds4_session_eval_dspark_speculative_argmax(
+                     n_accept);
+         }
+         dspark_rewind_keep(s);
++        /* Verification only appends KV rows and writes separate captures; it
++         * leaves the saved compressor tensors and DSpark draft ring intact.
++         * Require enough raw-ring slack to replay from this actual frontier. */
++        if (ds4_session_dspark_rollback_eligible(s) && draft_n > 1 &&
++            dspark_rollback_replay_fits((uint32_t)start,
++                                        (uint32_t)s->checkpoint.len,
++                                        s->graph.raw_window,
++                                        s->graph.raw_cap)) {
++            s->dspark_rollback = frontier;
++            s->dspark_rollback_start = start;
++            s->dspark_rollback_end = s->checkpoint.len;
++        }
+         spec_frontier_free(&frontier);
+         if (getenv("DS4_DSPARK_CYCLE_TRACE") && stats_enabled)
+             fprintf(stderr, "ds4: DSpark cycle: direct-full commit, total since entry %.1f ms\n", (now_sec() - stats_t0) * 1000.0);
+@@ -98326,6 +98385,22 @@ void ds4_session_rewind(ds4_session *s, int pos) {
+     if (s->checkpoint_valid && ds4_session_is_glm(s)) {
+         state_ok = !s->glm_graph.glm53 || ds4_session_glm_mtp_rewind(s, pos);
+     }
++    if (s->checkpoint_valid && ds4_session_dspark_rollback_eligible(s) &&
++        s->dspark_rollback_end == s->checkpoint.len &&
++        pos > s->dspark_rollback_start) {
++        const int start = s->dspark_rollback_start;
++        ds4_session_dspark_capture_invalidate(s);
++        state_ok = spec_frontier_restore(&s->dspark_rollback, s);
++        s->checkpoint.len = start;
++        /* Replay at least one token: the snapshot contains no saved logits.
++         * Do not propose drafts or expose a partially restored checkpoint. */
++        for (int i = start; state_ok && i < pos; i++) {
++            state_ok = metal_graph_eval_token_raw_swa(
++                &s->graph, &s->engine->model, &s->engine->weights,
++                s->checkpoint.v[i], (uint32_t)i, s->logits);
++            if (state_ok) s->checkpoint.len++;
++        }
++    }
+ #endif
+     s->checkpoint.len = pos;
+     /* DeepSeek compressors cannot be rolled back by truncating their row
+diff --git a/tests/test_session_state.c b/tests/test_session_state.c
+index 6a4d717b223be5193fbd83d33e33efca667699e3..705a7a7177576281f73ee2b847ab5691be3cc378 100644
+--- a/tests/test_session_state.c
++++ b/tests/test_session_state.c
+@@ -685,6 +685,62 @@ static void test_m5_lookup_draft(void) {
+ }
+ 
+ #ifndef DS4_NO_GPU
++static void test_dspark_rollback_misses(void) {
++    ds4_engine e = {.backend = DS4_BACKEND_METAL};
++    ds4_session *s = calloc(1, sizeof(*s));
++    assert(s);
++    s->engine = &e;
++    for (int i = 0; i < 132; i++) ds4_tokens_push(&s->checkpoint, i);
++    char err[128];
++    for (int mode = 0; mode < 6; mode++) {
++        s->checkpoint.len = 132;
++        s->checkpoint_valid = true;
++        s->dspark_rollback_start = 127;
++        s->dspark_rollback_end = 132;
++        s->dspark_draft_valid = true;
++        s->dspark_draft_len = 4;
++        /* A bad cache window makes restoration fail before submitting work. */
++        s->dspark_rollback.dspark_cache_len = 1;
++        int pos = 129;
++        if (mode == 0) pos = 127; /* No saved logits at the frontier. */
++        if (mode == 1) pos = 126; /* Before the snapshot. */
++        if (mode == 2) s->dspark_rollback_end = 131; /* Not this block. */
++        if (mode == 3) ds4_session_dspark_capture_invalidate(s);
++        if (mode == 4) {
++            ds4_spec_frontier reused;
++            s->graph.dspark_cache_len = 1;
++            assert(!spec_frontier_snapshot(&reused, s));
++            assert(s->dspark_rollback_end == 0);
++            s->graph.dspark_cache_len = 0;
++        }
++        /* mode 5 enters restore and fails: history must still be truncated. */
++        ds4_session_rewind(s, pos);
++        assert(s->checkpoint.len == pos && !s->checkpoint_valid);
++        assert(!s->dspark_rollback_end && !s->dspark_draft_valid);
++        assert(!s->dspark_draft_len && ds4_session_argmax(s) == -1);
++        for (int i = 0; i < pos; i++) assert(s->checkpoint.v[i] == i);
++    }
++    /* Both payload loaders expire the rollback handle before any other check. */
++    s->dspark_rollback_end = 132;
++    assert(ds4_session_load_payload(s, NULL, 0, err, sizeof(err)) == 1);
++    assert(s->dspark_rollback_end == 0);
++    s->dspark_rollback_end = 132;
++    assert(ds4_session_load_layer_payload(s, NULL, 0, NULL, 0, 0, 1, err, sizeof(err)) == 1);
++    assert(s->dspark_rollback_end == 0);
++    ds4_session_free(s);
++}
++
++static void test_dspark_rollback_replay_fits(void) {
++    assert(dspark_rollback_replay_fits(0, 1, 0, 1));
++    assert(!dspark_rollback_replay_fits(0, 2, 0, 1));
++    assert(dspark_rollback_replay_fits(5, 10, 128, 10));
++    assert(!dspark_rollback_replay_fits(5, 11, 128, 10));
++    assert(dspark_rollback_replay_fits(128, 138, 128, 138));
++    assert(dspark_rollback_replay_fits(129, 139, 128, 138));
++    assert(!dspark_rollback_replay_fits(129, 140, 128, 138));
++    assert(!dspark_rollback_replay_fits(200, 100, 100, 1000));
++}
++
+ static void test_glm_attention_budget(void) {
+     const ds4_shape saved_shape = g_ds4_shape;
+     g_ds4_shape = DS4_SHAPE_GLM53;
+@@ -1470,6 +1526,8 @@ int main(void) {
+     test_text_observations();
+     test_m5_lookup_draft();
+ #ifndef DS4_NO_GPU
++    test_dspark_rollback_misses();
++    test_dspark_rollback_replay_fits();
+     test_glm_attention_budget();
+     test_glm_mtp_boundary();
+ #ifdef __APPLE__

@@ -1,0 +1,1745 @@
+diff --git a/.gitignore b/.gitignore
+index e3f2961ab065cea3aff37e5c398963461f4ad097..337ef43d710ad4b5d52b65df54392c545897c5e4 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -46,6 +46,7 @@
+ /tests/test_cuda_dspark_moe
+ /tests/test_session_state
+ /tests/test_session_state_gpu
++/tests/test_tokenizer
+ /tests/test_tp_commands
+ /tests/test_tp_rdma
+ /tests/test_tp_tcp
+diff --git a/Makefile b/Makefile
+index c96f080deb4717308d39e6bd2cffe0d720f0322b..dd0ea676a3cb6edfda33c9a040952198609eb532 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1393,6 +1393,12 @@ tests/test_session_state.o: tests/test_session_state.c ds4.c ds4.h ds4_gpu.h ds4
+ tests/test_session_state: tests/test_session_state.o $(filter-out ds4_cpu.o,$(CPU_CORE_OBJS))
+ 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
+ 
++tests/test_tokenizer.o: tests/test_tokenizer.c ds4.c ds4.h ds4_gpu.h ds4_image.h ds4_tp.h
++	$(CC) $(CFLAGS) -Wno-unused-function -DDS4_NO_GPU -I. -c -o $@ $<
++
++tests/test_tokenizer: tests/test_tokenizer.o $(filter-out ds4_cpu.o,$(CPU_CORE_OBJS))
++	$(CC) $(CFLAGS) -o $@ $^ $(METAL_LDLIBS)
++
+ tests/test_session_state_gpu.o: tests/test_session_state.c ds4.c ds4.h ds4_gpu.h ds4_image.h ds4_tp.h
+ 	$(CC) $(CFLAGS) -Wno-unused-function -I. -c -o $@ $<
+ 
+@@ -1438,8 +1444,9 @@ tests/test_tp_tcp: tests/test_tp_tcp.o $(filter-out ds4_tp.o,$(CPU_CORE_OBJS))
+ 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
+ 
+ .PHONY: test-session-state
+-test-session-state: tests/test_session_state tests/test_tp_commands tests/test_tp_rdma tests/test_tp_tcp
++test-session-state: tests/test_session_state tests/test_tokenizer tests/test_tp_commands tests/test_tp_rdma tests/test_tp_tcp
+ 	./tests/test_session_state
++	./tests/test_tokenizer
+ 	./tests/test_tp_commands
+ 	./tests/test_tp_rdma
+ 	./tests/test_tp_tcp
+@@ -1607,7 +1614,7 @@ test-quality-api: tests/test_quality_api.c gguf-tools/quality-testing/score_offi
+ ds4.o ds4_cpu.o ds4_agent.o ds4_agent_cpu.o ds4_server.o ds4_server_cpu.o \
+ ds4_test.o ds4_agent_test.o \
+ ds4_cpu_test_hooks.o ds4_cuda_test_hooks.o tests/test_session_state.o \
+-tests/test_session_state_gpu.o: ds4_tool_text.h
++tests/test_session_state_gpu.o tests/test_tokenizer.o: ds4_tool_text.h
+ 
+ clean:
+ 	rm -f tests/test_mmvq_cuda tests/test_mmvq_rocm
+@@ -1668,7 +1675,7 @@ clean:
+ 	rm -f tests/test_glm_attention tests/test_glm_attention_rocm tests/test_cuda_tokentile
+ 	rm -f tests/test_ssd_cache tests/test_engram
+ 	rm -f tests/test_metal_device_policy
+-	rm -f tests/test_session_state tests/test_session_state_gpu tests/test_tp_commands
++	rm -f tests/test_session_state tests/test_session_state_gpu tests/test_tokenizer tests/test_tp_commands
+ 	rm -f tests/test_deepseek_indexer
+ 	rm -f tests/test_tp_rdma tests/test_tp_link tests/test_tp_tcp tests/test_cuda_tp_link
+ 	rm -f tests/test_metal_tp_spec
+diff --git a/ds4.c b/ds4.c
+index f20c0c5773b6299684e0f92a83a60cf3cfeecef4..3c2866a9a24578462b2489f2f8e41ecf2f335d26 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -42133,9 +42133,23 @@ void ds4_tokens_free(ds4_tokens *tv) {
+     token_vec_free(tv);
+ }
+ 
++void ds4_tokens_append(ds4_tokens *dst, const ds4_tokens *src) {
++    if (!src->len) return;
++    if (src->len > INT32_MAX - dst->len) ds4_die("token vector is too large");
++    const int need = dst->len + src->len;
++    if (need > dst->cap) {
++        int cap = dst->cap ? dst->cap : 64;
++        while (cap < need) cap = cap > INT32_MAX / 2 ? need : cap * 2;
++        dst->v = xrealloc(dst->v, (size_t)cap * sizeof(dst->v[0]));
++        dst->cap = cap;
++    }
++    memmove(dst->v + dst->len, src->v, (size_t)src->len * sizeof(dst->v[0]));
++    dst->len = need;
++}
++
+ void ds4_tokens_copy(ds4_tokens *dst, const ds4_tokens *src) {
+     dst->len = 0;
+-    for (int i = 0; i < src->len; i++) token_vec_push(dst, src->v[i]);
++    ds4_tokens_append(dst, src);
+ }
+ 
+ bool ds4_tokens_starts_with(const ds4_tokens *tokens, const ds4_tokens *prefix) {
+@@ -46093,6 +46107,20 @@ static bool ds41_graph_short_prefill(ds41_gpu_graph *g, const ds4_model *m,
+ #undef DS41_CARRY_ROWS
+ #endif
+ 
++/* Merges resolved to token ids at load: (left id, right id) -> rank and
++ * merged id.  Every BPE symbol is a vocab entry, so the merge loop never
++ * builds or hashes strings. */
++typedef struct {
++    uint64_t key;   /* ((left << 32) | right) + 1, 0 marks an empty slot */
++    int rank;
++    int id;
++} bpe_merge_entry;
++
++typedef struct {
++    bpe_merge_entry *entry;
++    uint64_t cap;
++} bpe_merge_table;
++
+ struct ds4_vocab {
+     ds4_str *token;
+     int n_vocab;
+@@ -46126,7 +46154,10 @@ struct ds4_vocab {
+     int tiktoken_bpe_max_id;
+     char (*reserved_tokens)[32];
+     str_i32_table token_to_id;
+-    str_i32_table merge_rank;
++    bpe_merge_table merges;
++    int byte_token[256];  /* raw byte -> id of its byte-level symbol, or -1 */
++    ds4_str *text;        /* per-token decoded bytes, views into text_arena */
++    char *text_arena;
+ };
+ 
+ /* Engine-side tensor-parallel state.  The transport context is owned by the
+@@ -46578,20 +46609,35 @@ static void utf8_put(char **p, uint32_t cp) {
+     }
+ }
+ 
++/* GPT-2 byte-level BPE maps every raw byte to a printable codepoint so merges
++ * operate on UTF-8 strings without losing byte identity.  Printable Latin-1
++ * bytes map to themselves; the other 68 (0-32, 127-160, 173) map in order to
++ * U+0100..U+0143. */
++static bool gpt2_byte_is_printable(uint32_t b) {
++    return (b >= 33 && b <= 126) || (b >= 161 && b <= 172) || (b >= 174 && b <= 255);
++}
++
+ static uint32_t gpt2_byte_to_codepoint(uint8_t b) {
+-    if ((b >= 33 && b <= 126) || (b >= 161 && b <= 172) || (b >= 174)) {
+-        return b;
+-    }
++    if (gpt2_byte_is_printable(b)) return b;
++    if (b <= 32) return 256 + b;
++    if (b <= 160) return 256 + 33 + (b - 127);
++    return 256 + 33 + 34; /* 173 */
++}
+ 
+-    uint32_t n = 0;
+-    for (uint32_t x = 0; x < 256; x++) {
+-        if ((x >= 33 && x <= 126) || (x >= 161 && x <= 172) || (x >= 174)) {
+-            continue;
+-        }
+-        if (x == b) return 256 + n;
+-        n++;
+-    }
+-    return b;
++static int gpt2_codepoint_to_byte(uint32_t cp) {
++    if (gpt2_byte_is_printable(cp)) return (int)cp;
++    if (cp >= 256 && cp < 256 + 33) return (int)(cp - 256);
++    if (cp >= 256 + 33 && cp < 256 + 33 + 34) return (int)(cp - 256 - 33 + 127);
++    if (cp == 256 + 33 + 34) return 173;
++    return -1;
++}
++
++static int utf8_len_from_first_byte(uint8_t c) {
++    if (c < 0x80) return 1;
++    if ((c & 0xe0) == 0xc0) return 2;
++    if ((c & 0xf0) == 0xe0) return 3;
++    if ((c & 0xf8) == 0xf0) return 4;
++    return 1;
+ }
+ 
+ /* GPT-2 byte-level BPE first maps raw bytes to printable Unicode codepoints
+@@ -46608,14 +46654,6 @@ static char *byte_encode(ds4_str in, uint64_t *out_len) {
+     return out;
+ }
+ 
+-static int utf8_len_from_first_byte(uint8_t c) {
+-    if (c < 0x80) return 1;
+-    if ((c & 0xe0) == 0xc0) return 2;
+-    if ((c & 0xf0) == 0xe0) return 3;
+-    if ((c & 0xf8) == 0xf0) return 4;
+-    return 1;
+-}
+-
+ typedef struct {
+     char *ptr;
+     uint64_t len;
+@@ -46629,37 +46667,42 @@ static owned_str owned_copy(const char *ptr, uint64_t len) {
+     return s;
+ }
+ 
++/* Ranks are token ids in this table. vocab_load sets the explicit window:
++ * [0, endoftext_id) for Qwen, [tekken_special_count, n_vocab) for Tekken.
++ * An unloaded window (a hand-built vocab, as the tests build) keeps the Qwen
++ * rule: ranks below endoftext_id, where the reserved ids start. */
++static int tiktoken_bpe_rank_max(const ds4_vocab *vocab) {
++    return vocab->tiktoken_bpe_max_id > 0 ? vocab->tiktoken_bpe_max_id : vocab->endoftext_id;
++}
++
+ /* Look up the merge rank for two adjacent BPE symbols. */
+-static int bpe_rank(const ds4_vocab *vocab, const owned_str *a, const owned_str *b) {
+-    const size_t gap = vocab->tiktoken_bpe ? 0u : 1u;
+-    uint64_t len = a->len + gap + b->len;
++static int tiktoken_bpe_rank(const ds4_vocab *vocab, const owned_str *a, const owned_str *b) {
++    const uint64_t len = a->len + b->len;
+     char stack[512];
+     char *buf = len <= sizeof(stack) ? stack : xmalloc((size_t)len);
+     memcpy(buf, a->ptr, a->len);
+-    if (gap) buf[a->len] = ' ';
+-    memcpy(buf + a->len + gap, b->ptr, b->len);
++    memcpy(buf + a->len, b->ptr, b->len);
+     int rank = -1;
+-    table_get(vocab->tiktoken_bpe ? &vocab->token_to_id : &vocab->merge_rank, buf, len, &rank);
+-    if (vocab->tiktoken_bpe &&
+-        (rank < vocab->tiktoken_bpe_min_id || rank >= vocab->tiktoken_bpe_max_id)) {
+-        rank = -1;
+-    }
++    /* Ranks are token ids in this table. vocab_load sets the explicit window;
++     * an unloaded window falls back to the Qwen rule (ranks below endoftext_id). */
++    table_get(&vocab->token_to_id, buf, len, &rank);
++    if (rank < vocab->tiktoken_bpe_min_id || rank >= tiktoken_bpe_rank_max(vocab)) rank = -1;
+     if (buf != stack) free(buf);
+     return rank;
+ }
+ 
+-/* Apply byte-level BPE to one regex-like pre-tokenized piece and emit token ids. */
+-static void bpe_emit_piece(const ds4_vocab *vocab, ds4_str raw_piece, token_vec *out) {
++/* Qwen4 ranks concatenated pieces by token ID and excludes reserved IDs. */
++static void tiktoken_bpe_emit_piece(const ds4_vocab *vocab, ds4_str raw_piece, token_vec *out) {
+     uint64_t encoded_len = 0;
+     char *encoded = byte_encode(raw_piece, &encoded_len);
+-    if (vocab->tiktoken_bpe) {
+-        int id = -1;
+-        if (table_get(&vocab->token_to_id, encoded, encoded_len, &id) &&
+-            id >= vocab->tiktoken_bpe_min_id && id < vocab->tiktoken_bpe_max_id) {
+-            token_vec_push(out, id);
+-            free(encoded);
+-            return;
+-        }
++    /* Same window as tiktoken_bpe_rank: vocab_load sets the explicit window;
++     * an unloaded window falls back to the Qwen rule (ids below endoftext_id). */
++    int id = -1;
++    if (table_get(&vocab->token_to_id, encoded, encoded_len, &id) &&
++        id >= vocab->tiktoken_bpe_min_id && id < tiktoken_bpe_rank_max(vocab)) {
++        token_vec_push(out, id);
++        free(encoded);
++        return;
+     }
+ 
+     int n_sym = 0;
+@@ -46682,7 +46725,7 @@ static void bpe_emit_piece(const ds4_vocab *vocab, ds4_str raw_piece, token_vec
+         int best_rank = INT32_MAX;
+ 
+         for (int i = 0; i + 1 < n_sym; i++) {
+-            int rank = bpe_rank(vocab, &sym[i], &sym[i + 1]);
++            int rank = tiktoken_bpe_rank(vocab, &sym[i], &sym[i + 1]);
+             if (rank >= 0 && rank < best_rank) {
+                 best_rank = rank;
+                 best_i = i;
+@@ -46725,6 +46768,149 @@ static void bpe_emit_piece(const ds4_vocab *vocab, ds4_str raw_piece, token_vec
+     free(encoded);
+ }
+ 
++static uint64_t bpe_pair_key(int left, int right) {
++    return (((uint64_t)(uint32_t)left << 32) | (uint32_t)right) + 1;
++}
++
++static uint64_t bpe_pair_slot(uint64_t key, uint64_t mask) {
++    key ^= key >> 33;
++    key *= 0xff51afd7ed558ccdULL;
++    key ^= key >> 33;
++    return key & mask;
++}
++
++/* Duplicate merges overwrite, so the last occurrence's rank wins, as with
++ * the string-keyed table this replaced. */
++static void bpe_merges_put(bpe_merge_table *t, int left, int right, int rank, int id) {
++    const uint64_t key = bpe_pair_key(left, right);
++    const uint64_t mask = t->cap - 1;
++    uint64_t i = bpe_pair_slot(key, mask);
++    while (t->entry[i].key && t->entry[i].key != key) i = (i + 1) & mask;
++    t->entry[i] = (bpe_merge_entry){ key, rank, id };
++}
++
++static const bpe_merge_entry *bpe_merges_get(const bpe_merge_table *t, int left, int right) {
++    if (!t->cap || left < 0 || right < 0) return NULL;
++    const uint64_t key = bpe_pair_key(left, right);
++    const uint64_t mask = t->cap - 1;
++    for (uint64_t i = bpe_pair_slot(key, mask); t->entry[i].key; i = (i + 1) & mask) {
++        if (t->entry[i].key == key) return &t->entry[i];
++    }
++    return NULL;
++}
++
++typedef struct {
++    int id;   /* -1 for a byte with no vocab symbol: it never merges or emits */
++    int prev;
++    int next; /* -1 at the end; also -1 once absorbed into the left neighbour */
++} bpe_symbol;
++
++/* A merge candidate between adjacent symbols.  Merges never move a symbol's
++ * index, so (rank, left) orders candidates exactly like the reference scan:
++ * lowest rank first, leftmost pair on ties.  right_id detects candidates
++ * made stale by the right symbol merging with its own right neighbour. */
++typedef struct {
++    int rank;
++    int left;
++    int right;
++    int right_id;
++} bpe_candidate;
++
++static bool bpe_candidate_less(const bpe_candidate *a, const bpe_candidate *b) {
++    return a->rank < b->rank || (a->rank == b->rank && a->left < b->left);
++}
++
++static void bpe_heap_push(bpe_candidate *heap, int *n, bpe_candidate c) {
++    int i = (*n)++;
++    while (i > 0) {
++        int parent = (i - 1) / 2;
++        if (!bpe_candidate_less(&c, &heap[parent])) break;
++        heap[i] = heap[parent];
++        i = parent;
++    }
++    heap[i] = c;
++}
++
++static bpe_candidate bpe_heap_pop(bpe_candidate *heap, int *n) {
++    bpe_candidate top = heap[0];
++    bpe_candidate last = heap[--(*n)];
++    int i = 0;
++    for (;;) {
++        int child = 2 * i + 1;
++        if (child >= *n) break;
++        if (child + 1 < *n && bpe_candidate_less(&heap[child + 1], &heap[child])) child++;
++        if (!bpe_candidate_less(&heap[child], &last)) break;
++        heap[i] = heap[child];
++        i = child;
++    }
++    if (*n) heap[i] = last;
++    return top;
++}
++
++static void bpe_push_pair(const ds4_vocab *vocab, const bpe_symbol *sym, int left,
++                          bpe_candidate *heap, int *n) {
++    const int right = sym[left].next;
++    if (right < 0) return;
++    const bpe_merge_entry *m = bpe_merges_get(&vocab->merges, sym[left].id, sym[right].id);
++    if (m) bpe_heap_push(heap, n, (bpe_candidate){ m->rank, left, right, sym[right].id });
++}
++
++/* Apply byte-level BPE to one pre-tokenized piece and emit token ids.  One
++ * symbol per raw byte, then repeatedly merge the best-ranked adjacent pair:
++ * O(n log n) with a heap of candidates instead of rescanning every pair after
++ * each merge, which matters for long letter runs such as base64 or hex. */
++static void bpe_emit_piece(const ds4_vocab *vocab, ds4_str piece, token_vec *out) {
++    if (!piece.len) return;
++    if (vocab->tiktoken_bpe) {
++        tiktoken_bpe_emit_piece(vocab, piece, out);
++        return;
++    }
++    if (piece.len > INT32_MAX / 3) ds4_die("BPE piece is too large");
++    const int n = (int)piece.len;
++
++    bpe_symbol sym_stack[128];
++    bpe_candidate heap_stack[3 * 128];
++    bpe_symbol *sym = sym_stack;
++    bpe_candidate *heap = heap_stack;
++    if (n > 128) {
++        sym = xmalloc((size_t)n * sizeof(sym[0]));
++        /* n - 1 seeds plus at most two new neighbour pairs per merge. */
++        heap = xmalloc((size_t)n * 3 * sizeof(heap[0]));
++    }
++
++    for (int i = 0; i < n; i++) {
++        sym[i] = (bpe_symbol){ vocab->byte_token[(uint8_t)piece.ptr[i]], i - 1, i + 1 };
++    }
++    sym[n - 1].next = -1;
++
++    int n_heap = 0;
++    for (int i = 0; i + 1 < n; i++) bpe_push_pair(vocab, sym, i, heap, &n_heap);
++
++    while (n_heap) {
++        const bpe_candidate c = bpe_heap_pop(heap, &n_heap);
++        if (sym[c.left].next != c.right || sym[c.right].id != c.right_id) continue;
++
++        const bpe_merge_entry *m =
++            bpe_merges_get(&vocab->merges, sym[c.left].id, sym[c.right].id);
++        sym[c.left].id = m->id;
++        sym[c.left].next = sym[c.right].next;
++        if (sym[c.left].next >= 0) sym[sym[c.left].next].prev = c.left;
++        sym[c.right].next = -1;
++
++        if (sym[c.left].prev >= 0) bpe_push_pair(vocab, sym, sym[c.left].prev, heap, &n_heap);
++        bpe_push_pair(vocab, sym, c.left, heap, &n_heap);
++    }
++
++    for (int i = 0; i >= 0; i = sym[i].next) {
++        if (sym[i].id >= 0) token_vec_push(out, sym[i].id);
++    }
++
++    if (sym != sym_stack) {
++        free(sym);
++        free(heap);
++    }
++}
++
+ static uint64_t next_utf8_char(const char *s, uint64_t len, uint64_t pos) {
+     int n = utf8_len_from_first_byte((uint8_t)s[pos]);
+     if (pos + (uint64_t)n > len) n = 1;
+@@ -46934,8 +47120,8 @@ static uint32_t ascii_tolower_cp(uint32_t cp) {
+ 
+ /* ChatGLM4/GLM pre-tokenization.  GLM GGUFs use tokenizer.ggml.pre="glm4",
+  * which shares the llama3-style split shape used by llama.cpp's CHATGLM4 path. */
+-static void bpe_tokenize_text_glm4(const ds4_vocab *vocab, const char *text, token_vec *out) {
+-    const uint64_t len = strlen(text);
++static void bpe_tokenize_text_glm4(const ds4_vocab *vocab, const char *text, uint64_t len,
++                                   token_vec *out) {
+     uint64_t pos = 0;
+ 
+     while (pos < len) {
+@@ -47084,6 +47270,14 @@ static qwen4_char_info qwen4_char_at(const char *s, uint64_t len, uint64_t pos)
+     if (pos >= len) return c;
+     c.valid = true;
+     c.cp = utf8_peek_one(s, len, pos, &c.next);
++    if (c.cp < 128) {
++        /* Same answers as the tables (tests/test_tokenizer checks all 128),
++         * without four binary searches per byte of code and JSON. */
++        c.letter = ascii_alpha((uint8_t)c.cp);
++        c.number = ascii_digit((uint8_t)c.cp);
++        c.space = ascii_space((uint8_t)c.cp);
++        return c;
++    }
+     c.letter = DS4_QWEN4_CLASS(letter, c.cp);
+     c.mark = DS4_QWEN4_CLASS(mark, c.cp);
+     c.number = DS4_QWEN4_CLASS(number, c.cp);
+@@ -47133,10 +47327,12 @@ static uint64_t tekken_word(const char *text, uint64_t len, uint64_t pos, qwen4_
+  * alternation
+  *   (?i:'s|'t|'re|'ve|'m|'ll|'d) | [^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+ | \p{N} |
+  *    ?[^\s\p{L}\p{M}\p{N}]+[\r\n]* | \s*[\r\n]+ | \s+(?!\S) | \s+
+- * with the Unicode classes generated from the `regex` module. */
+-static void bpe_tokenize_tiktoken(const ds4_vocab *vocab, const char *text, token_vec *out) {
++ * with the Unicode classes generated from the `regex` module. The Tekken
++ * (Mistral 5) alternation shares this loop and picks its groups by `tekken`.
++ * The text is a span, not a NUL-terminated string. */
++static void bpe_tokenize_tiktoken(const ds4_vocab *vocab, const char *text, uint64_t len,
++                                  token_vec *out) {
+     const bool tekken = ds4_model_is_mistral5();
+-    const uint64_t len = strlen(text);
+     uint64_t pos = 0;
+ 
+     while (pos < len) {
+@@ -47287,17 +47483,17 @@ static void bpe_tokenize_tiktoken(const ds4_vocab *vocab, const char *text, toke
+  * word (for example ">;\n").  Splitting those newlines separately changes the
+  * token stream for code prompts and produces wrong long-context logits.
+  */
+-static void bpe_tokenize_text(const ds4_vocab *vocab, const char *text, token_vec *out) {
++static void bpe_tokenize_span(const ds4_vocab *vocab, const char *text, uint64_t len,
++                              token_vec *out) {
+     if (DS4_MODEL_FAMILY == DS4_MODEL_FAMILY_GLM_DSA) {
+-        bpe_tokenize_text_glm4(vocab, text, out);
++        bpe_tokenize_text_glm4(vocab, text, len, out);
+         return;
+     }
+     if (ds4_model_is_qwen4() || ds4_model_is_mistral5()) {
+-        bpe_tokenize_tiktoken(vocab, text, out);
++        bpe_tokenize_tiktoken(vocab, text, len, out);
+         return;
+     }
+ 
+-    const uint64_t len = strlen(text);
+     uint64_t pos = 0;
+ 
+     while (pos < len) {
+@@ -47366,6 +47562,10 @@ static void bpe_tokenize_text(const ds4_vocab *vocab, const char *text, token_ve
+     }
+ }
+ 
++static void bpe_tokenize_text(const ds4_vocab *vocab, const char *text, token_vec *out) {
++    bpe_tokenize_span(vocab, text, strlen(text), out);
++}
++
+ static int vocab_lookup(const ds4_vocab *vocab, const char *text) {
+     int token = -1;
+     if (!table_get(&vocab->token_to_id, text, strlen(text), &token)) {
+@@ -47381,8 +47581,115 @@ static int vocab_lookup_optional(const ds4_vocab *vocab, const char *text) {
+     return token;
+ }
+ 
+-/* Load token strings, special token ids, and merge ranks from GGUF metadata. */
++static uint32_t utf8_decode_one(const char *s, uint64_t len, uint64_t *pos) {
++    const uint8_t c = (uint8_t)s[*pos];
++    if (c < 0x80 || *pos + 1 >= len) {
++        (*pos)++;
++        return c;
++    }
++    if ((c & 0xe0) == 0xc0 && *pos + 1 < len) {
++        uint32_t cp = ((uint32_t)(c & 0x1f) << 6) | ((uint8_t)s[*pos + 1] & 0x3f);
++        *pos += 2;
++        return cp;
++    }
++    if ((c & 0xf0) == 0xe0 && *pos + 2 < len) {
++        uint32_t cp = ((uint32_t)(c & 0x0f) << 12) |
++                      ((uint32_t)((uint8_t)s[*pos + 1] & 0x3f) << 6) |
++                      ((uint8_t)s[*pos + 2] & 0x3f);
++        *pos += 3;
++        return cp;
++    }
++    if ((c & 0xf8) == 0xf0 && *pos + 3 < len) {
++        uint32_t cp = ((uint32_t)(c & 0x07) << 18) |
++                      ((uint32_t)((uint8_t)s[*pos + 1] & 0x3f) << 12) |
++                      ((uint32_t)((uint8_t)s[*pos + 2] & 0x3f) << 6) |
++                      ((uint8_t)s[*pos + 3] & 0x3f);
++        *pos += 4;
++        return cp;
++    }
++    (*pos)++;
++    return c;
++}
++
++static bool vocab_token_is_literal_special(ds4_str s) {
++    const unsigned char bar[] = {0xef, 0xbd, 0x9c}; /* U+FF5C fullwidth vertical bar. */
++    if (s.len < sizeof(bar)) return false;
++    for (uint64_t i = 0; i + sizeof(bar) <= s.len; i++) {
++        if (!memcmp(s.ptr + i, bar, sizeof(bar))) return true;
++    }
++    return false;
++}
++
++/* Derive the tokenizer's working tables from vocab->token and token_to_id:
++ * the symbol of every raw byte, merges keyed by token-id pairs, and the
++ * decoded bytes of every token.  Merges are "left right" strings; symbols are
++ * byte-level and never contain a literal space, so a merge without exactly
++ * one space, or with a side outside the vocabulary, can never fire and is
++ * skipped.  A merge whose result is not a vocab entry cannot be represented
++ * by id, and the reference tokenizer rejects it too. */
++static void vocab_index(ds4_vocab *vocab, const ds4_str *merge, uint64_t n_merges) {
++    for (int b = 0; b < 256; b++) {
++        char buf[4];
++        char *p = buf;
++        utf8_put(&p, gpt2_byte_to_codepoint((uint8_t)b));
++        vocab->byte_token[b] = -1;
++        table_get(&vocab->token_to_id, buf, (uint64_t)(p - buf), &vocab->byte_token[b]);
++    }
++
++    vocab->merges.cap = 16;
++    while (vocab->merges.cap < n_merges * 2) vocab->merges.cap <<= 1;
++    vocab->merges.entry = xcalloc((size_t)vocab->merges.cap, sizeof(vocab->merges.entry[0]));
++    char stack[512];
++    for (uint64_t i = 0; i < n_merges; i++) {
++        const ds4_str m = merge[i];
++        const char *space = memchr(m.ptr, ' ', (size_t)m.len);
++        if (!space) continue;
++        const uint64_t llen = (uint64_t)(space - m.ptr);
++        const uint64_t rlen = m.len - llen - 1;
++        if (memchr(space + 1, ' ', (size_t)rlen)) continue;
++
++        int left = -1, right = -1, id = -1;
++        if (!table_get(&vocab->token_to_id, m.ptr, llen, &left) ||
++            !table_get(&vocab->token_to_id, space + 1, rlen, &right)) continue;
++
++        char *buf = m.len <= sizeof(stack) ? stack : xmalloc((size_t)m.len);
++        memcpy(buf, m.ptr, (size_t)llen);
++        memcpy(buf + llen, space + 1, (size_t)rlen);
++        const bool found = table_get(&vocab->token_to_id, buf, llen + rlen, &id);
++        if (buf != stack) free(buf);
++        if (!found) {
++            fprintf(stderr, "ds4: tokenizer merge %llu (%.*s) produces a piece missing from the vocabulary\n",
++                    (unsigned long long)i, (int)m.len, m.ptr);
++            ds4_die("GGUF tokenizer merges are inconsistent with the token table");
++        }
++        bpe_merges_put(&vocab->merges, left, right, (int)i, id);
++    }
++
++    /* Tokens with the fullwidth bar (DeepSeek chat markers) are stored as
++     * literal UTF-8, not byte-level codepoints; everything else decodes
++     * codepoint by codepoint back to raw bytes. */
++    uint64_t total = 0;
++    for (int i = 0; i < vocab->n_vocab; i++) total += vocab->token[i].len;
++    vocab->text = xmalloc((size_t)(vocab->n_vocab ? vocab->n_vocab : 1) * sizeof(vocab->text[0]));
++    vocab->text_arena = xmalloc((size_t)total + 1);
++    char *p = vocab->text_arena;
++    for (int i = 0; i < vocab->n_vocab; i++) {
++        const ds4_str s = vocab->token[i];
++        vocab->text[i].ptr = p;
++        if (vocab_token_is_literal_special(s)) {
++            memcpy(p, s.ptr, (size_t)s.len);
++            p += s.len;
++        } else {
++            for (uint64_t pos = 0; pos < s.len;) {
++                int b = gpt2_codepoint_to_byte(utf8_decode_one(s.ptr, s.len, &pos));
++                if (b >= 0) *p++ = (char)b;
++            }
++        }
++        vocab->text[i].len = (uint64_t)(p - vocab->text[i].ptr);
++    }
++}
+ 
++/* Load token strings, special token ids, and merges from GGUF metadata. */
+ static void vocab_load(ds4_vocab *vocab, const ds4_model *model) {
+     memset(vocab, 0, sizeof(*vocab));
+ 
+@@ -47422,13 +47729,14 @@ static void vocab_load(ds4_vocab *vocab, const ds4_model *model) {
+         table_put(&vocab->token_to_id, vocab->token[i], i);
+     }
+ 
+-    table_init(&vocab->merge_rank, merges.len);
++    if (merges.len > INT32_MAX) ds4_die("GGUF tokenizer merge table is too large");
++    ds4_str *merge = xmalloc((size_t)(merges.len ? merges.len : 1) * sizeof(merge[0]));
+     c = cursor_at(model, merges.data_pos);
+     for (uint64_t i = 0; i < merges.len; i++) {
+-        ds4_str merge;
+-        if (!cursor_string(&c, &merge)) ds4_die(c.error);
+-        table_put(&vocab->merge_rank, merge, (int)i);
++        if (!cursor_string(&c, &merge[i])) ds4_die(c.error);
+     }
++    vocab_index(vocab, merge, vocab->tiktoken_bpe ? 0 : merges.len);
++    free(merge);
+     vocab->im_start_id = -1;
+     vocab->im_end_id = -1;
+     vocab->endoftext_id = -1;
+@@ -47553,7 +47861,9 @@ static void vocab_free(ds4_vocab *vocab) {
+     free(vocab->token);
+     free(vocab->reserved_tokens);
+     table_free(&vocab->token_to_id);
+-    table_free(&vocab->merge_rank);
++    free(vocab->merges.entry);
++    free(vocab->text);
++    free(vocab->text_arena);
+     memset(vocab, 0, sizeof(*vocab));
+ }
+ 
+@@ -47775,8 +48085,11 @@ void ds4_tokenize_text(ds4_engine *e, const char *text, ds4_tokens *out) {
+ }
+ 
+ static bool special_token_at(const ds4_vocab *vocab, const char *p, int *token, size_t *len) {
+-    /* Match only this vocabulary's control tokens. In particular a code
+-     * example containing <think> is ordinary text for Tekken. */
++    const unsigned char c = (unsigned char)*p;
++    if (c != '<' && c != '[' && c != 0xef) return false;
++    /* Tekken (Mistral 5) control tokens are not the chat-marker table's ids:
++     * match them by shape and lookup, only below tekken_special_count. In
++     * particular a code example containing <think> is ordinary text there. */
+     if (ds4_model_is_mistral5()) {
+         if (c != '[' && c != '<') return false;
+         const char close = c == '[' ? ']' : '>';
+@@ -47842,11 +48155,7 @@ int ds4_mistral5_control_at(ds4_engine *e, const char *text) {
+ 
+ static void tokenize_span(const ds4_vocab *vocab, const char *p, size_t n, token_vec *out) {
+     if (!n) return;
+-    char *tmp = xmalloc(n + 1);
+-    memcpy(tmp, p, n);
+-    tmp[n] = '\0';
+-    bpe_tokenize_text(vocab, tmp, out);
+-    free(tmp);
++    bpe_tokenize_span(vocab, p, n, out);
+ }
+ 
+ static void tokenize_rendered_chat_vocab(const ds4_vocab *vocab, const char *text,
+@@ -47920,7 +48229,7 @@ static void bpe_tokenize_wrapped_payload_text(ds4_vocab *vocab, const char *cont
+     const char *p = span;
+     while (*p) {
+         if (ds4_tool_text_needs_escape(p, end)) {
+-            tokenize_span(vocab, span, (size_t)(p - span), out);
++            bpe_tokenize_span(vocab, span, (uint64_t)(p - span), out);
+             bpe_tokenize_text(vocab, *p == '<' ? "&lt;" : "&amp;", out);
+             p++;
+             span = p;
+@@ -47928,7 +48237,7 @@ static void bpe_tokenize_wrapped_payload_text(ds4_vocab *vocab, const char *cont
+             p++;
+         }
+     }
+-    tokenize_span(vocab, span, (size_t)(p - span), out);
++    bpe_tokenize_span(vocab, span, (uint64_t)(p - span), out);
+ }
+ 
+ static void bpe_tokenize_tool_result_text(ds4_vocab *vocab, const char *content, token_vec *out) {
+@@ -48084,86 +48393,21 @@ static void dump_tokens(const ds4_vocab *vocab, const token_vec *tokens) {
+     dump_tokens_fp(stdout, vocab, tokens);
+ }
+ 
+-static uint32_t utf8_decode_one(const char *s, uint64_t len, uint64_t *pos) {
+-    const uint8_t c = (uint8_t)s[*pos];
+-    if (c < 0x80 || *pos + 1 >= len) {
+-        (*pos)++;
+-        return c;
+-    }
+-    if ((c & 0xe0) == 0xc0 && *pos + 1 < len) {
+-        uint32_t cp = ((uint32_t)(c & 0x1f) << 6) | ((uint8_t)s[*pos + 1] & 0x3f);
+-        *pos += 2;
+-        return cp;
+-    }
+-    if ((c & 0xf0) == 0xe0 && *pos + 2 < len) {
+-        uint32_t cp = ((uint32_t)(c & 0x0f) << 12) |
+-                      ((uint32_t)((uint8_t)s[*pos + 1] & 0x3f) << 6) |
+-                      ((uint8_t)s[*pos + 2] & 0x3f);
+-        *pos += 3;
+-        return cp;
+-    }
+-    if ((c & 0xf8) == 0xf0 && *pos + 3 < len) {
+-        uint32_t cp = ((uint32_t)(c & 0x07) << 18) |
+-                      ((uint32_t)((uint8_t)s[*pos + 1] & 0x3f) << 12) |
+-                      ((uint32_t)((uint8_t)s[*pos + 2] & 0x3f) << 6) |
+-                      ((uint8_t)s[*pos + 3] & 0x3f);
+-        *pos += 4;
+-        return cp;
+-    }
+-    (*pos)++;
+-    return c;
+-}
+-
+-static int gpt2_codepoint_to_byte(uint32_t cp) {
+-    if ((cp >= 33 && cp <= 126) || (cp >= 161 && cp <= 172) || (cp >= 174 && cp <= 255)) {
+-        return (int)cp;
+-    }
+-
+-    uint32_t n = 0;
+-    for (uint32_t b = 0; b < 256; b++) {
+-        if ((b >= 33 && b <= 126) || (b >= 161 && b <= 172) || (b >= 174)) {
+-            continue;
+-        }
+-        if (cp == 256 + n) return (int)b;
+-        n++;
+-    }
+-    return -1;
+-}
+-
+-static bool vocab_token_is_literal_special(ds4_str s) {
+-    const unsigned char bar[] = {0xef, 0xbd, 0x9c}; /* U+FF5C fullwidth vertical bar. */
+-    if (s.len < sizeof(bar)) return false;
+-    for (uint64_t i = 0; i + sizeof(bar) <= s.len; i++) {
+-        if (!memcmp(s.ptr + i, bar, sizeof(bar))) return true;
+-    }
+-    return false;
+-}
+-
+-char *ds4_token_text(ds4_engine *e, int token, size_t *len) {
+-    ds4_vocab *vocab = &e->vocab;
++const char *ds4_token_bytes(ds4_engine *e, int token, size_t *len) {
++    const ds4_vocab *vocab = &e->vocab;
+     if (token < 0 || token >= vocab->n_vocab) {
+         if (len) *len = 0;
+-        char *out = xmalloc(1);
+-        out[0] = '\0';
+-        return out;
+-    }
+-
+-    ds4_str s = vocab->token[token];
+-    char *out = xmalloc((size_t)s.len + 1);
+-    if (vocab_token_is_literal_special(s)) {
+-        memcpy(out, s.ptr, (size_t)s.len);
+-        out[s.len] = '\0';
+-        if (len) *len = (size_t)s.len;
+-        return out;
++        return "";
+     }
++    if (len) *len = (size_t)vocab->text[token].len;
++    return vocab->text[token].ptr;
++}
+ 
++char *ds4_token_text(ds4_engine *e, int token, size_t *len) {
+     size_t n = 0;
+-    uint64_t pos = 0;
+-    while (pos < s.len) {
+-        uint32_t cp = utf8_decode_one(s.ptr, s.len, &pos);
+-        int b = gpt2_codepoint_to_byte(cp);
+-        if (b >= 0) out[n++] = (char)b;
+-    }
++    const char *bytes = ds4_token_bytes(e, token, &n);
++    char *out = xmalloc(n + 1);
++    memcpy(out, bytes, n);
+     out[n] = '\0';
+     if (len) *len = n;
+     return out;
+diff --git a/ds4.h b/ds4.h
+index e9cf74ff417e471170165a037b3e19c4c0abe74c..b06822b1befe5a1a70c882cd9540d806a5359b6b 100644
+--- a/ds4.h
++++ b/ds4.h
+@@ -385,6 +385,7 @@ int ds4_engine_metal_graph_prompt_test(ds4_engine *e, const ds4_tokens *prompt,
+ void ds4_tokens_push(ds4_tokens *tv, int token);
+ void ds4_tokens_free(ds4_tokens *tv);
+ void ds4_tokens_copy(ds4_tokens *dst, const ds4_tokens *src);
++void ds4_tokens_append(ds4_tokens *dst, const ds4_tokens *src);
+ bool ds4_tokens_starts_with(const ds4_tokens *tokens, const ds4_tokens *prefix);
+ 
+ void ds4_tokenize_text(ds4_engine *e, const char *text, ds4_tokens *out);
+@@ -401,6 +402,9 @@ void ds4_chat_append_think_prefix(ds4_engine *e, ds4_tokens *tokens, ds4_think_m
+ void ds4_chat_append_message(ds4_engine *e, ds4_tokens *tokens, const char *role, const char *content);
+ void ds4_chat_append_assistant_prefix(ds4_engine *e, ds4_tokens *tokens, ds4_think_mode think_mode);
+ 
++/* Decoded bytes of one token, owned by the engine and valid until it closes;
++ * not NUL-terminated.  ds4_token_text returns a malloc'd, terminated copy. */
++const char *ds4_token_bytes(ds4_engine *e, int token, size_t *len);
+ char *ds4_token_text(ds4_engine *e, int token, size_t *len);
+ int ds4_token_eos(ds4_engine *e);
+ bool ds4_token_is_stop(ds4_engine *e, int token);
+diff --git a/ds4_kvstore.c b/ds4_kvstore.c
+index e8e8790fde597849273657f9c803852584741aed..4eb3022ae5631a662f2b68979ba16a5abbbface0 100644
+--- a/ds4_kvstore.c
++++ b/ds4_kvstore.c
+@@ -681,12 +681,12 @@ void ds4_kvstore_tokens_copy_prefix(ds4_tokens *dst, const ds4_tokens *src, int
+     dst->len = 0;
+     if (!src) return;
+     if (n > src->len) n = src->len;
+-    for (int i = 0; i < n; i++) ds4_tokens_push(dst, src->v[i]);
++    ds4_tokens_append(dst, &(ds4_tokens){ .v = src->v, .len = n, .cap = n });
+ }
+ 
+ static void tokens_append(ds4_tokens *dst, const ds4_tokens *src) {
+     if (!dst || !src) return;
+-    for (int i = 0; i < src->len; i++) ds4_tokens_push(dst, src->v[i]);
++    ds4_tokens_append(dst, src);
+ }
+ 
+ void ds4_kvstore_build_prompt_from_exact_prefix_and_text_suffix(
+diff --git a/ds4_server.c b/ds4_server.c
+index ad335c2e113a9bde6462945e9b9dc654b496ef78..5cce184ee227ea743a70456636e0162ca007394f 100644
+--- a/ds4_server.c
++++ b/ds4_server.c
+@@ -12075,10 +12075,9 @@ static void trace_write_token(FILE *fp, ds4_engine *engine, int token) {
+         return;
+     }
+     size_t len = 0;
+-    char *piece = ds4_token_text(engine, token, &len);
++    const char *piece = ds4_token_bytes(engine, token, &len);
+     fprintf(fp, "%d ", token);
+     trace_write_escaped_bytes(fp, piece, len);
+-    free(piece);
+ }
+ 
+ static void trace_write_cache_diag(
+diff --git a/tests/test_session_state.c b/tests/test_session_state.c
+index 7fd12c140c13c0246e31b9fa49bd0281368bd94d..1454f1e7466520280a43a9d3ed2703f9f1179171 100644
+--- a/tests/test_session_state.c
++++ b/tests/test_session_state.c
+@@ -511,7 +511,6 @@ static void test_text_observations(void) {
+     v->token = calloc((size_t)v->n_vocab, sizeof(*v->token));
+     assert(v->token);
+     table_init(&v->token_to_id, v->n_vocab);
+-    table_init(&v->merge_rank, 0);
+     for (int i = 0; i < 256; i++) {
+         char *p = bytes[i];
+         utf8_put(&p, gpt2_byte_to_codepoint((uint8_t)i));
+@@ -525,6 +524,7 @@ static void test_text_observations(void) {
+         v->token[256+i] = (ds4_str){special[i], strlen(special[i])};
+         table_put(&v->token_to_id, v->token[256+i], 256+i);
+     }
++    vocab_index(v, NULL, 0);
+     v->user_id = 256;
+     v->observation_id = 257;
+     v->tool_response_start_id = 258;
+diff --git a/tests/test_tokenizer.c b/tests/test_tokenizer.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..37f1ef5165d330fa95ee8aaa92e5308f7f534d78
+--- /dev/null
++++ b/tests/test_tokenizer.c
+@@ -0,0 +1,835 @@
++/* Tokenizer regression and speed test.
++ *
++ * The id-pair heap BPE, the id-pair merge table, the marker scan and the
++ * decoded-token arena must reproduce the string-keyed implementation they
++ * replaced exactly.  The reference copies below are that implementation.
++ *
++ *   tests/test_tokenizer                         synthetic vocab only
++ *   tests/test_tokenizer VOCAB [CORPUS...]       also a real vocab
++ *   tests/test_tokenizer --bench VOCAB [--shape SHAPE] CORPUS...
++ *                                                throughput, new vs reference
++ *   tests/test_tokenizer --export-vocab MODEL.gguf OUT
++ *                                                write the GGUF's vocab as text
++ *   tests/test_tokenizer --dump-ids VOCAB SHAPE FILE...
++ *                                                print ids, one line per file
++ *
++ * VOCAB is a GGUF model or a text file: the token count, one token per line,
++ * then one "left right" merge per line in rank order.  --export-vocab writes it
++ * from a GGUF; tests/tokenizer_vocab.py from a Hugging Face tokenizer.json or
++ * GPT-2 vocab.bpe. */
++#include "../ds4.c"
++
++static int failures;
++
++#define CHECK(cond) do { \
++    if (!(cond)) { \
++        fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #cond); \
++        failures++; \
++    } \
++} while (0)
++
++/* ---------------------------------------------------------------------- */
++/* Reference implementation, verbatim apart from names. */
++
++typedef struct {
++    char *ptr;
++    uint64_t len;
++} ref_owned_str;
++
++static ref_owned_str ref_owned_copy(const char *ptr, uint64_t len) {
++    ref_owned_str s;
++    s.ptr = xmalloc((size_t)len);
++    memcpy(s.ptr, ptr, (size_t)len);
++    s.len = len;
++    return s;
++}
++
++static uint32_t ref_gpt2_byte_to_codepoint(uint8_t b) {
++    if ((b >= 33 && b <= 126) || (b >= 161 && b <= 172) || (b >= 174)) {
++        return b;
++    }
++    uint32_t n = 0;
++    for (uint32_t x = 0; x < 256; x++) {
++        if ((x >= 33 && x <= 126) || (x >= 161 && x <= 172) || (x >= 174)) {
++            continue;
++        }
++        if (x == b) return 256 + n;
++        n++;
++    }
++    return b;
++}
++
++static int ref_gpt2_codepoint_to_byte(uint32_t cp) {
++    if ((cp >= 33 && cp <= 126) || (cp >= 161 && cp <= 172) || (cp >= 174 && cp <= 255)) {
++        return (int)cp;
++    }
++    uint32_t n = 0;
++    for (uint32_t b = 0; b < 256; b++) {
++        if ((b >= 33 && b <= 126) || (b >= 161 && b <= 172) || (b >= 174)) {
++            continue;
++        }
++        if (cp == 256 + n) return (int)b;
++        n++;
++    }
++    return -1;
++}
++
++static char *ref_byte_encode(ds4_str in, uint64_t *out_len) {
++    char *out = xmalloc((size_t)in.len * 4 + 1);
++    char *p = out;
++    for (uint64_t i = 0; i < in.len; i++) {
++        utf8_put(&p, ref_gpt2_byte_to_codepoint((uint8_t)in.ptr[i]));
++    }
++    *p = '\0';
++    *out_len = (uint64_t)(p - out);
++    return out;
++}
++
++static int ref_bpe_rank(const str_i32_table *merge_rank,
++                        const ref_owned_str *a, const ref_owned_str *b) {
++    uint64_t len = a->len + 1 + b->len;
++    char stack[512];
++    char *buf = len <= sizeof(stack) ? stack : xmalloc((size_t)len);
++    memcpy(buf, a->ptr, (size_t)a->len);
++    buf[a->len] = ' ';
++    memcpy(buf + a->len + 1, b->ptr, (size_t)b->len);
++    int rank = -1;
++    table_get(merge_rank, buf, len, &rank);
++    if (buf != stack) free(buf);
++    return rank;
++}
++
++static void ref_bpe_emit_piece(const ds4_vocab *vocab, const str_i32_table *merge_rank,
++                               ds4_str raw_piece, token_vec *out) {
++    uint64_t encoded_len = 0;
++    char *encoded = ref_byte_encode(raw_piece, &encoded_len);
++    int n_sym = 0;
++    int cap_sym = 32;
++    ref_owned_str *sym = xcalloc((size_t)cap_sym, sizeof(sym[0]));
++    for (uint64_t off = 0; off < encoded_len;) {
++        int n = utf8_len_from_first_byte((uint8_t)encoded[off]);
++        if (off + (uint64_t)n > encoded_len) n = 1;
++        if (n_sym == cap_sym) {
++            cap_sym *= 2;
++            sym = xrealloc(sym, (size_t)cap_sym * sizeof(sym[0]));
++        }
++        sym[n_sym++] = ref_owned_copy(encoded + off, (uint64_t)n);
++        off += (uint64_t)n;
++    }
++    for (;;) {
++        int best_i = -1;
++        int best_rank = INT32_MAX;
++        for (int i = 0; i + 1 < n_sym; i++) {
++            int rank = ref_bpe_rank(merge_rank, &sym[i], &sym[i + 1]);
++            if (rank >= 0 && rank < best_rank) {
++                best_rank = rank;
++                best_i = i;
++            }
++        }
++        if (best_i < 0) break;
++        ref_owned_str merged;
++        merged.len = sym[best_i].len + sym[best_i + 1].len;
++        merged.ptr = xmalloc((size_t)merged.len);
++        memcpy(merged.ptr, sym[best_i].ptr, (size_t)sym[best_i].len);
++        memcpy(merged.ptr + sym[best_i].len, sym[best_i + 1].ptr, (size_t)sym[best_i + 1].len);
++        free(sym[best_i].ptr);
++        free(sym[best_i + 1].ptr);
++        sym[best_i] = merged;
++        for (int j = best_i + 1; j + 1 < n_sym; j++) sym[j] = sym[j + 1];
++        n_sym--;
++    }
++    for (int i = 0; i < n_sym; i++) {
++        int token = -1;
++        if (table_get(&vocab->token_to_id, sym[i].ptr, sym[i].len, &token)) {
++            token_vec_push(out, token);
++        } else {
++            for (uint64_t j = 0; j < sym[i].len; j++) {
++                if (table_get(&vocab->token_to_id, sym[i].ptr + j, 1, &token)) {
++                    token_vec_push(out, token);
++                }
++            }
++        }
++        free(sym[i].ptr);
++    }
++    free(sym);
++    free(encoded);
++}
++
++static bool ref_special_token_at(const ds4_vocab *vocab, const char *p, int *token, size_t *len) {
++    struct special {
++        const char *text;
++        int token;
++    } specials[] = {
++        {"<｜begin▁of▁sentence｜>", vocab->bos_id},
++        {"<｜end▁of▁sentence｜>",   vocab->eos_id},
++        {"[gMASK]",                vocab->bos_id},
++        {"<sop>",                  vocab->sop_id},
++        {"<|system|>",             vocab->system_id},
++        {"<｜System｜>",            DS4_MODEL_FAMILY == DS4_MODEL_FAMILY_DEEPSEEK41 ? vocab->system_id : -1},
++        {"<｜User｜>",              vocab->user_id},
++        {"<｜Assistant｜>",         vocab->assistant_id},
++        {"<|user|>",               vocab->user_id},
++        {"<|assistant|>",          vocab->assistant_id},
++        {"<|observation|>",        vocab->observation_id},
++        {"<think>",                vocab->think_start_id},
++        {"</think>",               vocab->think_end_id},
++        {"<tool_call>",            vocab->tool_call_start_id},
++        {"</tool_call>",           vocab->tool_call_end_id},
++        {"<tool_response>",        vocab->tool_response_start_id},
++        {"</tool_response>",       vocab->tool_response_end_id},
++        {"<arg_key>",              vocab->arg_key_start_id},
++        {"</arg_key>",             vocab->arg_key_end_id},
++        {"<arg_value>",            vocab->arg_value_start_id},
++        {"</arg_value>",           vocab->arg_value_end_id},
++        {"｜DSML｜",                vocab->dsml_id},
++        {"<|im_start|>",           vocab->im_start_id},
++        {"<|im_end|>",             vocab->im_end_id},
++        {"<|endoftext|>",          vocab->endoftext_id},
++    };
++    for (size_t i = 0; i < sizeof(specials) / sizeof(specials[0]); i++) {
++        if (specials[i].token < 0) continue;
++        size_t n = strlen(specials[i].text);
++        if (!strncmp(p, specials[i].text, n)) {
++            *token = specials[i].token;
++            *len = n;
++            return true;
++        }
++    }
++    return false;
++}
++
++/* The marker scan of the reference; spans use the current BPE, which is
++ * compared separately. */
++static void ref_tokenize_rendered(const ds4_vocab *vocab, const char *text, token_vec *out) {
++    const char *span = text;
++    const char *p = text;
++    while (*p) {
++        int token = -1;
++        size_t len = 0;
++        if (ref_special_token_at(vocab, p, &token, &len)) {
++            bpe_tokenize_span(vocab, span, (uint64_t)(p - span), out);
++            token_vec_push(out, token);
++            p += len;
++            span = p;
++            continue;
++        }
++        p++;
++    }
++    bpe_tokenize_span(vocab, span, (uint64_t)(p - span), out);
++}
++
++static char *ref_token_text(const ds4_vocab *vocab, int token, size_t *len) {
++    if (token < 0 || token >= vocab->n_vocab) {
++        if (len) *len = 0;
++        char *out = xmalloc(1);
++        out[0] = '\0';
++        return out;
++    }
++    ds4_str s = vocab->token[token];
++    char *out = xmalloc((size_t)s.len + 1);
++    if (vocab_token_is_literal_special(s)) {
++        memcpy(out, s.ptr, (size_t)s.len);
++        out[s.len] = '\0';
++        if (len) *len = (size_t)s.len;
++        return out;
++    }
++    size_t n = 0;
++    uint64_t pos = 0;
++    while (pos < s.len) {
++        uint32_t cp = utf8_decode_one(s.ptr, s.len, &pos);
++        int b = ref_gpt2_codepoint_to_byte(cp);
++        if (b >= 0) out[n++] = (char)b;
++    }
++    out[n] = '\0';
++    if (len) *len = n;
++    return out;
++}
++
++/* ---------------------------------------------------------------------- */
++/* Vocab construction. */
++
++typedef struct {
++    ds4_engine engine;      /* only engine.vocab is populated */
++    str_i32_table merge_rank;
++    ds4_str *merges;
++    uint64_t n_merges;
++    char *file;             /* backing storage of a text vocab */
++    ds4_model model;
++    bool gguf;
++} test_vocab;
++
++static void clear_markers(ds4_vocab *v) {
++    v->bos_id = v->eos_id = v->system_id = v->user_id = v->assistant_id = -1;
++    v->observation_id = v->sop_id = v->think_start_id = v->think_end_id = -1;
++    v->tool_call_start_id = v->tool_call_end_id = -1;
++    v->tool_response_start_id = v->tool_response_end_id = -1;
++    v->arg_key_start_id = v->arg_key_end_id = -1;
++    v->arg_value_start_id = v->arg_value_end_id = -1;
++    v->dsml_id = v->im_start_id = v->im_end_id = v->endoftext_id = -1;
++}
++
++static void finish_vocab(test_vocab *t) {
++    ds4_vocab *v = &t->engine.vocab;
++    vocab_index(v, t->merges, t->n_merges);
++    table_init(&t->merge_rank, t->n_merges);
++    for (uint64_t i = 0; i < t->n_merges; i++) table_put(&t->merge_rank, t->merges[i], (int)i);
++}
++
++static void free_test_vocab(test_vocab *t) {
++    if (t->gguf) {
++        vocab_free(&t->engine.vocab);
++        model_close(&t->model);
++    } else {
++        vocab_free(&t->engine.vocab);
++        free(t->file);
++    }
++    table_free(&t->merge_rank);
++    free(t->merges);
++    memset(t, 0, sizeof(*t));
++}
++
++static char *read_file(const char *path, size_t *len) {
++    FILE *fp = fopen(path, "rb");
++    if (!fp) {
++        fprintf(stderr, "test_tokenizer: cannot open %s\n", path);
++        exit(1);
++    }
++    size_t cap = 1 << 16, n = 0;
++    char *buf = xmalloc(cap + 1);
++    for (size_t r; (r = fread(buf + n, 1, cap - n, fp)) > 0;) {
++        n += r;
++        if (n == cap) buf = xrealloc(buf, (cap *= 2) + 1);
++    }
++    fclose(fp);
++    buf[n] = '\0';
++    *len = n;
++    return buf;
++}
++
++static void load_text_vocab(test_vocab *t, const char *path) {
++    size_t len = 0;
++    t->file = read_file(path, &len);
++    char *p = t->file;
++    char *nl = strchr(p, '\n');
++    if (!nl) ds4_die("bad vocab file");
++    *nl = '\0';
++    long n = strtol(p, NULL, 10);
++    if (n <= 0 || n > INT32_MAX) ds4_die("bad vocab token count");
++    p = nl + 1;
++
++    ds4_vocab *v = &t->engine.vocab;
++    v->n_vocab = (int)n;
++    v->token = xcalloc((size_t)n, sizeof(v->token[0]));
++    table_init(&v->token_to_id, (uint64_t)n);
++    for (long i = 0; i < n; i++) {
++        nl = strchr(p, '\n');
++        if (!nl) ds4_die("truncated vocab file");
++        v->token[i] = (ds4_str){p, (uint64_t)(nl - p)};
++        table_put(&v->token_to_id, v->token[i], (int)i);
++        p = nl + 1;
++    }
++    uint64_t cap = 1024;
++    t->merges = xmalloc(cap * sizeof(t->merges[0]));
++    while (*p) {
++        nl = strchr(p, '\n');
++        uint64_t l = nl ? (uint64_t)(nl - p) : strlen(p);
++        if (t->n_merges == cap) t->merges = xrealloc(t->merges, (cap *= 2) * sizeof(t->merges[0]));
++        t->merges[t->n_merges++] = (ds4_str){p, l};
++        p += l + (nl ? 1 : 0);
++    }
++    clear_markers(v);
++    /* Recognise the chat markers present so the marker scan is exercised. */
++    v->bos_id = vocab_lookup_optional(v, "<｜begin▁of▁sentence｜>");
++    v->eos_id = vocab_lookup_optional(v, "<｜end▁of▁sentence｜>");
++    v->user_id = vocab_lookup_optional(v, "<｜User｜>");
++    if (v->user_id < 0) v->user_id = vocab_lookup_optional(v, "<|user|>");
++    v->assistant_id = vocab_lookup_optional(v, "<｜Assistant｜>");
++    if (v->assistant_id < 0) v->assistant_id = vocab_lookup_optional(v, "<|assistant|>");
++    v->system_id = vocab_lookup_optional(v, "<｜System｜>");
++    if (v->system_id < 0) v->system_id = vocab_lookup_optional(v, "<|system|>");
++    v->observation_id = vocab_lookup_optional(v, "<|observation|>");
++    v->dsml_id = vocab_lookup_optional(v, "｜DSML｜");
++    v->im_start_id = vocab_lookup_optional(v, "<|im_start|>");
++    v->im_end_id = vocab_lookup_optional(v, "<|im_end|>");
++    v->endoftext_id = vocab_lookup_optional(v, "<|endoftext|>");
++    v->think_start_id = vocab_lookup_optional(v, "<think>");
++    v->think_end_id = vocab_lookup_optional(v, "</think>");
++    finish_vocab(t);
++}
++
++static void load_gguf_vocab(test_vocab *t, const char *path) {
++    t->gguf = true;
++    model_open(&t->model, path, false, false);
++    config_validate_model(&t->model);
++    vocab_load(&t->engine.vocab, &t->model);
++    ds4_array_ref merges;
++    if (!model_get_array(&t->model, "tokenizer.ggml.merges", &merges)) ds4_die("no merges");
++    t->n_merges = merges.len;
++    t->merges = xmalloc((size_t)(merges.len ? merges.len : 1) * sizeof(t->merges[0]));
++    ds4_cursor c = cursor_at(&t->model, merges.data_pos);
++    for (uint64_t i = 0; i < merges.len; i++) {
++        if (!cursor_string(&c, &t->merges[i])) ds4_die(c.error);
++    }
++    table_init(&t->merge_rank, t->n_merges);
++    for (uint64_t i = 0; i < t->n_merges; i++) table_put(&t->merge_rank, t->merges[i], (int)i);
++}
++
++static void load_vocab(test_vocab *t, const char *path) {
++    size_t n = strlen(path);
++    if (n > 5 && !strcmp(path + n - 5, ".gguf")) load_gguf_vocab(t, path);
++    else load_text_vocab(t, path);
++}
++
++/* A tiny byte-level vocab with merges chosen to stress the merge order:
++ * repeated pairs ("a a"), competing overlaps ("a b" vs "b c"), chains
++ * that only become possible after earlier merges, a byte with no symbol, a
++ * duplicate merge, a candidate made stale by its right symbol merging, and
++ * merges that can never fire. */
++static void build_synthetic_vocab(test_vocab *t) {
++    static const char *extra[] = {
++        "aa", "aaa", "aaaa", "ab", "bc", "abc", "ca", "cab", "bca", "Ġa", "Ġab",
++        "Ġabc", "xy", "yx", "xyx", "yxy", "xyxy", "pq", "qr", "qrs", "pqr",
++        "<|im_start|>", "<|im_end|>", "<think>", "</think>",
++    };
++    static const char *merge_text[] = {
++        "a a", "b c", "a b", "aa a", "aa aa", "a bc", "ab c", "c a", "c ab",
++        "b ca", "Ġ a", "Ġa b", "Ġab c", "x y", "y x", "xy x", "y xy", "xy xy",
++        /* "pqrs": the pending "p q" goes stale when q's symbol grows to "qr";
++         * applying it anyway would produce "pqr" + "s" instead of "p" + "qrs". */
++        "q r", "p q", "qr s", "p qr",
++        "a a",            /* duplicate: the later rank wins */
++        "q", "q r s",      /* malformed: never fire */
++        "zz z",            /* side outside the vocab: never fires */
++    };
++    const int n_extra = (int)(sizeof(extra) / sizeof(extra[0]));
++    ds4_vocab *v = &t->engine.vocab;
++    v->n_vocab = 256 + n_extra;
++    v->token = xcalloc((size_t)v->n_vocab, sizeof(v->token[0]));
++    table_init(&v->token_to_id, (uint64_t)v->n_vocab);
++    t->file = xmalloc(256 * 4);
++    for (int b = 0; b < 256; b++) {
++        char *p = t->file + b * 4;
++        char *start = p;
++        utf8_put(&p, ref_gpt2_byte_to_codepoint((uint8_t)b));
++        /* Byte 0x07 has no symbol: it must act as a merge barrier and be
++         * dropped, as the reference does. */
++        v->token[b] = (ds4_str){start, b == 7 ? 0 : (uint64_t)(p - start)};
++        if (b != 7) table_put(&v->token_to_id, v->token[b], b);
++    }
++    for (int i = 0; i < n_extra; i++) {
++        v->token[256 + i] = (ds4_str){extra[i], strlen(extra[i])};
++        table_put(&v->token_to_id, v->token[256 + i], 256 + i);
++    }
++    t->n_merges = sizeof(merge_text) / sizeof(merge_text[0]);
++    t->merges = xmalloc((size_t)t->n_merges * sizeof(t->merges[0]));
++    for (uint64_t i = 0; i < t->n_merges; i++) {
++        t->merges[i] = (ds4_str){merge_text[i], strlen(merge_text[i])};
++    }
++    clear_markers(v);
++    v->im_start_id = vocab_lookup(v, "<|im_start|>");
++    v->im_end_id = vocab_lookup(v, "<|im_end|>");
++    v->think_start_id = vocab_lookup(v, "<think>");
++    v->think_end_id = vocab_lookup(v, "</think>");
++    finish_vocab(t);
++}
++
++/* ---------------------------------------------------------------------- */
++/* Comparisons. */
++
++static bool same_tokens(const token_vec *a, const token_vec *b) {
++    return a->len == b->len && !memcmp(a->v, b->v, (size_t)a->len * sizeof(int));
++}
++
++static uint64_t pieces_checked;
++
++static void check_piece(test_vocab *t, const char *ptr, uint64_t len) {
++    token_vec got = {0}, want = {0};
++    bpe_emit_piece(&t->engine.vocab, (ds4_str){ptr, len}, &got);
++    ref_bpe_emit_piece(&t->engine.vocab, &t->merge_rank, (ds4_str){ptr, len}, &want);
++    if (!same_tokens(&got, &want)) {
++        fprintf(stderr, "BPE mismatch on %llu-byte piece \"%.*s\"\n",
++                (unsigned long long)len, (int)(len > 80 ? 80 : len), ptr);
++        failures++;
++    }
++    pieces_checked++;
++    token_vec_free(&got);
++    token_vec_free(&want);
++}
++
++static void check_rendered(test_vocab *t, const char *text) {
++    token_vec got = {0}, want = {0};
++    tokenize_rendered_chat_vocab(&t->engine.vocab, text, &got);
++    ref_tokenize_rendered(&t->engine.vocab, text, &want);
++    if (!same_tokens(&got, &want)) {
++        fprintf(stderr, "rendered-chat mismatch on \"%.80s\"\n", text);
++        failures++;
++    }
++    token_vec_free(&got);
++    token_vec_free(&want);
++}
++
++static uint64_t rng_state = 0x9e3779b97f4a7c15ULL;
++
++static uint64_t rng(void) {
++    rng_state ^= rng_state << 13;
++    rng_state ^= rng_state >> 7;
++    rng_state ^= rng_state << 17;
++    return rng_state;
++}
++
++/* Every pre-tokenizer piece reaches bpe_emit_piece unchanged, so checking
++ * pieces covers the pipeline: every line, every space-separated word, the
++ * text as a whole (bounded, since the reference is quadratic), and random
++ * substrings and alphabets. */
++static void check_text(test_vocab *t, const char *text, size_t len) {
++    const size_t whole = len < 4096 ? len : 4096;
++    check_piece(t, text, whole);
++    for (size_t i = 0; i < len;) {
++        size_t j = i;
++        while (j < len && text[j] != '\n') j++;
++        if (j - i <= 4096) check_piece(t, text + i, j - i);
++        size_t k = i;
++        while (k < j) {
++            size_t w = k + 1;
++            while (w < j && text[w] != ' ') w++;
++            /* Words are bounded like the whole-text check above: the
++             * reference is quadratic, and an unwrapped base64 blob is a
++             * single word of unbounded length. */
++            if (w - k <= 4096) check_piece(t, text + k, w - k);
++            k = w;
++        }
++        i = j + 1;
++    }
++    for (int i = 0; i < 200 && len; i++) {
++        size_t off = (size_t)(rng() % len);
++        size_t n = 1 + (size_t)(rng() % 300);
++        if (off + n > len) n = len - off;
++        check_piece(t, text + off, n);
++    }
++}
++
++static void check_random(test_vocab *t, const char *alphabet, int rounds, int max_len) {
++    const size_t an = strlen(alphabet);
++    char buf[2048];
++    for (int r = 0; r < rounds; r++) {
++        int n = 1 + (int)(rng() % (uint64_t)max_len);
++        for (int i = 0; i < n; i++) buf[i] = alphabet[rng() % an];
++        check_piece(t, buf, (uint64_t)n);
++    }
++    for (int r = 0; r < rounds; r++) {
++        int n = 1 + (int)(rng() % (uint64_t)max_len);
++        for (int i = 0; i < n; i++) buf[i] = (char)(rng() & 0xff);
++        check_piece(t, buf, (uint64_t)n);
++    }
++}
++
++static void check_detokenize(test_vocab *t) {
++    for (int id = -2; id < t->engine.vocab.n_vocab + 2; id++) {
++        size_t got_len = 0, want_len = 0;
++        char *got = ds4_token_text(&t->engine, id, &got_len);
++        char *want = ref_token_text(&t->engine.vocab, id, &want_len);
++        CHECK(got_len == want_len && !memcmp(got, want, want_len) && got[got_len] == '\0');
++        free(got);
++        free(want);
++    }
++}
++
++static void check_markers(test_vocab *t) {
++    static const char *texts[] = {
++        "", "<", "<|im_start|>", "x<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n",
++        "<think>a</think>b", "<<|im_end|><", "<|im_start", "<think><think></think>",
++        "plain text without markers", "[gMASK]<sop><|user|>", "<｜User｜>q<｜Assistant｜>",
++    };
++    for (size_t i = 0; i < sizeof(texts) / sizeof(texts[0]); i++) check_rendered(t, texts[i]);
++}
++
++static void check_byte_map(void) {
++    for (int b = 0; b < 256; b++) {
++        CHECK(gpt2_byte_to_codepoint((uint8_t)b) == ref_gpt2_byte_to_codepoint((uint8_t)b));
++    }
++    for (uint32_t cp = 0; cp < 0x400; cp++) {
++        CHECK(gpt2_codepoint_to_byte(cp) == ref_gpt2_codepoint_to_byte(cp));
++    }
++}
++
++static void check_qwen4_tiktoken_ranks(void) {
++    const char *pieces[] = {"a", "b", "c", "bc", "ab", "<|endoftext|>", "abc"};
++    ds4_vocab vocab = {.tiktoken_bpe = true, .endoftext_id = 5};
++    table_init(&vocab.token_to_id, sizeof(pieces) / sizeof(pieces[0]));
++    for (size_t i = 0; i < sizeof(pieces) / sizeof(pieces[0]); i++)
++        table_put(&vocab.token_to_id, (ds4_str){pieces[i], strlen(pieces[i])}, (int)i);
++
++    token_vec tokens = {0};
++    bpe_emit_piece(&vocab, (ds4_str){"ab", 2}, &tokens);
++    bpe_emit_piece(&vocab, (ds4_str){"abc", 3}, &tokens);
++    if (tokens.len != 3 || tokens.v[0] != 4 || tokens.v[1] != 0 || tokens.v[2] != 3) {
++        fprintf(stderr, "Qwen4 tiktoken did not use token-ID rank or exclude a reserved token\n");
++        failures++;
++    }
++    ds4_tokens_free(&tokens);
++    table_free(&vocab.token_to_id);
++}
++
++/* The ASCII fast path of qwen4_char_at must agree with the Unicode tables. */
++static void check_qwen4_ascii_classes(void) {
++    for (uint32_t cp = 1; cp < 128; cp++) {
++        const char ch = (char)cp;
++        const qwen4_char_info c = qwen4_char_at(&ch, 1, 0);
++        CHECK(c.letter == DS4_QWEN4_CLASS(letter, cp));
++        CHECK(c.mark == DS4_QWEN4_CLASS(mark, cp));
++        CHECK(c.number == DS4_QWEN4_CLASS(number, cp));
++        CHECK(c.space == DS4_QWEN4_CLASS(space, cp));
++    }
++}
++
++static void check_tokens_append(void) {
++    ds4_tokens a = {0}, b = {0};
++    for (int i = 0; i < 100; i++) ds4_tokens_push(&b, i);
++    ds4_tokens_push(&a, -1);
++    ds4_tokens_append(&a, &b);
++    ds4_tokens_append(&a, &b);
++    CHECK(a.len == 201 && a.v[0] == -1 && a.v[1] == 0 && a.v[200] == 99 && a.cap >= a.len);
++    ds4_tokens_copy(&a, &b);
++    CHECK(a.len == 100 && a.v[99] == 99);
++    ds4_tokens_free(&a);
++    ds4_tokens_free(&b);
++}
++
++static void run_checks(test_vocab *t, int n_corpus, char **corpus) {
++    check_detokenize(t);
++    check_markers(t);
++    check_random(t, "ab", 300, 200);
++    check_random(t, "abcxy Ġ", 300, 200);
++    check_random(t, "pqrs", 300, 50);
++    check_piece(t, "pqrs", 4);
++    check_random(t, "abcdefghijklmnopqrstuvwxyz0123456789+/=", 200, 400);
++    for (int i = 0; i < n_corpus; i++) {
++        size_t len = 0;
++        char *text = read_file(corpus[i], &len);
++        check_text(t, text, len);
++        check_rendered(t, text);
++        free(text);
++    }
++    /* A long letter run, the case the heap exists for. */
++    static char run[4096];
++    for (size_t i = 0; i < sizeof(run); i++) run[i] = "ab+/"[rng() % 2];
++    check_piece(t, run, sizeof(run));
++}
++
++/* ---------------------------------------------------------------------- */
++/* Benchmark. */
++
++static double bench_rate(void (*fn)(test_vocab *, const char *, size_t, token_vec *),
++                         test_vocab *t, const char *text, size_t len, int *n_tokens) {
++    token_vec out = {0};
++    int iters = 0;
++    const double start = now_sec();
++    double elapsed = 0;
++    do {
++        out.len = 0;
++        fn(t, text, len, &out);
++        iters++;
++        elapsed = now_sec() - start;
++    } while (elapsed < 0.5);
++    *n_tokens = out.len;
++    token_vec_free(&out);
++    return elapsed / iters;
++}
++
++static void bench_tokenize(test_vocab *t, const char *text, size_t len, token_vec *out) {
++    (void)len;
++    tokenize_rendered_chat_vocab(&t->engine.vocab, text, out);
++}
++
++static void bench_piece(test_vocab *t, const char *text, size_t len, token_vec *out) {
++    bpe_emit_piece(&t->engine.vocab, (ds4_str){text, len}, out);
++}
++
++static void bench_ref_piece(test_vocab *t, const char *text, size_t len, token_vec *out) {
++    ref_bpe_emit_piece(&t->engine.vocab, &t->merge_rank, (ds4_str){text, len}, out);
++}
++
++/* Detokenize the tokens of the text back to bytes, as the server does for
++ * every checkpoint after a job. */
++static token_vec bench_detok_tokens;
++
++static void bench_detokenize(test_vocab *t, const char *text, size_t len, token_vec *out) {
++    (void)text;
++    (void)len;
++    size_t total = 0;
++    for (int i = 0; i < bench_detok_tokens.len; i++) {
++        size_t n = 0;
++        ds4_token_bytes(&t->engine, bench_detok_tokens.v[i], &n);
++        total += n;
++    }
++    token_vec_push(out, (int)total);
++}
++
++static int bench(test_vocab *t, int n_corpus, char **corpus) {
++    printf("%-28s %12s %14s\n", "input", "MB/s", "tokens/s");
++    for (int i = 0; i < n_corpus; i++) {
++        size_t len = 0;
++        char *text = read_file(corpus[i], &len);
++        int n = 0;
++        double sec = bench_rate(bench_tokenize, t, text, len, &n);
++        const char *name = strrchr(corpus[i], '/');
++        printf("%-28.28s %12.2f %14.0f\n", name ? name + 1 : corpus[i], len / sec / 1e6, n / sec);
++        tokenize_rendered_chat_vocab(&t->engine.vocab, text, &bench_detok_tokens);
++        sec = bench_rate(bench_detokenize, t, text, len, &n);
++        printf("%-28s %12.2f %14.0f\n", "  detokenize", len / sec / 1e6,
++               bench_detok_tokens.len / sec);
++        token_vec_free(&bench_detok_tokens);
++        free(text);
++    }
++    /* One unbroken letter run, as base64 or hex in tool output produces. */
++    for (size_t n = 1000; n <= 20000; n *= 20) {
++        char *run = xmalloc(n);
++        for (size_t i = 0; i < n; i++) {
++            run[i] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"[rng() % 52];
++        }
++        int tokens = 0;
++        double cur = bench_rate(bench_piece, t, run, n, &tokens);
++        double ref = bench_rate(bench_ref_piece, t, run, n, &tokens);
++        printf("%zu-letter run: current %.3f ms, reference %.3f ms (%d tokens)\n",
++               n, cur * 1e3, ref * 1e3, tokens);
++        free(run);
++    }
++    return 0;
++}
++
++/* Raw GGUF arrays, without model validation: the export must reflect exactly
++ * what vocab_load reads, for any family. */
++/* Print the engine's token ids for each file, one line of space-separated
++ * ids per file, so an external tokenizer (Hugging Face) can be diffed
++ * against ds4.  SHAPE picks the pre-tokenizer family: flash, glm53,
++ * flash41 or qwen4.  Plain text tokenization, no chat markers. */
++static ds4_shape parse_shape(const char *name) {
++    const struct { const char *name; ds4_shape shape; } shapes[] = {
++        {"flash", DS4_SHAPE_FLASH}, {"glm53", DS4_SHAPE_GLM53},
++        {"flash41", DS4_SHAPE_FLASH41}, {"qwen4", DS4_SHAPE_QWEN4_EXP},
++    };
++    for (size_t i = 0; i < sizeof(shapes) / sizeof(shapes[0]); i++)
++        if (!strcmp(shapes[i].name, name)) return shapes[i].shape;
++    ds4_die("shape must be flash, glm53, flash41 or qwen4");
++    return DS4_SHAPE_FLASH;
++}
++
++static int dump_ids(const char *vocab_path, const char *shape_name,
++                    int n_files, char **files) {
++    const ds4_shape saved = g_ds4_shape;
++    g_ds4_shape = parse_shape(shape_name);
++    test_vocab t = {0};
++    load_vocab(&t, vocab_path);
++    for (int i = 0; i < n_files; i++) {
++        size_t len = 0;
++        char *text = read_file(files[i], &len);
++        ds4_tokens tokens = {0};
++        ds4_tokenize_text(&t.engine, text, &tokens);
++        free(text);
++        for (int j = 0; j < tokens.len; j++)
++            printf(j ? " %d" : "%d", tokens.v[j]);
++        printf("\n");
++        ds4_tokens_free(&tokens);
++    }
++    free_test_vocab(&t);
++    g_ds4_shape = saved;
++    return 0;
++}
++
++static int export_vocab(const char *model_path, const char *out_path) {
++    ds4_model model;
++    model_open(&model, model_path, false, false);
++    ds4_array_ref arrays[2];
++    if (!model_get_array(&model, "tokenizer.ggml.tokens", &arrays[0]) ||
++        !model_get_array(&model, "tokenizer.ggml.merges", &arrays[1]) ||
++        arrays[0].type != GGUF_VALUE_STRING || arrays[1].type != GGUF_VALUE_STRING) {
++        ds4_die("GGUF has no tokenizer token and merge tables");
++    }
++    FILE *fp = fopen(out_path, "wb");
++    if (!fp) {
++        fprintf(stderr, "test_tokenizer: cannot write %s\n", out_path);
++        return 1;
++    }
++    fprintf(fp, "%llu\n", (unsigned long long)arrays[0].len);
++    for (int a = 0; a < 2; a++) {
++        ds4_cursor c = cursor_at(&model, arrays[a].data_pos);
++        for (uint64_t i = 0; i < arrays[a].len; i++) {
++            ds4_str str;
++            if (!cursor_string(&c, &str)) ds4_die(c.error);
++            if (memchr(str.ptr, '\n', (size_t)str.len)) {
++                fprintf(stderr, "test_tokenizer: entry %llu contains a newline\n",
++                        (unsigned long long)i);
++                fclose(fp);
++                return 1;
++            }
++            fprintf(fp, "%.*s\n", (int)str.len, str.ptr);
++        }
++    }
++    fclose(fp);
++    printf("%s: %llu tokens, %llu merges\n", out_path,
++           (unsigned long long)arrays[0].len, (unsigned long long)arrays[1].len);
++    model_close(&model);
++    return 0;
++}
++
++int main(int argc, char **argv) {
++    if (argc == 4 && !strcmp(argv[1], "--export-vocab")) return export_vocab(argv[2], argv[3]);
++    if (argc >= 5 && !strcmp(argv[1], "--dump-ids"))
++        return dump_ids(argv[2], argv[3], argc - 4, argv + 4);
++    const bool do_bench = argc > 1 && !strcmp(argv[1], "--bench");
++    if (do_bench) {
++        if (argc < 3) {
++            fprintf(stderr, "usage: %s --bench VOCAB [--shape SHAPE] [CORPUS...]\n", argv[0]);
++            return 2;
++        }
++        int first = 3;
++        if (argc > 4 && !strcmp(argv[3], "--shape")) {
++            g_ds4_shape = parse_shape(argv[4]);
++            first = 5;
++        }
++        test_vocab t = {0};
++        load_vocab(&t, argv[2]);
++        int rc = bench(&t, argc - first, argv + first);
++        free_test_vocab(&t);
++        return rc;
++    }
++
++    check_byte_map();
++    check_qwen4_ascii_classes();
++    check_qwen4_tiktoken_ranks();
++    check_tokens_append();
++
++    const ds4_shape saved = g_ds4_shape;
++    const ds4_shape shapes[] = {
++        DS4_SHAPE_FLASH, DS4_SHAPE_GLM53, DS4_SHAPE_FLASH41, DS4_SHAPE_QWEN4_EXP
++    };
++    test_vocab t = {0};
++    build_synthetic_vocab(&t);
++    for (size_t i = 0; i < sizeof(shapes) / sizeof(shapes[0]); i++) {
++        g_ds4_shape = shapes[i];
++        run_checks(&t, 0, NULL);
++    }
++    free_test_vocab(&t);
++    g_ds4_shape = saved;
++
++    if (argc > 1) {
++        load_vocab(&t, argv[1]);
++        if (!t.gguf) {
++            for (size_t i = 0; i < sizeof(shapes) / sizeof(shapes[0]); i++) {
++                g_ds4_shape = shapes[i];
++                run_checks(&t, argc - 2, argv + 2);
++            }
++            g_ds4_shape = saved;
++        } else {
++            run_checks(&t, argc - 2, argv + 2);
++        }
++        free_test_vocab(&t);
++    }
++
++    if (failures) {
++        fprintf(stderr, "tokenizer tests: %d failures\n", failures);
++        return 1;
++    }
++    printf("tokenizer tests: ok (%llu BPE pieces compared)\n", (unsigned long long)pieces_checked);
++    return 0;
++}
+diff --git a/tests/tokenizer_vocab.py b/tests/tokenizer_vocab.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e2c012932c9ebe3bc5d9726f3dfafcdbf53e030b
+--- /dev/null
++++ b/tests/tokenizer_vocab.py
+@@ -0,0 +1,52 @@
++#!/usr/bin/env python3
++"""Write a byte-level BPE vocab in the text format tests/test_tokenizer reads.
++
++    tokenizer_vocab.py tokenizer.json OUT
++    tokenizer_vocab.py encoder.json vocab.bpe OUT      (GPT-2 layout)
++
++The format is the token count, one token per line in id order, then one
++"left right" merge per line in rank order.  Added tokens from tokenizer.json
++are included at their ids.
++"""
++import json
++import sys
++
++
++def from_tokenizer_json(path):
++    data = json.load(open(path, encoding="utf-8"))
++    model = data["model"]
++    vocab = dict(model["vocab"])
++    for added in data.get("added_tokens", []):
++        vocab[added["content"]] = added["id"]
++    merges = [m if isinstance(m, str) else " ".join(m) for m in model["merges"]]
++    return vocab, merges
++
++
++def from_gpt2(encoder, bpe):
++    vocab = json.load(open(encoder, encoding="utf-8"))
++    lines = open(bpe, encoding="utf-8").read().split("\n")
++    merges = [line for line in lines[1:] if line and not line.startswith("#version")]
++    return vocab, merges
++
++
++def main():
++    if len(sys.argv) == 3:
++        vocab, merges = from_tokenizer_json(sys.argv[1])
++    elif len(sys.argv) == 4:
++        vocab, merges = from_gpt2(sys.argv[1], sys.argv[2])
++    else:
++        sys.exit(__doc__)
++    n = max(vocab.values()) + 1
++    tokens = [""] * n
++    for text, token_id in vocab.items():
++        if "\n" in text:
++            sys.exit(f"token {token_id} contains a newline")
++        tokens[token_id] = text
++    with open(sys.argv[-1], "w", encoding="utf-8", newline="\n") as out:
++        out.write(f"{n}\n")
++        out.writelines(t + "\n" for t in tokens)
++        out.writelines(m + "\n" for m in merges)
++
++
++if __name__ == "__main__":
++    main()

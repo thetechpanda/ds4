@@ -1,0 +1,146 @@
+diff --git a/ds4_kvstore.c b/ds4_kvstore.c
+index f83184ffa962ba37c6f778c7f1f805f644d7e4c3..f5fd0d33c7e16ab0dbad5dcdfc03fddae6de19ac 100644
+--- a/ds4_kvstore.c
++++ b/ds4_kvstore.c
+@@ -49,6 +49,10 @@
+  * store. */
+ #define KV_CACHE_CONTINUED_PREFIX_MIN_FACTOR 0.05
+ #define KV_CACHE_CONTINUED_PREFIX_HIT_FACTOR 0.45
++/* Compaction or Forks can remove several recent turns. Keep a few earlier waypoints on
++ * the same transcript so its new prompt can still load a disk prefix. */
++#define KV_CACHE_RECENT_PREFIX_WAYPOINTS 4
++#define KV_CACHE_RECENT_PREFIX_SCORE_FACTOR 4.0
+ /* Cold/evict/shutdown checkpoints are intentional anchors, not just automatic
+  * waypoints in a single growing conversation. Give them a soft prior so they
+  * survive comparable continued entries, while still allowing pressure and poor
+@@ -530,6 +534,72 @@ static bool kv_cache_incoming_supersedes_continued(
+     return !strcmp(prefix_sha, e->sha);
+ }
+ 
++static bool kv_cache_recent_prefix_waypoint(
++        const ds4_kvstore *kc, const ds4_kvstore_entry *e,
++        const ds4_kvstore_eviction_context *incoming) {
++    if (!kv_cache_incoming_supersedes_continued(e, incoming)) return false;
++    int newer = 0;
++    for (int i = 0; i < kc->len; i++) {
++        const ds4_kvstore_entry *other = &kc->entry[i];
++        if (other != e && other->tokens > e->tokens &&
++            kv_cache_incoming_supersedes_continued(other, incoming) &&
++            ++newer >= KV_CACHE_RECENT_PREFIX_WAYPOINTS)
++            return false;
++    }
++    return true;
++}
++
++static double kv_cache_eviction_score(const ds4_kvstore *kc,
++                                     const ds4_kvstore_entry *e,
++                                     const ds4_tokens *live, uint64_t now,
++                                     const ds4_kvstore_eviction_context *incoming) {
++    double score = ds4_kvstore_entry_eviction_score(e, live, now, incoming);
++    if (kv_cache_recent_prefix_waypoint(kc, e, incoming)) {
++        /* The base score discounts superseded continued checkpoints. Undo
++         * that discount for the nearest four, then favor their recency. */
++        double hits = (double)e->hits;
++        uint64_t used_at = e->last_used ? e->last_used : e->created_at;
++        if (!used_at) hits = 0.0;
++        else if (now > used_at) {
++            hits *= exp2(-(double)(now - used_at) /
++                         (double)DS4_KVSTORE_HIT_HALF_LIFE_SECONDS);
++            if (hits < KV_CACHE_MIN_EFFECTIVE_HITS) hits = 0.0;
++        }
++        double discount = KV_CACHE_CONTINUED_PREFIX_MIN_FACTOR +
++                          KV_CACHE_CONTINUED_PREFIX_HIT_FACTOR *
++                          (hits > 0.0 ? hits / (hits + 1.0) : 0.0);
++        score *= KV_CACHE_RECENT_PREFIX_SCORE_FACTOR / discount;
++    }
++    return score;
++}
++
++/* Index of the checkpoint a load of prompt_text would pick, or -1.  Uses the
++ * entries already in kc; callers refresh first. */
++static int kv_cache_best_text_prefix(const ds4_kvstore *kc,
++                                     const char *prompt_text,
++                                     int model_id, int quant_bits,
++                                     int ctx_size) {
++    const size_t prompt_bytes = strlen(prompt_text);
++    int best = -1;
++    for (int i = 0; i < kc->len; i++) {
++        ds4_kvstore_entry *e = &kc->entry[i];
++        if (e->text_bytes > prompt_bytes || e->text_bytes > SIZE_MAX) continue;
++        if ((int)e->tokens < kc->opt.min_tokens) continue;
++        if (e->model_id != (uint8_t)model_id) continue;
++        if ((uint32_t)ctx_size < e->ctx_size) continue;
++        if (kc->reject_different_quant && e->quant_bits != (uint8_t)quant_bits) continue;
++        if (best >= 0) {
++            ds4_kvstore_entry *b = &kc->entry[best];
++            if (e->text_bytes < b->text_bytes) continue;
++            if (e->text_bytes == b->text_bytes && e->tokens <= b->tokens) continue;
++        }
++        char sha[41];
++        ds4_kvstore_sha1_bytes_hex(prompt_text, (size_t)e->text_bytes, sha);
++        if (!strcmp(sha, e->sha)) best = i;
++    }
++    return best;
++}
++
+ static bool kv_cache_reason_is_anchor(uint8_t reason) {
+     return reason == DS4_KVSTORE_REASON_COLD ||
+            reason == DS4_KVSTORE_REASON_EVICT ||
+@@ -582,9 +652,8 @@ void ds4_kvstore_evict(ds4_kvstore *kc, const ds4_tokens *live,
+                                              incoming);
+         for (int i = 1; i < kc->len; i++) {
+             double score =
+-                ds4_kvstore_entry_eviction_score(&kc->entry[i], live, now,
+-                                                 incoming);
+-            if (score < victim_score ||
++                kv_cache_eviction_score(kc, &kc->entry[i], live, now, incoming);
++            if (victim < 0 || score < victim_score ||
+                 (score == victim_score &&
+                  kc->entry[i].last_used < kc->entry[victim].last_used))
+             {
+@@ -742,8 +811,10 @@ int ds4_kvstore_continued_store_target(const ds4_kvstore *kc, int live_tokens) {
+     const int step = kv_cache_continued_step(kc);
+     if (step <= 0) return 0;
+     if (live_tokens < kc->opt.min_tokens) return 0;
+-    if (live_tokens % step != 0) return 0;
+-    if (live_tokens <= kc->continued_last_store_tokens) return 0;
++    /* Prefill callbacks can jump over an exact boundary, and a short request
++     * can end just beyond one. Store the current valid frontier once it crosses
++     * the next interval rather than requiring an exact modulo hit. */
++    if (live_tokens / step <= kc->continued_last_store_tokens / step) return 0;
+     return live_tokens;
+ }
+ 
+diff --git a/ds4_server.c b/ds4_server.c
+index b183787a0da7bf0336e912745d76dc467c7a8b81..b42d934d98d3070d29555082176aa3ebd2310d57 100644
+--- a/ds4_server.c
++++ b/ds4_server.c
+@@ -23935,7 +23935,7 @@ static void test_kv_cache_eviction_ignores_oversize_incoming(void) {
+     rmdir(dir);
+ }
+ 
+-static void test_kv_cache_eviction_prefers_superseded_continued_prefix(void) {
++static void test_kv_cache_eviction_keeps_recent_continued_prefix(void) {
+     char tmpl[] = "/tmp/ds4-kv-prefix-evict-test.XXXXXX";
+     char *dir = mkdtemp(tmpl);
+     TEST_ASSERT(dir != NULL);
+@@ -23974,8 +23974,8 @@ static void test_kv_cache_eviction_prefers_superseded_continued_prefix(void) {
+     };
+     kv_cache_evict(&kc, NULL, incoming_bytes, &incoming);
+ 
+-    TEST_ASSERT(access(continued_path, F_OK) != 0);
+-    TEST_ASSERT(access(cold_path, F_OK) == 0);
++    TEST_ASSERT(access(continued_path, F_OK) == 0);
++    TEST_ASSERT(access(cold_path, F_OK) != 0);
+ 
+     kv_cache_close(&kc);
+     unlink(continued_path);
+@@ -24970,7 +24970,7 @@ static void ds4_server_unit_tests_run(void) {
+     test_kv_cache_eviction_prefers_anchor_reason();
+     test_kv_cache_eviction_makes_room_before_store();
+     test_kv_cache_eviction_ignores_oversize_incoming();
+-    test_kv_cache_eviction_prefers_superseded_continued_prefix();
++    test_kv_cache_eviction_keeps_recent_continued_prefix();
+     test_kv_cache_eviction_keeps_smaller_context_prefix();
+     test_kv_cache_eviction_score_decays_stale_hits();
+     test_kv_cache_eviction_decayed_hits_tie_break_by_age();

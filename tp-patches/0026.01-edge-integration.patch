@@ -1,0 +1,1374 @@
+diff --git a/.gitignore b/.gitignore
+index 494e9cb2d6e029776e87b99ccdc348b55db67d1b..6a69018c4ebf20c297f38730fd12f7daa336c1bf 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -41,7 +41,6 @@
+ /tests/test_mmvq_rocm
+ /tests/test_mxfp4_dot
+ /tests/test_mxfp4_metal
+-/tests/test_mxfp4_mpp_scratch
+ /tests/test_q4k_dot
+ /tests/test_sampling
+ /tests/test_web_recovery
+diff --git a/Makefile b/Makefile
+index 50e2bbbb472fa8969edbd4c3162c7299b42a3080..d3ab7afc63e771b323f9680b3fdf3fec0528a425 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1706,7 +1706,7 @@ test-download-model:
+ 	python3 tests/test_model_download.py
+ 
+ .PHONY: test-mistral5
+-test-mistral5: ds4 ds4-server
++test-mistral5: ds4
+ 	$(MAKE) -C gguf-tools quants-shared
+ 	python3 tests/test_mistral5_parity.py
+ 
+@@ -1800,7 +1800,7 @@ clean:
+ 	rm -f tests/test_tp_rdma tests/test_tp_link tests/test_tp_tcp tests/test_cuda_tp_link
+ 	rm -f tests/test_metal_tp_spec
+ 	rm -f tests/test_metal_tp_cancel
+-	rm -f ds4 ds4-server ds4-bench ds4-eval ds4-agent ds4_cpu ds4_native ds4_server_test ds4_test ds4_agent_test ds4_test_cpu ds4_agent_test_cpu gguf-tools/quality-testing/score_official gguf-tools/quality-testing/score_official.o speed-bench/metal_decode_schedule_bench speed-bench/metal_prefill_variant_bench speed-bench/*.o tests/test_q4k_dot tests/test_mxfp4_dot tests/test_mxfp4_metal tests/test_mxfp4_rocm tests/test_mxfp4_cuda tests/test_metal_session_batch tests/test_metal_moe_prefill tests/test_qwen4_moe_mm_specialize tests/test_qwen4_conv_parallel tests/test_q8_prefill_variants tests/test_metal_dense_mpp tests/test_glm53_kda tests/test_glm53_kda_rocm tests/test_glm53_vision_engine tests/test_glm53_vision_prompt tests/test_deepseek4_vision_image tests/test_prompt_prefix tests/test_gpu_xdev tests/test_gpu_model_cache tests/test_gpu_lookup_cache_strict tests/test_engine_mgpu_refusal tests/test_engine_mgpu_runtime tests/test_engine_correctness tests/test_sampling tests/test_cuda_session_batch tests/test_cuda_mixed_batch tests/*.o *.o tests/cuda_long_context_smoke tests/cuda_long_context_smoke.o
++	rm -f ds4 ds4-server ds4-bench ds4-eval ds4-agent ds4_cpu ds4_native ds4_server_test ds4_test ds4_agent_test ds4_test_cpu ds4_agent_test_cpu gguf-tools/quality-testing/score_official gguf-tools/quality-testing/score_official.o speed-bench/metal_decode_schedule_bench speed-bench/metal_prefill_variant_bench speed-bench/*.o tests/test_q4k_dot tests/test_mxfp4_dot tests/test_mxfp4_metal tests/test_mxfp4_mpp_scratch tests/test_mistral5_vision tests/test_mistral5_vision_attention_metal tests/test_mxfp4_rocm tests/test_mxfp4_cuda tests/test_metal_session_batch tests/test_metal_moe_prefill tests/test_qwen4_moe_mm_specialize tests/test_qwen4_conv_parallel tests/test_q8_prefill_variants tests/test_metal_dense_mpp tests/test_glm53_kda tests/test_glm53_kda_rocm tests/test_glm53_vision_engine tests/test_glm53_vision_prompt tests/test_deepseek4_vision_image tests/test_prompt_prefix tests/test_gpu_xdev tests/test_gpu_model_cache tests/test_gpu_lookup_cache_strict tests/test_engine_mgpu_refusal tests/test_engine_mgpu_runtime tests/test_engine_correctness tests/test_sampling tests/test_cuda_session_batch tests/test_cuda_mixed_batch tests/*.o *.o tests/cuda_long_context_smoke tests/cuda_long_context_smoke.o
+ 	rm -f tests/test_image_decode
+ 	rm -f ds4-kernel-qwen-production tests/test_qwen4_kernels tests/test_qwen4_cuda tests/test_qwen4_cuda_production tests/test_qwen4_rocm tests/test_qwen4_vision tests/test_qwen4_prefill
+ 	rm -f speed-bench/session_concurrency_bench
+diff --git a/ds4.c b/ds4.c
+index 46e7571331a1a58ed8eb1e9b9a6b8a6aba093258..2ee5a75adc9203eef182a26161fa3cafa1a9bfe0 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -48284,6 +48284,13 @@ static bool special_token_at(const ds4_vocab *vocab, const char *p, int *token,
+     return false;
+ }
+ 
++int ds4_mistral5_control_at(ds4_engine *e, const char *text) {
++    int token;
++    size_t len;
++    return e && text && ds4_model_is_mistral5() &&
++           special_token_at(&e->vocab, text, &token, &len) ? token : -1;
++}
++
+ /* Length of the chat marker string at p, or 0. Independent of the vocab. */
+ static size_t chat_marker_len_at(const char *p) {
+     const unsigned char c = (unsigned char)*p;
+@@ -48323,13 +48330,6 @@ char *ds4_chat_escape_markers(const char *text, size_t len, size_t *out_len) {
+     return out;
+ }
+ 
+-int ds4_mistral5_control_at(ds4_engine *e, const char *text) {
+-    int token;
+-    size_t len;
+-    return e && text && ds4_model_is_mistral5() &&
+-           special_token_at(&e->vocab, text, &token, &len) ? token : -1;
+-}
+-
+ static void tokenize_span(const ds4_vocab *vocab, const char *p, size_t n, token_vec *out) {
+     if (!n) return;
+     bpe_tokenize_span(vocab, p, n, out);
+@@ -97012,6 +97012,7 @@ int ds4_sessions_prefill_mistral_batch(ds4_prefill_item *items, int count,
+             s->checkpoint_valid = false;
+         }
+         ds4_session_dspark_scheduler_begin_request(s);
++        ds4_session_dspark_rollback_invalidate(s);
+         s->dspark_rewind_end = 0;
+         graphs[i]->vis_spans = NULL;
+         graphs[i]->vis_span_count = 0;
+diff --git a/ds4_kvstore.c b/ds4_kvstore.c
+index c07778e4dc795e39be0184b6b5c4358e38a834e1..fb5e75dd2670f3fe9963e988fd60c08b741b2af0 100644
+--- a/ds4_kvstore.c
++++ b/ds4_kvstore.c
+@@ -1345,43 +1345,6 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
+         }
+     }
+ 
+-    ds4_session_payload_file staged = {0};
+-    if (ds4_session_stage_payload(session, &staged,
+-                                  save_err, sizeof(save_err)) != 0) {
+-        kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
+-                "%s: kv cache skipped tokens=%d reason=%s because KV payload staging failed: %s",
+-                kv_log_name(kc),
+-                store_tokens.len,
+-                reason,
+-                save_err[0] ? save_err : "unknown error");
+-        if (err && err_len) snprintf(err, err_len, "%s",
+-                                     save_err[0] ? save_err : "unknown error");
+-        free(text);
+-        free(path);
+-        ds4_tokens_free(&store_tokens);
+-        return false;
+-    }
+-    const uint64_t payload_bytes = staged.bytes + kv_vision_bytes(image_count);
+-
+-    uint64_t est_file_bytes = 0, est_required_bytes = 0;
+-    if (!ds4_kvstore_file_size_fits(kc, (uint64_t)text_len, payload_bytes,
+-                                    trailer_est_bytes,
+-                                    &est_file_bytes, &est_required_bytes)) {
+-        kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
+-                "%s: kv cache skipped tokens=%d reason=%s because estimated file size %.2f MiB (%.2f MiB with safety) exceeds budget %.2f MiB",
+-                kv_log_name(kc),
+-                store_tokens.len,
+-                reason,
+-                (double)est_file_bytes / (1024.0 * 1024.0),
+-                (double)est_required_bytes / (1024.0 * 1024.0),
+-                (double)kc->budget_bytes / (1024.0 * 1024.0));
+-        ds4_session_payload_file_free(&staged);
+-        free(text);
+-        free(path);
+-        ds4_tokens_free(&store_tokens);
+-        return false;
+-    }
+-
+     ds4_kvstore_eviction_context incoming = {
+         .text = text,
+         .text_len = text_len,
+@@ -1391,23 +1354,6 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
+         .reject_different_quant = kc->reject_different_quant,
+         .protect_text = protect_text,
+     };
+-    if (reason_code == DS4_KVSTORE_REASON_NEAR_TAIL) {
+-        if (!kv_cache_tail_admit(kc, est_file_bytes, est_required_bytes)) {
+-            kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
+-                    "%s: kv cache skipped tokens=%d reason=near-tail because supplementary admission has no room",
+-                    kv_log_name(kc), store_tokens.len);
+-            ds4_session_payload_file_free(&staged);
+-            free(text); free(path); ds4_tokens_free(&store_tokens);
+-            return false;
+-        }
+-    } else if (!ds4_kvstore_evict(kc, live_tokens, est_file_bytes, &incoming)) {
+-        kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
+-                "%s: kv cache skipped tokens=%d reason=%s because making room would evict the checkpoint the next request loads",
+-                kv_log_name(kc), store_tokens.len, reason);
+-        ds4_session_payload_file_free(&staged);
+-        free(text); free(path); ds4_tokens_free(&store_tokens);
+-        return false;
+-    }
+ 
+     kv_buf tmpb = {0};
+     kv_buf_printf(&tmpb, "%s.tmp.%ld", path, (long)getpid());
+@@ -1426,17 +1372,7 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
+         return false;
+     }
+ 
+-    const uint64_t now = (uint64_t)time(NULL);
+-    uint8_t h[DS4_KVSTORE_FIXED_HEADER];
+-    uint8_t ext_flags = trailer_est_bytes > 0 && hooks ? hooks->ext_flag : 0;
+-    if (text_override) ext_flags |= cache_text_ext;
+-    if (image_count > 0) ext_flags |= DS4_KVSTORE_EXT_VISION;
+-    ds4_kvstore_fill_header(h, (uint8_t)model_id, (uint8_t)quant_bits,
+-                            reason_code, ext_flags,
+-                            (uint32_t)store_tokens.len, 0,
+-                            (uint32_t)ds4_session_ctx(session),
+-                            now, now, payload_bytes);
+-    uint8_t tb[4];
++    uint8_t h[DS4_KVSTORE_FIXED_HEADER], tb[4];
+     ds4_kvstore_le_put32(tb, (uint32_t)text_len);
+     const uint64_t payload_start = sizeof(h) + sizeof(tb) + (uint64_t)text_len;
+     errno = 0;
+@@ -1444,24 +1380,49 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
+               fwrite(tb, 1, sizeof(tb), fp) == sizeof(tb) &&
+               fwrite(text, 1, text_len, fp) == text_len &&
+               kv_vision_write(fp, session, image_count) &&
+-              ds4_session_write_staged_payload(&staged, fp,
+-                                               save_err, sizeof(save_err)) == 0 &&
+-              kv_trailer_write(hooks, fp, text, &trailer_bytes) &&
+-              fflush(fp) == 0;
+-    int saved_errno = errno;
+-    if (fclose(fp) != 0) {
+-        if (!saved_errno) saved_errno = errno;
++              ds4_session_save_payload(session, fp, save_err, sizeof(save_err)) == 0;
++    const off_t end = ok ? ftello(fp) : -1;
++    ok = end >= 0 && (uint64_t)end >= payload_start;
++    const uint64_t payload_bytes = ok ? (uint64_t)end - payload_start : 0;
++    uint64_t file_bytes = 0, required_bytes = 0, trailer_bytes = 0;
++    const bool estimate_over = ok && !ds4_kvstore_file_size_fits(
++        kc, (uint64_t)text_len, payload_bytes, trailer_est_bytes,
++        &file_bytes, &required_bytes);
++    ok = ok && !estimate_over;
++    bool tail_admission_failed = false;
++    if (ok && reason_code == DS4_KVSTORE_REASON_NEAR_TAIL &&
++        !kv_cache_tail_admit(kc, file_bytes, required_bytes)) {
++        errno = ENOSPC;
++        tail_admission_failed = true;
+         ok = false;
+     }
++    ok = ok && kv_trailer_write(hooks, fp, text, &trailer_bytes);
++    if (ok) {
++        const uint64_t now = (uint64_t)time(NULL);
++        uint8_t ext_flags = trailer_est_bytes > 0 && hooks ? hooks->ext_flag : 0;
++        if (text_override) ext_flags |= cache_text_ext;
++        if (image_count > 0) ext_flags |= DS4_KVSTORE_EXT_VISION;
++        ds4_kvstore_fill_header(h, (uint8_t)model_id, (uint8_t)quant_bits,
++                                reason_code, ext_flags,
++                                (uint32_t)store_tokens.len, 0,
++                                (uint32_t)ds4_session_ctx(session),
++                                now, now, payload_bytes);
++        ok = fseeko(fp, 0, SEEK_SET) == 0 &&
++             fwrite(h, 1, sizeof(h), fp) == sizeof(h) && fflush(fp) == 0;
++    }
+     int saved_errno = save_err[0] ? 0 : errno;
+     if (fclose(fp) != 0) {
+         if (!saved_errno && !save_err[0]) saved_errno = errno;
+         ok = false;
+     }
+-    /* Trailer hooks may have changed size since the estimate. Recheck
+-     * admission before publication, while all prior files remain intact. */
+-    if (ok && reason_code == DS4_KVSTORE_REASON_NEAR_TAIL &&
+-        !kv_cache_tail_admit(kc, final_file_bytes, final_required_bytes)) {
++    const bool final_over = ok && !ds4_kvstore_file_size_fits(
++        kc, (uint64_t)text_len, payload_bytes, trailer_bytes,
++        &file_bytes, &required_bytes);
++    if (final_over) ok = false;
++    bool eviction_blocked = false;
++    if (ok && reason_code != DS4_KVSTORE_REASON_NEAR_TAIL &&
++        !ds4_kvstore_evict(kc, live_tokens, file_bytes, &incoming)) {
++        eviction_blocked = true;
+         saved_errno = ENOSPC;
+         ok = false;
+     }
+@@ -1493,6 +1454,14 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
+                     (double)required_bytes / (1024.0 * 1024.0),
+                     (double)kc->budget_bytes / (1024.0 * 1024.0),
+                     save_ms);
++        } else if (eviction_blocked) {
++            kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
++                    "%s: kv cache skipped tokens=%d reason=%s because making room would evict the checkpoint the next request loads",
++                    kv_log_name(kc), store_tokens.len, reason);
++        } else if (tail_admission_failed) {
++            kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
++                    "%s: kv cache skipped tokens=%d reason=near-tail because supplementary admission has no room",
++                    kv_log_name(kc), store_tokens.len);
+         } else {
+             kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
+                     "%s: kv cache store failed (%s): %s save=%.1f ms",
+@@ -1502,7 +1471,8 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
+                     (save_err[0] ? save_err : "unknown error"),
+                     save_ms);
+         }
+-        if (!estimate_over && err && err_len) {
++        if (!estimate_over && !final_over && !eviction_blocked &&
++            !tail_admission_failed && err && err_len) {
+             snprintf(err, err_len, "%s",
+                      saved_errno ? strerror(saved_errno) :
+                      (save_err[0] ? save_err : "unknown error"));
+@@ -1514,7 +1484,7 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
+          * promote, trailer) bypass this site by design, so they never inflate
+          * the cumulative store counters the dashboard reads. */
+         kc->stores++;
+-        kc->bytes_written += final_file_bytes;
++        kc->bytes_written += file_bytes;
+         kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
+                 "%s: kv cache stored tokens=%d trimmed=%d reason=%s key=%s size=%.2f MiB save=%.1f ms",
+                 kv_log_name(kc),
+diff --git a/ds4_server.c b/ds4_server.c
+index 7399f4f983a66800e3d9f361e4b239b72551d291..36ca73dc097e029cb01e8d98823a7590e621cdd8 100644
+--- a/ds4_server.c
++++ b/ds4_server.c
+@@ -945,6 +945,9 @@ static void request_free(request *r) {
+     memset(r, 0, sizeof(*r));
+ }
+ 
++/* A Mistral control marker is meaningful only when it came from one atomic
++ * Tekken control token. The caller checks the sampled token ID before calling
++ * this helper; byte offsets remain valid when the output buffer grows. */
+ static void mistral_note_control(mistral_output *m, const char *piece,
+                                  size_t pos, bool thinking) {
+     if (!pos && !strcmp(piece, "[THINK]")) m->opened = true;
+@@ -971,7 +974,6 @@ static void mistral_output_truncate(mistral_output *m, size_t len) {
+         m->calls.len--;
+ }
+ 
+-
+ #define DS4_EMBEDDING_MAX_BATCH 64
+ #define DS4_EMBEDDING_DEFAULT_INPUT_CAP 8192
+ 
+@@ -10965,6 +10967,18 @@ typedef struct {
+ 
+ #include "dashboard/metrics.h"
+ 
++/* Stack-owned request for one prefill turn. model_mu protects the pointer,
++ * selection, result and lifetime. Once selected, the slot worker waits until
++ * the elected worker has finished using its prompt and progress callback. */
++typedef struct {
++    const ds4_tokens *prompt;
++    int frontier;
++    bool selected;
++    bool done;
++    int result;
++    char err[160];
++} server_prefill_work;
++
+ struct server_slot {
+     dashboard_slot_metrics dashboard;
+     server *srv;
+@@ -11003,6 +11017,7 @@ struct server_slot {
+     job *running;
+     bool busy;
+     bool prefill_waiting;
++    server_prefill_work *prefill_work;
+     bool prefill_admitted;
+     int prefill_chunk_left;
+     double prefill_wait_deadline;
+@@ -11194,6 +11209,11 @@ struct server {
+     bool model_busy;
+     bool qwen4_batch_mtp;
+     bool mistral5_batch_mtp;
++    bool mistral5_native_prefill;
++    bool mistral5_native_prefill_initial_burst;
++    bool generation_decode_started; /* model_mu: a current generation has taken a decode turn */
++    int mistral5_native_prefill_batch_limit;
++    int mistral5_native_prefill_scalar_quantum;
+     bool prompt_tail_cache; /* Qualified Metal prompt checkpoint policy. */
+     bool model_stopping;
+     server_scheduler scheduler;
+@@ -14470,6 +14490,278 @@ static int server_prefill_quantum(server *s) {
+     return server_prefill_quantum_for(s, generation_active);
+ }
+ 
++#define SERVER_MISTRAL_PREFILL_MAX 16
++#define SERVER_MISTRAL_PREFILL_COALESCE_US 3000
++#define SERVER_MISTRAL_PREFILL_SHORT_MAX 2048
++#define SERVER_MISTRAL_PREFILL_BATCH_MAX 4096
++#define SERVER_MISTRAL_PREFILL_SCALAR_DEFAULT 2048
++
++/* model_mu held. The round-robin head owns the turn. Scalar operations
++ * (disk restores, images, etc.) may be interspersed with compatible prompts.
++ * Group around them within one turn, but leave the cursor before the first
++ * skipped scalar so that it owns the next turn after this bounded dispatch. */
++static int server_mistral_prefill_collect_locked(server *s, server_slot *leader,
++        server_slot **members, int limit, int *cursor) {
++    int n = 0;
++    bool skipped_scalar = false;
++    *cursor = leader->id;
++    for (int i = 0; i < s->slot_count && n < limit; i++) {
++        server_slot *slot = &s->slots[(leader->id + i) % s->slot_count];
++        if (!slot->prefill_waiting || slot_job_cancelled(slot)) continue;
++        if (!slot->prefill_work) {
++            skipped_scalar = true;
++            continue;
++        }
++        members[n++] = slot;
++        if (!skipped_scalar) *cursor = slot->id;
++    }
++    return n;
++}
++
++/* Prefer complete short prompt suffixes over equal-width slices. Splitting
++ * a 1k prompt at 1024 creates an expensive second layer-major dispatch for a
++ * few remaining tokens. Preserve selection order and choose the largest
++ * prefix of complete suffixes that fits one graph. If a member cannot fit
++ * individually, or fewer than two complete prompts fit, retain the ordinary
++ * balanced slices so long prompts continue making progress. */
++static int server_mistral_prefill_plan(int count, int budget, const int *remaining,
++        const int *capacities, int *rows) {
++    bool all_individually_fit = count > 1;
++    for (int i = 0; i < count; i++) {
++        if (remaining[i] > budget || remaining[i] > capacities[i]) {
++            all_individually_fit = false;
++            break;
++        }
++    }
++    if (all_individually_fit) {
++        int full = 0, available = budget;
++        while (full < count && remaining[full] <= available) {
++            available -= remaining[full];
++            full++;
++        }
++        if (full >= 2) {
++            for (int i = 0; i < full; i++) rows[i] = remaining[i];
++            return full;
++        }
++    }
++    int available = budget;
++    for (int i = 0; i < count; i++) {
++        int width = available / (count - i);
++        if (width > capacities[i]) width = capacities[i];
++        rows[i] = width < remaining[i] ? width : remaining[i];
++        available -= rows[i];
++    }
++    return count;
++}
++
++/* Collection can leave the cursor before a pending scalar turn. Shrinking
++ * the member prefix must also avoid advancing beyond an unselected prompt. */
++static int server_mistral_prefill_prefix_cursor(server_slot **members, int count, int cursor) {
++    for (int i = 0; i < count; i++)
++        if (members[i]->id == cursor) return cursor;
++    return members[count - 1]->id;
++}
++
++static bool server_mistral_prefill_group_allowed_locked(const server *s) {
++    return s->scheduler == SERVER_SCHEDULER_POLITE && s->prefill_chunk_steps == 1 &&
++           (s->active_generations == 0 ||
++            (s->mistral5_native_prefill_initial_burst &&
++             !s->generation_decode_started && s->prefill_decode_grace_ms == 0));
++}
++
++/* Native Mistral packing uses the leader's ordinary prefill scratch. Keep
++ * its default row budget at 2,048; an opt-in increase to 4,096 is clipped by
++ * both the scheduler quantum and the existing session scratch capacity. */
++static int server_mistral_prefill_batch_budget(int scheduler_budget, int slot_cap,
++        int configured_limit) {
++    if (configured_limit <= 0) configured_limit = SERVER_MISTRAL_PREFILL_SHORT_MAX;
++    if (configured_limit > SERVER_MISTRAL_PREFILL_BATCH_MAX)
++        configured_limit = SERVER_MISTRAL_PREFILL_BATCH_MAX;
++    if (scheduler_budget > configured_limit) scheduler_budget = configured_limit;
++    if (slot_cap > 0 && scheduler_budget > slot_cap) scheduler_budget = slot_cap;
++    return scheduler_budget;
++}
++
++static bool server_mistral_prefill_initial_candidate(const server *s,
++        int frontier, int prompt_len) {
++    return s && s->mistral5_native_prefill && frontier == 0 &&
++           prompt_len > 0 && prompt_len <= SERVER_MISTRAL_PREFILL_SHORT_MAX;
++}
++
++/* One bounded turn. Return UNSUPPORTED before registering when scalar sync
++ * is required. Once registered, this worker must either withdraw while still
++ * waiting or wait for the elected executor to finish its selected work. */
++static int server_mistral_prefill_turn(server *s, server_slot *slot,
++        const ds4_tokens *prompt, int frontier, char *err, size_t errlen) {
++    if (!server_mistral_prefill_initial_candidate(s, frontier, prompt->len) ||
++        ds4_session_has_vision_state(slot->session)) return DS4_PREFILL_BATCH_UNSUPPORTED;
++    int limit = server_concurrent_limit(s->max_prefill_sessions, s->slot_count);
++    if (limit > SERVER_MISTRAL_PREFILL_MAX) limit = SERVER_MISTRAL_PREFILL_MAX;
++    if (limit < 2) return DS4_PREFILL_BATCH_UNSUPPORTED;
++    const int cap = ds4_session_prefill_cap(slot->session);
++    if (cap < 2) return DS4_PREFILL_BATCH_UNSUPPORTED;
++    if (limit > cap) limit = cap;
++
++    server_prefill_work work = {.prompt = prompt, .frontier = frontier};
++    pthread_mutex_lock(&s->model_mu);
++    if (!server_mistral_prefill_group_allowed_locked(s)) {
++        pthread_mutex_unlock(&s->model_mu);
++        return DS4_PREFILL_BATCH_UNSUPPORTED;
++    }
++    slot->prefill_work = &work;
++    slot->prefill_waiting = true;
++    pthread_cond_broadcast(&s->model_cv);
++    double coalesce_until = 0.0;
++    while (!work.done) {
++        /* Selected peers cannot leave their stack until the executor publishes
++         * all results, even if they disconnect or the server shuts down. */
++        if (work.selected) {
++            pthread_cond_wait(&s->model_cv, &s->model_mu);
++            continue;
++        }
++        if (g_stop_requested || s->model_stopping || slot_job_cancelled(slot)) {
++            slot->prefill_work = NULL;
++            slot->prefill_waiting = false;
++            server_prefill_release_locked(s, slot);
++            pthread_cond_broadcast(&s->model_cv);
++            pthread_mutex_unlock(&s->model_mu);
++            return DS4_SESSION_SYNC_INTERRUPTED;
++        }
++        if (!server_prefill_can_enter_locked(s, slot, now_sec())) {
++            pthread_cond_wait(&s->model_cv, &s->model_mu);
++            continue;
++        }
++
++        const bool active = s->active_generations > 0;
++        const bool group = server_mistral_prefill_group_allowed_locked(s);
++        int budget = server_mistral_prefill_batch_budget(
++                server_prefill_quantum_for(s, active), cap,
++                s->mistral5_native_prefill_batch_limit);
++        int group_limit = group ? limit : 1;
++        if (group_limit > budget) group_limit = budget;
++        int cursor;
++        server_slot *members[SERVER_MISTRAL_PREFILL_MAX];
++        int n = server_mistral_prefill_collect_locked(s, slot, members, group_limit, &cursor);
++        if (n < 2 && group_limit > 1) {
++            const double now = now_sec();
++            if (!coalesce_until) coalesce_until = now + SERVER_MISTRAL_PREFILL_COALESCE_US / 1000000.0;
++            if (now < coalesce_until) {
++                struct timespec deadline;
++                clock_gettime(CLOCK_REALTIME, &deadline);
++                timespec_add_us(&deadline, (long)((coalesce_until - now) * 1000000.0) + 1);
++                pthread_cond_timedwait(&s->model_cv, &s->model_mu, &deadline);
++                continue;
++            }
++        }
++        /* The elected member can be cancelled between the checks above and
++         * collection. Withdraw on the next loop rather than execute a peer's
++         * turn under the wrong round-robin owner. */
++        if (!n || members[0] != slot) continue;
++        if (n > 1) {
++            if (budget > cap) budget = cap;
++        } else {
++            budget = server_share_prefill_quantum_locked(s, budget);
++        }
++        ds4_tokens prefixes[SERVER_MISTRAL_PREFILL_MAX];
++        ds4_prefill_item items[SERVER_MISTRAL_PREFILL_MAX];
++        server_prefill_work *jobs[SERVER_MISTRAL_PREFILL_MAX];
++        int remaining[SERVER_MISTRAL_PREFILL_MAX], capacities[SERVER_MISTRAL_PREFILL_MAX];
++        int rows[SERVER_MISTRAL_PREFILL_MAX];
++        for (int i = 0; i < n; i++) {
++            jobs[i] = members[i]->prefill_work;
++            remaining[i] = jobs[i]->prompt->len - jobs[i]->frontier;
++            capacities[i] = n > 1 ? ds4_session_prefill_cap(members[i]->session) : budget;
++        }
++        n = server_mistral_prefill_plan(n, budget, remaining, capacities, rows);
++        cursor = server_mistral_prefill_prefix_cursor(members, n, cursor);
++        int remaining_budget = budget;
++        for (int i = 0; i < n; i++) {
++            server_slot *member = members[i];
++            remaining_budget -= rows[i];
++            prefixes[i] = *jobs[i]->prompt;
++            prefixes[i].len = jobs[i]->frontier + rows[i];
++            items[i] = (ds4_prefill_item){member->session, &prefixes[i]};
++            jobs[i]->selected = true;
++            member->prefill_waiting = false;
++            if (!member->prefill_admitted) {
++                member->prefill_admitted = true;
++                s->admitted_prefills++;
++            }
++        }
++        if (!s->prefill_pause_started) s->prefill_pause_started = now_sec();
++        s->prefill_phase_active = true;
++        buf yield_line = {0};
++        bool yield_log = server_log_prefill_yield_locked(s, &yield_line);
++        s->last_prefill_slot = cursor;
++        s->model_busy = true;
++        pthread_mutex_unlock(&s->model_mu);
++        if (yield_log) server_log(DS4_LOG_PREFILL, "%s", yield_line.ptr);
++        buf_free(&yield_line);
++
++        pthread_mutex_lock(&s->inference_mu);
++        const uint64_t saved_id = server_log_request_id;
++        const int saved_slot = server_log_slot;
++        char batch_err[160] = {0};
++        double t0 = now_sec();
++        int rc = n > 1 ? ds4_sessions_prefill_mistral_batch(items, n, batch_err, sizeof(batch_err))
++                       : DS4_PREFILL_BATCH_UNSUPPORTED;
++        if (n > 1 && rc == 0) {
++            int rows = budget - remaining_budget;
++            double elapsed = now_sec() - t0;
++            server_log(DS4_LOG_PREFILL, "ds4-server: Mistral native prefill batch sessions=%d rows=%d elapsed=%.3fs rate=%.2f t/s",
++                       n, rows, elapsed, elapsed > 0 ? rows / elapsed : 0.0);
++        }
++        /* Unsupported combinations and a cancellation before graph launch
++         * leave all sessions untouched. Process those slots serially under
++         * this same bounded turn; a true graph failure has invalidated all. */
++        for (int i = 0; i < n; i++) {
++            server_slot *member = members[i];
++            if (rc == DS4_PREFILL_BATCH_UNSUPPORTED || rc == DS4_SESSION_SYNC_INTERRUPTED) {
++                server_log_request_id = member->running ? member->running->id : 0;
++                server_log_slot = member->id;
++                jobs[i]->result = g_stop_requested || slot_job_cancelled(member) ? DS4_SESSION_SYNC_INTERRUPTED :
++                    ds4_session_sync(member->session, &prefixes[i], jobs[i]->err, sizeof(jobs[i]->err));
++            } else {
++                jobs[i]->result = rc;
++                if (rc != 0) snprintf(jobs[i]->err, sizeof(jobs[i]->err), "%s", batch_err);
++            }
++            /* A progress callback can detect a disconnected selected peer
++             * after the whole graph committed. Keep its usable checkpoint,
++             * but return interrupted and let that slot worker unwind. */
++            if (jobs[i]->result == 0 && (g_stop_requested || slot_job_cancelled(member))) {
++                jobs[i]->result = DS4_SESSION_SYNC_INTERRUPTED;
++                snprintf(jobs[i]->err, sizeof(jobs[i]->err), "interrupted");
++            }
++        }
++        server_log_request_id = saved_id;
++        server_log_slot = saved_slot;
++        server_prefill_leave(s);
++        pthread_mutex_lock(&s->model_mu);
++        for (int i = 0; i < n; i++) {
++            members[i]->prefill_work = NULL;
++            jobs[i]->done = true;
++        }
++        pthread_cond_broadcast(&s->model_cv);
++    }
++    pthread_mutex_unlock(&s->model_mu);
++    if (work.result != 0 && work.err[0] && err && errlen)
++        snprintf(err, errlen, "%s", work.err);
++    return work.result;
++}
++
++/* The original suffix size, rather than the final remainder of a long
++ * prefill, decides whether native packing is useful. Keep long prompts on
++ * the measured scalar path even with an enlarged graph prefill capacity. */
++static bool server_mistral_prefill_long_scalar(const server *s, int initial_suffix) {
++    return s->mistral5_native_prefill && initial_suffix > SERVER_MISTRAL_PREFILL_SHORT_MAX;
++}
++
++static int server_mistral_prefill_scalar_quantum(const server *s, int scheduler_quantum) {
++    int cap = s->mistral5_native_prefill_scalar_quantum;
++    if (cap <= 0) cap = SERVER_MISTRAL_PREFILL_SCALAR_DEFAULT;
++    return scheduler_quantum < cap ? scheduler_quantum : cap;
++}
++
+ /* Synchronize one resident slot without monopolizing the model executor.  A
+  * non-matching prompt is first rebuilt to one quantum; a matching checkpoint
+  * advances from its current frontier. Absolute positions remain session-local,
+@@ -14489,11 +14781,31 @@ static int server_session_sync(server *s, server_slot *slot,
+     int common = ds4_session_common_prefix(slot->session, prompt);
+     int done = common == live && prompt->len >= live ? live : 0;
+     bool called = false;
++    const bool long_scalar = server_mistral_prefill_long_scalar(s, prompt->len - done);
+ 
+     while (!g_stop_requested && !slot_job_cancelled(slot) &&
+            (!called || done < prompt->len)) {
++        int batch_rc = long_scalar ? DS4_PREFILL_BATCH_UNSUPPORTED :
++                       server_mistral_prefill_turn(s, slot, prompt, done, err, errlen);
++        if (batch_rc != DS4_PREFILL_BATCH_UNSUPPORTED) {
++            called = true;
++            if (batch_rc != 0) return batch_rc;
++            int previous = done;
++            done = ds4_session_pos(slot->session);
++            if (done >= prompt->len) return 0;
++            if (done <= previous) {
++                if (err && errlen) snprintf(err, errlen, "native prefill made no progress");
++                return 1;
++            }
++            continue;
++        }
+         int quantum = server_prefill_quantum(s);
+-        if (!server_prefill_enter(s, slot, &quantum)) return DS4_SESSION_SYNC_INTERRUPTED;
++        /* Long scalar prompts retain an entire capped turn: a group cap
++         * for short native work must not divide their individual chunk. */
++        if (!server_prefill_enter(s, slot, long_scalar ? NULL : &quantum))
++            return DS4_SESSION_SYNC_INTERRUPTED;
++        if (long_scalar)
++            quantum = server_mistral_prefill_scalar_quantum(s, server_prefill_quantum(s));
+         int remaining = prompt->len - done;
+         int target = done + (quantum < remaining ? quantum : remaining);
+         if (target <= 0) target = prompt->len;
+@@ -14760,7 +15072,7 @@ static bool prefill_display_due(int current, int last_display_logged) {
+     return current - last_display_logged >= SERVER_PREFILL_DISPLAY_INTERVAL;
+ }
+ 
+-static void server_progress_cb(void *ud, const char *event, int current, int total) {
++static void server_progress_cb_impl(void *ud, const char *event, int current, int total) {
+     server_prefill_progress *p = ud;
+     if (!p || !event || job_cancelled(p->request_job)) return;
+     const bool is_chunk = strcmp(event, "prefill_chunk") == 0;
+@@ -14874,6 +15186,22 @@ static void server_progress_cb(void *ud, const char *event, int current, int tot
+     }
+ }
+ 
++/* A native batch may report a peer's progress on the elected worker. Use
++ * that peer's request identity for the full callback, including disk-cache
++ * logging, and restore the worker's identity on every return. */
++static void server_progress_cb(void *ud, const char *event, int current, int total) {
++    server_prefill_progress *p = ud;
++    const uint64_t saved_id = server_log_request_id;
++    const int saved_slot = server_log_slot;
++    if (p && p->request_job && p->slot) {
++        server_log_request_id = p->request_job->id;
++        server_log_slot = p->slot->id;
++    }
++    server_progress_cb_impl(ud, event, current, total);
++    server_log_request_id = saved_id;
++    server_log_slot = saved_slot;
++}
++
+ static void send_prefill_failure_response(server *s, const job *j,
+                                           const server_prefill_progress *progress,
+                                           const char *ctx, const char *flags,
+@@ -15449,6 +15777,7 @@ static bool should_canonicalize_tool_checkpoint(const server *s, const tool_call
+ static void server_generation_enter(server *s, server_slot *slot) {
+     if (!s || !s->batched_mode) return;
+     pthread_mutex_lock(&s->model_mu);
++    if (!s->active_generations) s->generation_decode_started = false;
+     s->active_generations++;
+     /* Reserve the next model turn immediately. A different prefill may have
+      * acquired the executor after this request's final prefill quantum but
+@@ -15815,6 +16144,7 @@ static void *decode_worker_main(void *arg) {
+         int plain_count;
+         const int count = server_take_decode_batch_locked(s, members, limit, &chunk, &plain_count);
+         if (count == 0) continue;
++        s->generation_decode_started = true;
+         server_prefill_pause_end_locked(s);
+         for (int i = 0; i < count; i++) {
+             items[i].session = members[i]->session;
+@@ -17161,15 +17491,11 @@ decode_again:
+                 break;
+             }
+         }
+-        if (kept < ntok && !text_stop && !job_cancelled(j) && strcmp(finish, "error")) {
+-            if (!resample && !g_stop_requested &&
+-                live_kv_mistral_committed_end_token(j->req.model_syntax, finish,
+-                    stop_token, eos_token, ds4_session_tokens(slot->session),
+-                    ds4_session_checkpoint_valid(slot->session), block_start,
+-                    toks, ntok, kept)) {
+-                turn_end_committed = true;
+-                break;
+-            }
++        if (completion >= max_tokens ||
++            ds4_session_pos(slot->session) >= ds4_session_ctx(slot->session)) {
++            stop_decode = true;
++        }
++        if (!stop_decode && kept < ntok && !text_stop && !job_cancelled(j) && strcmp(finish, "error")) {
+             int pos = block_start + kept;
+             const double rewind_t0 = now_sec();
+             trace_event(s, trace_id, "speculative boundary rewind: from=%d to=%d",
+@@ -17186,8 +17512,8 @@ decode_again:
+         if (stop_decode) {
+             /* Speculative decode commits a whole block, so a stop token can
+              * leave accepted-but-unreported draft tokens past the boundary.
+-             * Rewind unconditionally rather than only on engines with a
+-             * rollback frontier: leaving the drafts in place lets a live
++             * Apart from an already committed closing Mistral EOS, rewind
++             * rather than leaving the drafts in place, which lets a live
+              * tool-result continuation append after a token the client never
+              * saw.  DeepSeek has no frontier, so this invalidates its
+              * checkpoint and the next matching request rebuilds this prefix
+@@ -17199,15 +17525,25 @@ decode_again:
+              * the history is replayed rather than rejected with a 409. */
+             if (kept < ntok && !text_stop && !job_cancelled(j) &&
+                 strcmp(finish, "error")) {
+-                int pos = block_start + kept;
+-                const double rewind_t0 = now_sec();
+-                if (server_generation_rewind(s, slot, &j->req, pos,
+-                        resample, kept ? toks[kept - 1] : 0, err, sizeof(err)) != 0) {
+-                    finish = "error";
++                if (!resample && !g_stop_requested &&
++                    live_kv_mistral_committed_end_token(j->req.model_syntax, finish,
++                        stop_token, eos_token, ds4_session_tokens(slot->session),
++                        ds4_session_checkpoint_valid(slot->session), block_start,
++                        toks, ntok, kept)) {
++                    turn_end_committed = true;
++                    trace_event(s, trace_id, "kept committed Mistral EOS at speculative stop boundary pos=%d",
++                                ds4_session_pos(slot->session));
+                 } else {
+-                    trace_event(s, trace_id, "speculative stop rewind: from=%d to=%d rewind_ms=%.3f",
+-                                ds4_session_pos(slot->session), pos,
+-                                (now_sec() - rewind_t0) * 1000.0);
++                    int pos = block_start + kept;
++                    const double rewind_t0 = now_sec();
++                    if (server_generation_rewind(s, slot, &j->req, pos,
++                            resample, kept ? toks[kept - 1] : 0, err, sizeof(err)) != 0) {
++                        finish = "error";
++                    } else {
++                        trace_event(s, trace_id, "speculative stop rewind: from=%d to=%d rewind_ms=%.3f",
++                                    ds4_session_pos(slot->session), pos,
++                                    (now_sec() - rewind_t0) * 1000.0);
++                    }
+                 }
+             }
+             break;
+@@ -19543,6 +19879,18 @@ int main(int argc, char **argv) {
+                        ds4_engine_is_qwen4(engine) && ds4_engine_mtp_draft_tokens(engine) > 1;
+     s.mistral5_batch_mtp = ds4_engine_is_mistral5(engine) &&
+                            ds4_engine_mtp_draft_tokens(engine) > 1;
++    const char *native_prefill = getenv("DS4_M5_NATIVE_PREFILL");
++    s.mistral5_native_prefill = native_prefill && !strcmp(native_prefill, "1") &&
++        s.batched_mode && s.scheduler == SERVER_SCHEDULER_POLITE && s.prefill_chunk_steps == 1 &&
++        cfg.engine.backend == DS4_BACKEND_METAL && !cfg.engine.ssd_streaming &&
++        !cfg.engine.tp.requested && ds4_engine_is_mistral5(engine);
++    const char *initial_burst = getenv("DS4_M5_NATIVE_PREFILL_INITIAL_BURST");
++    s.mistral5_native_prefill_initial_burst = initial_burst && !strcmp(initial_burst, "1");
++    s.mistral5_native_prefill_batch_limit = server_bounded_env(
++        getenv("DS4_M5_NATIVE_PREFILL_BATCH_BUDGET"), SERVER_MISTRAL_PREFILL_SHORT_MAX,
++        SERVER_MISTRAL_PREFILL_BATCH_MAX);
++    s.mistral5_native_prefill_scalar_quantum = server_bounded_env(
++        getenv("DS4_M5_NATIVE_PREFILL_SCALAR_QUANTUM"), SERVER_MISTRAL_PREFILL_SCALAR_DEFAULT, INT_MAX);
+     s.mixed_prefill_quantum = cfg.mixed_prefill_quantum;
+     s.active_decode_prefill_quantum = active_decode_prefill_quantum;
+     s.prefill_decode_grace_ms = prefill_decode_grace_ms;
+@@ -19817,6 +20165,113 @@ static void test_batched_prefill_round_robin(void) {
+     TEST_ASSERT(server_next_prefill_slot_locked(&s) == -1);
+ }
+ 
++static void test_mistral_native_prefill_collect(void) {
++    server_slot slots[5] = {0}, *members[5] = {0};
++    server_prefill_work work[5] = {0};
++    server s = {.slots = slots, .slot_count = 5, .last_prefill_slot = 2,
++                .scheduler = SERVER_SCHEDULER_POLITE, .prefill_chunk_steps = 1,
++                .active_decode_prefill_quantum = 1024};
++    int cursor;
++    for (int i = 0; i < 5; i++) slots[i].id = i;
++    slots[3].prefill_waiting = slots[0].prefill_waiting = slots[1].prefill_waiting = true;
++    slots[3].prefill_work = &work[3];
++    slots[0].prefill_work = &work[0];
++    slots[1].prefill_work = &work[1];
++    TEST_ASSERT(server_next_prefill_slot_locked(&s) == 3);
++    TEST_ASSERT(server_mistral_prefill_collect_locked(&s, &slots[3], members, 2, &cursor) == 2);
++    TEST_ASSERT(members[0] == &slots[3] && members[1] == &slots[0] && cursor == 0);
++    TEST_ASSERT(server_mistral_prefill_collect_locked(&s, &slots[3], members, 5, &cursor) == 3);
++    TEST_ASSERT(members[2] == &slots[1] && cursor == 1);
++    slots[4].prefill_waiting = true; /* disk/image sync waiting in between */
++    TEST_ASSERT(server_mistral_prefill_collect_locked(&s, &slots[3], members, 5, &cursor) == 3);
++    TEST_ASSERT(members[1] == &slots[0] && members[2] == &slots[1] && cursor == 3);
++    /* The skipped scalar remains the immediate next RR owner even though
++     * work beyond it was grouped. It cannot be skipped by a second batch. */
++    for (int i = 0; i < 3; i++) members[i]->prefill_waiting = false;
++    s.last_prefill_slot = cursor;
++    TEST_ASSERT(server_next_prefill_slot_locked(&s) == 4);
++    slots[1].prefill_waiting = true;
++    TEST_ASSERT(server_next_prefill_slot_locked(&s) == 4);
++
++    TEST_ASSERT(server_mistral_prefill_group_allowed_locked(&s));
++    s.active_generations = 1;
++    TEST_ASSERT(!server_mistral_prefill_group_allowed_locked(&s));
++    s.mistral5_native_prefill_initial_burst = true;
++    TEST_ASSERT(server_mistral_prefill_group_allowed_locked(&s));
++    s.generation_decode_started = true;
++    TEST_ASSERT(!server_mistral_prefill_group_allowed_locked(&s));
++    s.generation_decode_started = false;
++    s.prefill_decode_grace_ms = 1;
++    TEST_ASSERT(!server_mistral_prefill_group_allowed_locked(&s));
++    s.prefill_decode_grace_ms = 0;
++    s.mistral5_native_prefill_initial_burst = false;
++    /* Native prompt packing cannot take turns away from live decoders. */
++    TEST_ASSERT(server_prefill_quantum_for(&s, true) == 1024);
++    s.prefill_phase_active = true;
++    s.decode_grace_until = 2.0;
++    TEST_ASSERT(!server_prefill_can_enter_locked(&s, &slots[4], 1.0));
++    TEST_ASSERT(server_prefill_can_enter_locked(&s, &slots[4], 2.0));
++    s.scheduler = SERVER_SCHEDULER_DEFAULT;
++    TEST_ASSERT(!server_mistral_prefill_group_allowed_locked(&s));
++}
++
++static void test_mistral_native_prefill_plan(void) {
++    int rows[4] = {0};
++    const int cap[4] = {4096, 4096, 4096, 4096};
++    const int near[4] = {1029, 1057, 1021, 1032};
++    TEST_ASSERT(server_mistral_prefill_plan(4, 4096, near, cap, rows) == 3);
++    TEST_ASSERT(rows[0] == 1029 && rows[1] == 1057 && rows[2] == 1021);
++
++    const int uneven[3] = {1500, 1000, 1000};
++    TEST_ASSERT(server_mistral_prefill_plan(3, 3500, uneven, cap, rows) == 3);
++    TEST_ASSERT(rows[0] == 1500 && rows[1] == 1000 && rows[2] == 1000);
++
++    const int just_one[3] = {3000, 3000, 3000};
++    TEST_ASSERT(server_mistral_prefill_plan(3, 4096, just_one, cap, rows) == 3);
++    TEST_ASSERT(rows[0] == 1365 && rows[1] == 1365 && rows[2] == 1366);
++
++    const int long_suffix[3] = {6000, 1000, 1000};
++    TEST_ASSERT(server_mistral_prefill_plan(3, 4096, long_suffix, cap, rows) == 3);
++    TEST_ASSERT(rows[0] == 1365 && rows[1] == 1000 && rows[2] == 1000);
++    const int limited_cap[3] = {512, 4096, 4096};
++    TEST_ASSERT(server_mistral_prefill_plan(3, 3500, uneven, limited_cap, rows) == 3);
++    TEST_ASSERT(rows[0] == 512 && rows[1] == 1000 && rows[2] == 1000);
++
++    server_slot slots[4] = {{.id = 7}, {.id = 0}, {.id = 2}, {.id = 3}};
++    server_slot *members[4] = {&slots[0], &slots[1], &slots[2], &slots[3]};
++    /* Trim the fourth member, but preserve an earlier cursor if collection
++     * skipped an intervening scalar waiter. IDs wrap across RR slot zero. */
++    TEST_ASSERT(server_mistral_prefill_prefix_cursor(members, 3, 3) == 2);
++    TEST_ASSERT(server_mistral_prefill_prefix_cursor(members, 3, 0) == 0);
++}
++
++static void test_mistral_native_prefill_hybrid(void) {
++    server s = {0};
++    TEST_ASSERT(!server_mistral_prefill_initial_candidate(&s, 0, 1024));
++    TEST_ASSERT(!server_mistral_prefill_long_scalar(&s, 4096));
++    s.mistral5_native_prefill = true;
++    TEST_ASSERT(server_mistral_prefill_initial_candidate(&s, 0, 1024));
++    TEST_ASSERT(server_mistral_prefill_initial_candidate(&s, 0, 2048));
++    TEST_ASSERT(!server_mistral_prefill_initial_candidate(&s, 1, 1024));
++    TEST_ASSERT(!server_mistral_prefill_initial_candidate(&s, 0, 2049));
++    TEST_ASSERT(!server_mistral_prefill_initial_candidate(&s, 0, 0));
++    TEST_ASSERT(!server_mistral_prefill_long_scalar(&s, 1057));
++    TEST_ASSERT(!server_mistral_prefill_long_scalar(&s, 2048));
++    TEST_ASSERT(server_mistral_prefill_long_scalar(&s, 2049));
++    TEST_ASSERT(server_mistral_prefill_long_scalar(&s, 4096));
++    TEST_ASSERT(server_mistral_prefill_scalar_quantum(&s, 4096) == 2048);
++    TEST_ASSERT(server_mistral_prefill_scalar_quantum(&s, 1024) == 1024);
++    s.mistral5_native_prefill_scalar_quantum = 1536;
++    TEST_ASSERT(server_mistral_prefill_scalar_quantum(&s, 4096) == 1536);
++    TEST_ASSERT(server_mistral_prefill_scalar_quantum(&s, 256) == 256);
++    TEST_ASSERT(server_mistral_prefill_batch_budget(4096, 4096, 2048) == 2048);
++    TEST_ASSERT(server_mistral_prefill_batch_budget(4096, 4096, 0) == 2048);
++    TEST_ASSERT(server_mistral_prefill_batch_budget(4096, 4096, 4096) == 4096);
++    TEST_ASSERT(server_mistral_prefill_batch_budget(1024, 4096, 4096) == 1024);
++    TEST_ASSERT(server_mistral_prefill_batch_budget(4096, 512, 4096) == 512);
++    TEST_ASSERT(server_mistral_prefill_batch_budget(4096, 8192, 8192) == 4096);
++}
++
+ static void test_prefill_turn_sharing(void) {
+     server_slot slots[4] = {0};
+     server s = {.slots = slots, .slot_count = 4, .last_prefill_slot = 3,
+@@ -23403,38 +23858,6 @@ static void test_mistral5_tool_round_trip(void) {
+     free(marked.mistral.calls.v);
+ }
+ 
+-static void test_mistral5_committed_end_token(void) {
+-    const int end = 129;
+-    /* A two-row Mistral verify committed one visible token plus EOS. The
+-     * EOS must stay in KV, but never becomes an emitted completion token. */
+-    int ids[] = {10, 20, 30, end};
+-    ds4_tokens live = {.v = ids, .len = 4, .cap = 4};
+-    const int draft[] = {30, end};
+-    TEST_ASSERT(live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
+-        "stop", end, end, &live, true, 2, draft, 2, 1));
+-    TEST_ASSERT(live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
+-        "tool_calls", -1, end, &live, true, 2, draft, 2, 1));
+-    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_QWEN,
+-        "stop", end, end, &live, true, 2, draft, 2, 1));
+-    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
+-        "length", end, end, &live, true, 2, draft, 2, 1));
+-    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
+-        "stop", -1, end, &live, true, 2, draft, 2, 1));
+-    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
+-        "stop", end, end, &live, false, 2, draft, 2, 1));
+-    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
+-        "stop", end, end, &live, true, 2, draft, 2, 0));
+-    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
+-        "stop", end, end, &live, true, 1, draft, 2, 1));
+-    ids[3] = end - 1;
+-    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
+-        "stop", end, end, &live, true, 2, draft, 2, 1));
+-    ids[3] = end;
+-    ids[2] = 31;
+-    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
+-        "stop", end, end, &live, true, 2, draft, 2, 1));
+-}
+-
+ static void test_mistral5_chat_tool_visible_checkpoint(void) {
+     server s = {0};
+     pthread_mutex_init(&s.tool_mu, NULL);
+@@ -23456,7 +23879,7 @@ static void test_mistral5_chat_tool_visible_checkpoint(void) {
+                     "[TOOL_RESULTS]42[/TOOL_RESULTS][THINK]";
+     slot_reuse hit = slot_probe_reuse_locked(&s, &slot, &r);
+     TEST_ASSERT(hit.kind == REUSE_THINKING_VISIBLE);
+-    /* The live checkpoint already includes EOS. Resume at the tool result. */
++    /* Edge 0053 leaves the Mistral EOS in the live KV, so continue after it. */
+     TEST_ASSERT(!strcmp(r.prompt_text + hit.suffix_off,
+                         "[TOOL_RESULTS]42[/TOOL_RESULTS][THINK]"));
+ 
+@@ -24088,6 +24511,35 @@ static void test_live_kv_keeps_replayed_turn_end_token(void) {
+     TEST_ASSERT(live_kv_renders_end_token(SERVER_MODEL_SYNTAX_DEEPSEEK));
+     TEST_ASSERT(live_kv_renders_end_token(SERVER_MODEL_SYNTAX_DEEPSEEK41));
+     TEST_ASSERT(!live_kv_renders_end_token(SERVER_MODEL_SYNTAX_GLM));
++
++    /* A two-row Mistral verify committed one visible token plus EOS. The
++     * EOS must stay in KV, but never becomes an emitted completion token. */
++    int ids[] = {10, 20, 30, end};
++    ds4_tokens live = {.v = ids, .len = 4, .cap = 4};
++    const int draft[] = {30, end};
++    TEST_ASSERT(live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
++        "stop", end, end, &live, true, 2, draft, 2, 1));
++    TEST_ASSERT(live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
++        "tool_calls", -1, end, &live, true, 2, draft, 2, 1));
++    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_QWEN,
++        "stop", end, end, &live, true, 2, draft, 2, 1));
++    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
++        "length", end, end, &live, true, 2, draft, 2, 1));
++    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
++        "stop", -1, end, &live, true, 2, draft, 2, 1));
++    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
++        "stop", end, end, &live, false, 2, draft, 2, 1));
++    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
++        "stop", end, end, &live, true, 2, draft, 2, 0));
++    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
++        "stop", end, end, &live, true, 1, draft, 2, 1));
++    ids[3] = end - 1;
++    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
++        "stop", end, end, &live, true, 2, draft, 2, 1));
++    ids[3] = end;
++    ids[2] = 31;
++    TEST_ASSERT(!live_kv_mistral_committed_end_token(SERVER_MODEL_SYNTAX_MISTRAL5,
++        "stop", end, end, &live, true, 2, draft, 2, 1));
+ }
+ 
+ static void test_qwen_checkpoint_suffix_matches_render(void) {
+@@ -31629,6 +32081,9 @@ static void ds4_server_unit_tests_run(void) {
+     test_responses_tool_image_output();
+     test_server_image_embedding_cache();
+     test_batched_prefill_round_robin();
++    test_mistral_native_prefill_collect();
++    test_mistral_native_prefill_plan();
++    test_mistral_native_prefill_hybrid();
+     test_prefill_turn_sharing();
+     test_mixed_prefill_quantum_option();
+     test_multimodal_prefill_resume_frontier();
+@@ -31686,7 +32141,6 @@ static void ds4_server_unit_tests_run(void) {
+     test_render_chat_prompt_text_renders_tools_before_system();
+     test_render_glm_chat_prompt_text();
+     test_mistral5_tool_round_trip();
+-    test_mistral5_committed_end_token();
+     test_mistral5_chat_tool_visible_checkpoint();
+     test_render_qwen_chat_prompt_text();
+     test_system_turn_order();
+diff --git a/tests/test_kvstore_near_tail.c b/tests/test_kvstore_near_tail.c
+index 79b6b4118b717e1a3395b9430a5b79adfe0cb540..f3bac33fac47f2c8347916feac101b3376db3b5f 100644
+--- a/tests/test_kvstore_near_tail.c
++++ b/tests/test_kvstore_near_tail.c
+@@ -19,7 +19,7 @@ struct ds4_session {
+ static char fixture_dir[256];
+ static bool override_payload_size;
+ static uint64_t reported_payload_bytes;
+-static int fail_stage, fail_write, fail_rename, stage_calls;
++static int fail_payload, fail_write, fail_rename, payload_calls;
+ static int fail_dir,fail_read_dir;
+ static const char *fail_unlink_path;
+ static const char *fail_update_path,*fail_read_path;
+@@ -144,53 +144,25 @@ void ds4_session_invalidate(ds4_session *s){
+ uint64_t ds4_session_payload_bytes(ds4_session *s) {
+     return override_payload_size ? reported_payload_bytes : 4ull + 4ull * s->tokens.len + 16ull;
+ }
+-int ds4_session_stage_payload(ds4_session *s,ds4_session_payload_file *out,char *err,size_t cap){
+-    (void)err;
+-    (void)cap;
+-    stage_calls++;
+-    if(fail_stage)return 1;
+-    char path[300];
+-    snprintf(path,sizeof(path),"%s/staged-XXXXXX",fixture_dir);
+-    int fd=mkstemp(path);
+-    assert(fd>=0);
+-    FILE *f=fdopen(fd,"wb");
+-    assert(f);
++int ds4_session_save_payload(ds4_session *s,FILE *out,char *err,size_t cap){
++    payload_calls++;
++    if(fail_payload){
++        if(cap)snprintf(err,cap,"mock payload serialization failure");
++        errno=EIO;
++        return 1;
++    }
+     uint32_t n=(uint32_t)s->tokens.len;
+-    assert(fwrite(&n,4,1,f)==1);
+-    assert(fwrite(s->tokens.v,4,n,f)==n);
+-    assert(fwrite(s->state,4,4,f)==4);
+-    assert(!fclose(f));
+-    out->path=strdup(path);
+-    out->bytes=4ull+4ull*n+16ull;
+-    return 0;
+-}
+-int ds4_session_write_staged_payload(const ds4_session_payload_file *p,FILE *out,char *err,size_t cap){
+-    (void)err;
+-    (void)cap;
+-    FILE *f=fopen(p->path,"rb");
+-    assert(f);
+-    unsigned char buf[512];
+-    uint64_t left=p->bytes;
+     if(fail_write){
+         assert(fwrite("partial",1,7,out)==7);
+-        fclose(f);
+         errno=EIO;
+         return 1;
+     }
+-    while(left){
+-        size_t n=left<sizeof(buf)?(size_t)left:sizeof(buf);
+-        assert(fread(buf,1,n,f)==n);
+-        assert(fwrite(buf,1,n,out)==n);
+-        left-=n;
+-    }fclose(f);
++    if(fwrite(&n,4,1,out)!=1||fwrite(s->tokens.v,4,n,out)!=n||fwrite(s->state,4,4,out)!=4){
++        if(cap)snprintf(err,cap,"mock payload write failure");
++        return 1;
++    }
+     return 0;
+ }
+-void ds4_session_payload_file_free(ds4_session_payload_file *p){
+-    if(p->path){
+-        assert(!unlink(p->path));
+-        free(p->path);
+-    }memset(p,0,sizeof(*p));
+-}
+ int ds4_session_vision_identities(const ds4_session *s,
+                                   ds4_vision_span *out, size_t cap) {
+     (void)s;
+@@ -299,15 +271,15 @@ int main(void){
+     assert(store(&k,&e,&s,"prefix-B","near-tail"));
+     char *b=key_path(&k,"prefix-B");
+     limits(&k);
+-    /* Failed staging/write/rename leaves both prior tails and ordinary anchor. */
++    /* Failed serialization/write/rename leaves both prior tails and ordinary anchor. */
+     for(int i=0;i<3;i++){
+-        fail_stage=i==0;
++        fail_payload=i==0;
+         fail_write=i==1;
+         fail_rename=i==2;
+         assert(!store(&k,&e,&s,"failed","near-tail"));
+         assert(!access(a,F_OK)&&!access(b,F_OK)&&!access(ordinary,F_OK));
+         limits(&k);
+-    }fail_stage=fail_write=fail_rename=0;
++    }fail_payload=fail_write=fail_rename=0;
+     fail_dir=1;
+     assert(!store(&k,&e,&s,"dir-failure","near-tail"));
+     fail_dir=0;
+@@ -345,9 +317,9 @@ int main(void){
+     limits(&k);
+     /* Compatible ordinary read-only duplicate is neither demoted nor rewritten. */
+     assert(!chmod(ordinary,0400));
+-    int stages=stage_calls;
++    int payloads=payload_calls;
+     assert(store(&k,&e,&s,"ordinary","near-tail"));
+-    assert(stage_calls==stages);
++    assert(payload_calls==payloads);
+     struct stat now;
+     assert(!stat(ordinary,&now)&&old.st_size==now.st_size);
+     assert(!chmod(ordinary,0600));
+@@ -355,8 +327,8 @@ int main(void){
+     size_t model_n1,model_n2;
+     unsigned char *model_before=file_bytes(ordinary,&model_n1);
+     e.model_id=1;
+-    stages=stage_calls;
+-    assert(!store(&k,&e,&s,"ordinary","near-tail")&&stage_calls==stages);
++    payloads=payload_calls;
++    assert(!store(&k,&e,&s,"ordinary","near-tail")&&payload_calls==payloads);
+     unsigned char *model_after=file_bytes(ordinary,&model_n2);
+     assert(model_n1==model_n2&&!memcmp(model_before,model_after,model_n1));
+     free(model_before);
+@@ -366,12 +338,12 @@ int main(void){
+     ds4_kvstore_trailer_hooks growing={.serialized_size=growing_trailer_size,
+                                       .write=growing_trailer_write};
+     char trailer_err[160];
+-    stages=stage_calls;
++    payloads=payload_calls;
+     assert(!ds4_kvstore_store_live_prefix_text(&k,&e,&s,&s.tokens,s.tokens.len,
+         "near-tail","growing-trailer",DS4_KVSTORE_EXT_RESPONSES_VISIBLE,
+         "responses-prompt",NULL,&growing,trailer_err,sizeof(trailer_err)));
+     char *grown_path=key_path(&k,"growing-trailer");
+-    assert(stage_calls==stages+1&&access(grown_path,F_OK)&&!access(ordinary,F_OK));
++    assert(payload_calls==payloads+1&&access(grown_path,F_OK)&&!access(ordinary,F_OK));
+     free(grown_path);
+     limits(&k);
+     /* Incompatible published ordinary path is never unlinked or replaced. */
+@@ -383,10 +355,10 @@ int main(void){
+     assert(fwrite(ctx,1,4,f)==4&&!fclose(f));
+     size_t n1,n2;
+     unsigned char *before=file_bytes(ordinary,&n1);
+-    stages=stage_calls;
++    payloads=payload_calls;
+     assert(!store(&k,&e,&s,"ordinary","near-tail"));
+     unsigned char *after=file_bytes(ordinary,&n2);
+-    assert(n1==n2&&!memcmp(before,after,n1)&&stage_calls==stages);
++    assert(n1==n2&&!memcmp(before,after,n1)&&payload_calls==payloads);
+     free(before);
+     free(after);
+     f=fopen(ordinary,"r+b");
+@@ -423,10 +395,10 @@ int main(void){
+         assert(k.entry[i].reason==DS4_KVSTORE_REASON_NEAR_TAIL?x==0:x>0);
+     }
+     k.budget_bytes=1024;
+-    stages=stage_calls;
++    payloads=payload_calls;
+     assert(!store(&k,&e,&s,"too-large","near-tail"));
+     assert(!access(ordinary,F_OK));
+-    assert(stage_calls==stages);
++    assert(payload_calls==payloads);
+     k.budget_bytes=1024*1024;
+     /* Reject known oversized/invalid supplementary payloads before readback.
+     * Test metadata sizes only; never allocate the represented payload. */
+@@ -436,9 +408,9 @@ int main(void){
+     };
+     for(size_t i=0;i<sizeof(sizes)/sizeof(sizes[0]);i++){
+         reported_payload_bytes=sizes[i];
+-        stages=stage_calls;
++        payloads=payload_calls;
+         assert(!store(&k,&e,&s,"preflight-oversized","near-tail"));
+-        assert(stage_calls==stages&&!access(ordinary,F_OK));
++        assert(payload_calls==payloads&&!access(ordinary,F_OK));
+     }
+     override_payload_size=false;
+     /* Large-size metadata boundary, no payload allocation or inference. */
+diff --git a/tests/test_mistral5_vision_cache_migration.py b/tests/test_mistral5_vision_cache_migration.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..0f8ec9da2e7d10581deca5fed2bb5ca93c9e2eae
+--- /dev/null
++++ b/tests/test_mistral5_vision_cache_migration.py
+@@ -0,0 +1,213 @@
++#!/usr/bin/env python3
++"""Exercise old-to-new Mistral image KV identity migration with real Nano.
++
++Run four isolated server lifecycles against the same fresh disk cache:
++old preprocessing writes image A, candidate must reject it, candidate writes
++and reloads A, then candidate must reject image B with the same row geometry.
++The script records every server log and response under --output-dir.
++"""
++
++from __future__ import annotations
++
++import argparse
++import base64
++import json
++import os
++from pathlib import Path
++import re
++import socket
++import struct
++import subprocess
++import time
++import urllib.error
++import urllib.request
++
++
++DEFAULT_MODEL = Path(
++    "/Volumes/Repositories/DwarfStarModels/"
++    "NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf"
++)
++FIXTURE_DIR = Path(__file__).resolve().parent / "vision-fixtures/glm53"
++IMAGE_CACHE_THRESHOLD = 2048
++
++
++def free_port() -> int:
++    with socket.socket() as sock:
++        sock.bind(("127.0.0.1", 0))
++        return int(sock.getsockname()[1])
++
++
++def png_size(path: Path) -> tuple[int, int]:
++    data = path.read_bytes()
++    if data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
++        raise ValueError(f"not a PNG with IHDR: {path}")
++    return struct.unpack(">II", data[16:24])
++
++
++def image_part(path: Path) -> dict:
++    data = base64.b64encode(path.read_bytes()).decode("ascii")
++    return {"type": "image_url", "image_url": {"url": "data:image/png;base64," + data}}
++
++
++def request_body(model: str, image: Path) -> dict:
++    archive = "\n".join(
++        f"Archive record {i:04d}: The migration fixture remains unchanged."
++        for i in range(240)
++    )
++    return {
++        "model": model,
++        "messages": [{"role": "user", "content": [
++            image_part(image),
++            {"type": "text", "text": archive + "\nReply with exactly READY."},
++        ]}],
++        "temperature": 0,
++        "think": False,
++        "max_tokens": 8,
++    }
++
++
++def ask(base: str, body: dict) -> dict:
++    req = urllib.request.Request(
++        base + "/v1/chat/completions",
++        data=json.dumps(body).encode("utf-8"),
++        headers={"Content-Type": "application/json"},
++    )
++    try:
++        with urllib.request.urlopen(req, timeout=1800) as response:
++            return json.load(response)
++    except urllib.error.HTTPError as exc:
++        raise RuntimeError(exc.read().decode("utf-8", errors="replace")) from exc
++
++
++def run_lifecycle(label: str, binary: Path, backend: str, model: Path,
++                  cache_dir: Path, output_dir: Path, image: Path) -> dict:
++    port = free_port()
++    log_path = output_dir / f"{label}.server.log"
++    env = os.environ.copy()
++    env["DS4_LOCK_FILE"] = str(output_dir / f"{label}.lock")
++    command = [
++        str(binary), backend, "-m", str(model),
++        "--host", "127.0.0.1", "--port", str(port), "--ctx", "4096",
++        "--kv-disk-dir", str(cache_dir), "--kv-disk-space-mb", "8192",
++        "--kv-cache-min-tokens", "1", "--kv-cache-cold-max-tokens", "0",
++        "--kv-cache-continued-interval-tokens", str(IMAGE_CACHE_THRESHOLD),
++        "--kv-cache-boundary-trim-tokens", "0",
++        "--kv-cache-boundary-align-tokens", "1",
++    ]
++    with log_path.open("w", encoding="utf-8") as log:
++        proc = subprocess.Popen(command, stdout=log, stderr=log, env=env, text=True)
++        try:
++            base = f"http://127.0.0.1:{port}"
++            deadline = time.monotonic() + 600
++            while time.monotonic() < deadline:
++                if proc.poll() is not None:
++                    raise RuntimeError(f"{label}: server exited {proc.returncode}; see {log_path}")
++                try:
++                    with urllib.request.urlopen(base + "/v1/models", timeout=2):
++                        break
++                except (OSError, urllib.error.URLError):
++                    time.sleep(0.25)
++            else:
++                raise RuntimeError(f"{label}: server did not become ready; see {log_path}")
++            response = ask(base, request_body("mistral-5-nano-chat", image))
++        finally:
++            proc.terminate()
++            try:
++                proc.wait(timeout=30)
++            except subprocess.TimeoutExpired:
++                proc.kill()
++                proc.wait()
++    response_path = output_dir / f"{label}.response.json"
++    response_path.write_text(json.dumps(response, indent=2), encoding="utf-8")
++    server_log = log_path.read_text(encoding="utf-8", errors="replace")
++    usage = response["usage"]
++    result = {
++        "label": label,
++        "image": image.name,
++        "prompt_tokens": usage["prompt_tokens"],
++        "cached_tokens": usage.get("prompt_tokens_details", {}).get("cached_tokens", 0),
++        "cache_write_tokens": usage.get("prompt_tokens_details", {}).get("cache_write_tokens", 0),
++        "completion_tokens": usage["completion_tokens"],
++        "finish_reason": response["choices"][0]["finish_reason"],
++        "content": response["choices"][0]["message"]["content"],
++        "message": response["choices"][0]["message"],
++        "usage_totals": {key: usage.get(key) for key in
++                         ("prompt_tokens", "completion_tokens", "total_tokens")},
++        "vision_disk_hits": len(re.findall(r"kv cache hit vision tokens=", server_log)),
++        "server_log": str(log_path),
++    }
++    print(json.dumps(result), flush=True)
++    return result
++
++
++def main() -> None:
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--baseline-bin", type=Path, required=True)
++    parser.add_argument("--candidate-bin", type=Path, required=True)
++    parser.add_argument("--model", type=Path, default=DEFAULT_MODEL)
++    parser.add_argument("--backend", choices=("cpu", "metal"), default="metal")
++    parser.add_argument("--cache-dir", type=Path, required=True)
++    parser.add_argument("--output-dir", type=Path, required=True)
++    args = parser.parse_args()
++    backend = "--" + args.backend
++
++    image_a = FIXTURE_DIR / "text.png"
++    image_b = FIXTURE_DIR / "spatial.png"
++    if png_size(image_a) != png_size(image_b):
++        raise RuntimeError("same-row-count fixture images must have matching dimensions")
++    if png_size(image_a) != (1000, 800):
++        raise RuntimeError(f"unexpected image fixture geometry: {png_size(image_a)}")
++    for path in (args.baseline_bin, args.candidate_bin, args.model):
++        if not path.is_file():
++            raise FileNotFoundError(path)
++    for path in (args.cache_dir, args.output_dir):
++        if path.exists() and any(path.iterdir()):
++            raise RuntimeError(f"refusing non-empty path: {path}")
++        path.mkdir(parents=True, exist_ok=True)
++
++    baseline = run_lifecycle("baseline_old_image", args.baseline_bin, backend,
++                             args.model, args.cache_dir, args.output_dir, image_a)
++    if not list(args.cache_dir.glob("*.kv")):
++        raise AssertionError("baseline did not write a KV checkpoint")
++    candidate_old = run_lifecycle("candidate_old_image_rejected", args.candidate_bin,
++                                  backend, args.model, args.cache_dir,
++                                  args.output_dir, image_a)
++    candidate_repeat = run_lifecycle("candidate_exact_repeat", args.candidate_bin,
++                                     backend, args.model, args.cache_dir,
++                                     args.output_dir, image_a)
++    candidate_changed = run_lifecycle("candidate_same_rows_changed_image",
++                                      args.candidate_bin, backend, args.model,
++                                      args.cache_dir, args.output_dir, image_b)
++
++    if baseline["prompt_tokens"] < IMAGE_CACHE_THRESHOLD:
++        raise AssertionError("long image request did not exceed the cache threshold")
++    if baseline["prompt_tokens"] != candidate_old["prompt_tokens"]:
++        raise AssertionError("baseline and candidate produced different prompt row counts")
++    if candidate_old["cached_tokens"] >= IMAGE_CACHE_THRESHOLD:
++        raise AssertionError("candidate reused baseline image-conditioned KV rows")
++    if candidate_old["vision_disk_hits"] != 0:
++        raise AssertionError("candidate logged a disk vision hit for the baseline checkpoint")
++    if candidate_repeat["cached_tokens"] < IMAGE_CACHE_THRESHOLD:
++        raise AssertionError("candidate did not reuse its exact image-conditioned checkpoint")
++    if candidate_repeat["vision_disk_hits"] < 1:
++        raise AssertionError("candidate exact repeat lacks a kv cache hit vision log")
++    if candidate_changed["cached_tokens"] >= IMAGE_CACHE_THRESHOLD:
++        raise AssertionError("candidate reused a different same-row-count image checkpoint")
++    if candidate_changed["vision_disk_hits"] != 0:
++        raise AssertionError("candidate logged a disk vision hit for the changed image")
++    if candidate_changed["prompt_tokens"] != candidate_repeat["prompt_tokens"]:
++        raise AssertionError("different images did not produce the same prompt row count")
++    canonical = (candidate_old["message"], candidate_old["finish_reason"],
++                 candidate_old["usage_totals"])
++    repeat = (candidate_repeat["message"], candidate_repeat["finish_reason"],
++              candidate_repeat["usage_totals"])
++    if canonical != repeat:
++        raise AssertionError(f"candidate exact repeat changed response: {canonical!r} != {repeat!r}")
++
++    results = [baseline, candidate_old, candidate_repeat, candidate_changed]
++    (args.output_dir / "results.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
++    print(f"PASS: baseline invalidated; exact candidate repeat hit; changed same-row image missed; logs={args.output_dir}")
++
++
++if __name__ == "__main__":
++    main()

@@ -1,0 +1,342 @@
+diff --git a/metal/dense.metal b/metal/dense.metal
+index 29fbf70c71db83fbab0d8eaf801ea5afdf3ca115..0fbe8a2f0a2e36fb55e735d4b93fec36570df466 100644
+--- a/metal/dense.metal
++++ b/metal/dense.metal
+@@ -386,9 +386,8 @@ static inline void helper_mv_reduce_and_write_hc_expand4(
+     }
+ }
+ 
+-template<short NR0, typename args_t, bool ROUND = false, bool ROUND_IN = false,
+-         bool ROPE_IN = false, bool ROPE_OUT = false, bool HC_OUT = false>
+-void kernel_mul_mv_q8_0_f32_rope_impl(
++template<short NR0, typename args_t, bool GLM53_KDA_OUTPUT = false>
++void kernel_mul_mv_q8_0_f32_impl(
+         args_t args,
+         device const char * src0,
+         device const char * src1,
+@@ -402,7 +401,7 @@ void kernel_mul_mv_q8_0_f32_rope_impl(
+     constexpr short NW = N_SIMDWIDTH;
+     constexpr short NQ = 8;
+ 
+-    const int nb = args.ne00/QK8_0;
++    const int nb = (GLM53_KDA_OUTPUT ? 8192 : args.ne00)/QK8_0;
+ 
+     const int r0 = tgpig.x*NR0;
+     const int r1 = tgpig.y;
+@@ -411,13 +410,16 @@ void kernel_mul_mv_q8_0_f32_rope_impl(
+     const uint i12 = im%args.ne12;
+     const uint i13 = im/args.ne12;
+ 
+-    const uint64_t offset1 = r1*args.nb11 + (i12)*args.nb12 + (i13)*args.nb13;
++    const uint64_t offset1 = GLM53_KDA_OUTPUT ? 0 :
++        r1*args.nb11 + (i12)*args.nb12 + (i13)*args.nb13;
+ 
+     device const float * y = (device const float *) (src1 + offset1);
+ 
+     device const block_q8_0 * ax[NR0];
+     FOR_UNROLL (short row = 0; row < NR0; ++row) {
+-        const uint64_t offset0 = (r0 + row)*args.nb01 + (i12/args.r2)*args.nb02 + (i13/args.r3)*args.nb03;
++        const uint64_t offset0 = GLM53_KDA_OUTPUT ?
++            (uint64_t)(r0 + row)*8704 :
++            (r0 + row)*args.nb01 + (i12/args.r2)*args.nb02 + (i13/args.r3)*args.nb03;
+ 
+         ax[row] = (device const block_q8_0 *) ((device char *) src0 + offset0);
+     }
+@@ -468,16 +470,12 @@ void kernel_mul_mv_q8_0_f32_rope_impl(
+         yb += NSG*NQ*QK8_0;
+     }
+ 
+-    device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
++    device float * dst_f32 = (device float *) dst + (GLM53_KDA_OUTPUT ? 0 :
++        (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0);
+ 
+-    if (HC_OUT) {
+-        helper_mv_reduce_and_write_hc_expand4<NR0>(dst_f32, sumf, r0, args.ne01, tiisg, sgitg, shmem,
+-                                                   *hc, hc_add, hc_residual, hc_post, hc_comb);
+-    } else if (ROPE_OUT) {
+-        helper_mv_reduce_and_write_rope<NR0>(dst_f32, sumf, r0, args.ne01, tiisg, sgitg, shmem, *rope);
+-    } else {
+-        helper_mv_reduce_and_write<NR0, ROUND>(dst_f32, sumf, r0, args.ne01, tiisg, sgitg, shmem);
+-    }
++    helper_q8_mv_reduce_and_write<NR0>(dst_f32, sumf, r0,
++                                       GLM53_KDA_OUTPUT ? 4096 : args.ne01,
++                                       tiisg, sgitg, shmem);
+ }
+ 
+ template<short NR0, typename args_t, bool ROUND = false, bool ROUND_IN = false>
+diff --git a/speed-bench/metal_decode_schedule_bench.c b/speed-bench/metal_decode_schedule_bench.c
+index 99b21e325efcae1433e3ef53c6c2fead579e78f6..7072a56fc51762868a5e26fe777bded205928cd4 100644
+--- a/speed-bench/metal_decode_schedule_bench.c
++++ b/speed-bench/metal_decode_schedule_bench.c
+@@ -14,6 +14,7 @@
+ 
+ enum {
+     VARIANT_COUNT = 2,
++    MAX_CANDIDATE_ENVS = 8,
+     DEFAULT_PREFIX_TOKENS = 2048,
+     DEFAULT_CTX = 4096,
+     DEFAULT_WARMUP = 16,
+@@ -28,7 +29,8 @@ typedef struct {
+ typedef struct {
+     const char *model_path;
+     const char *prompt_path;
+-    const char *candidate_env;
++    const char *candidate_envs[MAX_CANDIDATE_ENVS];
++    int n_candidate_envs;
+     int prefix_tokens;
+     int ctx;
+     int warmup;
+@@ -53,9 +55,9 @@ static void usage(FILE *fp, const char *argv0) {
+             "  --control-second N     control second split (default: 32)\n"
+             "  --candidate-first N    candidate first split (default: 1; control with --candidate-env)\n"
+             "  --candidate-second N   candidate second split (default: 32; control with --candidate-env)\n"
+-            "  --candidate-env NAME   unset NAME for control, set NAME=1 for candidate\n"
+-            "  --include-selection    include one non-EOS argmax in each timed step\n"
+-            "  --ssd-streaming        enable SSD streaming with the automatic expert cache\n",
++            "  --candidate-env NAME   unset NAME for control, set NAME=1 for candidate; repeatable (max 8)\n"
++            "  --reverse-order        invert variant order/pairing to check token-parity bias\n"
++            "  --include-selection    include one non-EOS argmax in each timed step\n",
+             argv0);
+ }
+ 
+@@ -88,7 +90,6 @@ static bench_config parse_options(int argc, char **argv) {
+     bench_config cfg = {
+         .model_path = "ds4flash.gguf",
+         .prompt_path = "ds4.c",
+-        .candidate_env = NULL,
+         .prefix_tokens = DEFAULT_PREFIX_TOKENS,
+         .ctx = DEFAULT_CTX,
+         .warmup = DEFAULT_WARMUP,
+@@ -110,9 +111,18 @@ static bench_config parse_options(int argc, char **argv) {
+         } else if (!strcmp(arg, "--prompt-file")) {
+             cfg.prompt_path = need_arg(&i, argc, argv, arg);
+         } else if (!strcmp(arg, "--candidate-env")) {
+-            cfg.candidate_env = need_arg(&i, argc, argv, arg);
+-        } else if (!strcmp(arg, "--ssd-streaming")) {
+-            cfg.ssd_streaming = true;
++            const char *name = need_arg(&i, argc, argv, arg);
++            if (!*name || strchr(name, '=') || cfg.n_candidate_envs == MAX_CANDIDATE_ENVS) {
++                fprintf(stderr, "metal-decode-schedule-bench: invalid or excess --candidate-env: %s\n", name);
++                exit(2);
++            }
++            for (int j = 0; j < cfg.n_candidate_envs; j++) {
++                if (strcmp(name, cfg.candidate_envs[j]) == 0) {
++                    fprintf(stderr, "metal-decode-schedule-bench: duplicate --candidate-env: %s\n", name);
++                    exit(2);
++                }
++            }
++            cfg.candidate_envs[cfg.n_candidate_envs++] = name;
+         } else if (!strcmp(arg, "--include-selection")) {
+             cfg.include_selection = true;
+         } else if (!strcmp(arg, "--reverse-order")) {
+@@ -156,7 +166,7 @@ static bench_config parse_options(int argc, char **argv) {
+      * Explicit candidate split arguments can still combine a feature and
+      * schedule experiment when desired.
+      */
+-    if (cfg.candidate_env) {
++    if (cfg.n_candidate_envs) {
+         if (!candidate_first_explicit) {
+             cfg.candidate.first = cfg.control.first;
+         }
+@@ -252,17 +262,17 @@ static int select_variant(const bench_config *cfg, int variant) {
+                 strerror(errno));
+         return 1;
+     }
+-    if (cfg->candidate_env &&
+-        (variant == 0
+-             ? unsetenv(cfg->candidate_env)
+-             : setenv(cfg->candidate_env, "1", 1)) != 0) {
+-        fprintf(stderr,
+-                "metal-decode-schedule-bench: failed to select candidate "
+-                "environment %s for %s: %s\n",
+-                cfg->candidate_env,
+-                variant == 0 ? "control" : "candidate",
+-                strerror(errno));
+-        return 1;
++    for (int i = 0; i < cfg->n_candidate_envs; i++) {
++        const char *name = cfg->candidate_envs[i];
++        if ((variant == 0 ? unsetenv(name) : setenv(name, "1", 1)) != 0) {
++            fprintf(stderr,
++                    "metal-decode-schedule-bench: failed to select candidate "
++                    "environment %s for %s: %s\n",
++                    name,
++                    variant == 0 ? "control" : "candidate",
++                    strerror(errno));
++            return 1;
++        }
+     }
+     return 0;
+ }
+@@ -445,7 +455,7 @@ int main(int argc, char **argv) {
+     fprintf(stderr,
+             "metal-decode-schedule-bench: model=%s prompt=%s prefix=%d "
+             "ctx=%d warmup=%d measured=%d control=%d/%d candidate=%d/%d "
+-            "candidate_env=%s include_selection=%s\n",
++            "candidate_env_count=%d include_selection=%s reverse_order=%d\n",
+             cfg.model_path,
+             cfg.prompt_path,
+             cfg.prefix_tokens,
+@@ -456,8 +466,12 @@ int main(int argc, char **argv) {
+             cfg.control.second,
+             cfg.candidate.first,
+             cfg.candidate.second,
+-            cfg.candidate_env ? cfg.candidate_env : "(none)",
+-            cfg.include_selection ? "yes" : "no");
++            cfg.n_candidate_envs,
++            cfg.include_selection ? "yes" : "no",
++            cfg.reverse_order);
++    for (int i = 0; i < cfg.n_candidate_envs; i++)
++        fprintf(stderr, "metal-decode-schedule-bench: candidate_env[%d]=%s\n",
++                i, cfg.candidate_envs[i]);
+ 
+     const int eos = ds4_token_eos(engine);
+     const int total_steps = cfg.warmup + cfg.measured;
+diff --git a/tests/test_metal_q8_decode_shape.c b/tests/test_metal_q8_decode_shape.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..65437eea9b3456af17a0623f59b77430f6414e1c
+--- /dev/null
++++ b/tests/test_metal_q8_decode_shape.c
+@@ -0,0 +1,143 @@
++#define _DARWIN_C_SOURCE
++#include "ds4_gpu.h"
++
++#include <math.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++enum { K = 8192, M = 4096, MAX_K = K + 32, MAX_M = M + 1, GUARD = 16 };
++typedef struct { uint16_t d; int8_t qs[32]; } q8_block;
++
++#define CHECK(x) do { if (!(x)) { \
++    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); goto done; \
++} } while (0)
++
++int main(int argc, char **argv) {
++    const bool reference_only = argc == 2 && !strcmp(argv[1], "--reference-only");
++    if (argc != 1 && !reference_only) {
++        fprintf(stderr, "usage: %s [--reference-only]\n", argv[0]);
++        return 2;
++    }
++    const char *disable = "DS4_METAL_DISABLE_M5_GLM53_KDA_Q8_SHAPE";
++    if (getenv("DS4_METAL_Q8_MV_NSG")) {
++        fprintf(stderr, "unset DS4_METAL_Q8_MV_NSG before running\n");
++        return 2;
++    }
++    const size_t model_bytes = (size_t)MAX_M * (MAX_K / 32) * sizeof(q8_block);
++    const size_t slab_bytes = (MAX_M + 2 * GUARD) * sizeof(float);
++    const uint32_t sentinel = 0x7fc12345u;
++    const struct { int k, m; } shapes[] = {
++        {K, M}, {K, M - 1}, {K, M + 1}, {K - 32, M}, {K + 32, M},
++    };
++    void *model = NULL;
++    ds4_gpu_tensor *x = NULL, *slab = NULL, *out = NULL;
++    uint32_t *actual = NULL, *baseline = NULL;
++    float input[MAX_K];
++    char timeline_path[] = "/tmp/ds4-q8-shape-XXXXXX";
++    uint64_t checksum = UINT64_C(14695981039346656037);
++    int rc = 1;
++
++    CHECK(sizeof(q8_block) == 34);
++    CHECK(!getenv("DS4_METAL_ENCODER_TIMELINE"));
++    int timeline_fd = mkstemp(timeline_path);
++    CHECK(timeline_fd >= 0);
++    CHECK(close(timeline_fd) == 0);
++    CHECK(setenv("DS4_METAL_ENCODER_TIMELINE", timeline_path, 1) == 0);
++    CHECK(posix_memalign(&model, (size_t)getpagesize(), model_bytes) == 0);
++    q8_block *blocks = model;
++    for (size_t i = 0; i < model_bytes / sizeof(*blocks); i++) {
++        blocks[i].d = 0x3c00;
++        for (unsigned j = 0; j < 32; j++)
++            blocks[i].qs[j] = (int8_t)((int)((i * 13 + j * 17) % 127) - 63);
++    }
++    for (int i = 0; i < MAX_K; i++) input[i] = ((i * 29) % 257 - 128) / 256.0f;
++    CHECK(ds4_gpu_init());
++    if (!ds4_gpu_device_is_m5_apple_silicon()) {
++        puts("Q8 decode shape: SKIP (M5 only)");
++        rc = 0;
++        goto done;
++    }
++    CHECK(ds4_gpu_set_model_map(model, model_bytes));
++    x = ds4_gpu_tensor_alloc(sizeof(input));
++    slab = ds4_gpu_tensor_alloc(slab_bytes);
++    out = slab ? ds4_gpu_tensor_view(slab, GUARD * sizeof(float), MAX_M * sizeof(float)) : NULL;
++    actual = malloc(slab_bytes);
++    baseline = malloc(slab_bytes);
++    CHECK(x && slab && out && actual && baseline);
++    CHECK(ds4_gpu_tensor_write(x, 0, input, sizeof(input)));
++
++    unsigned shaped_dispatches = 0;
++    for (unsigned c = 0; c < sizeof(shapes) / sizeof(*shapes); c++) {
++        for (unsigned run = 0; run < 4; run++) {
++            const bool generic = reference_only || run == 0 || run == 3;
++            CHECK(generic ? setenv(disable, "1", 1) == 0 : unsetenv(disable) == 0);
++            for (int j = 0; j < MAX_M + 2 * GUARD; j++) actual[j] = sentinel;
++            CHECK(ds4_gpu_tensor_write(slab, 0, actual, slab_bytes));
++            CHECK(ds4_gpu_begin_commands());
++            CHECK(ds4_gpu_matmul_q8_0_tensor(out, model, model_bytes, 0,
++                                             shapes[c].k, shapes[c].m, x, 1));
++            CHECK(ds4_gpu_end_commands());
++            FILE *timeline = fopen(timeline_path, "r");
++            CHECK(timeline);
++            char line[512];
++            shaped_dispatches = 0;
++            while (fgets(line, sizeof(line), timeline)) {
++                if (strstr(line, "kernel_mul_mv_q8_0_glm53_kda_output_f32"))
++                    shaped_dispatches++;
++            }
++            const int read_ok = !ferror(timeline);
++            const int timeline_ok = fclose(timeline) == 0 && read_ok;
++            const unsigned expected = reference_only ? 0u :
++                c == 0 ? (run == 0 ? 0u : run == 1 ? 1u : 2u) : 2u;
++            if (!timeline_ok || shaped_dispatches != expected) {
++                fprintf(stderr, "Q8 shaped dispatch count case=%u run=%u actual=%u expected=%u\n",
++                        c, run, shaped_dispatches, expected);
++                goto done;
++            }
++            CHECK(ds4_gpu_tensor_read(slab, 0, actual, slab_bytes));
++            for (int j = 0; j < MAX_M + 2 * GUARD; j++) {
++                const bool active = j >= GUARD && j < GUARD + shapes[c].m;
++                float value;
++                memcpy(&value, &actual[j], sizeof(value));
++                if (active ? !isfinite(value) : actual[j] != sentinel) {
++                    fprintf(stderr, "invalid output case=%u run=%u index=%d bits=%08x\n",
++                            c, run, j, actual[j]);
++                    goto done;
++                }
++                if (run && actual[j] != baseline[j]) {
++                    fprintf(stderr, "Q8 mismatch case=%u run=%u index=%d generic=%08x actual=%08x\n",
++                            c, run, j, baseline[j], actual[j]);
++                    goto done;
++                }
++                if (run == 0 && active) {
++                    for (unsigned byte = 0; byte < sizeof(actual[j]); byte++) {
++                        checksum ^= (actual[j] >> (8 * byte)) & 0xffu;
++                        checksum *= UINT64_C(1099511628211);
++                    }
++                }
++            }
++            if (run == 0) memcpy(baseline, actual, slab_bytes);
++        }
++        printf("Q8 decode K=%d M=%d: PASS (%s bitwise, guards intact)\n",
++               shapes[c].k, shapes[c].m, reference_only ? "AAAA" : "ABBA");
++    }
++    printf("Q8 shaped dispatches=%u\n", shaped_dispatches);
++    printf("Q8 defined outputs checksum=%016llx\n", (unsigned long long)checksum);
++    rc = 0;
++done:
++    unsetenv(disable);
++    unsetenv("DS4_METAL_ENCODER_TIMELINE");
++    unlink(timeline_path);
++    ds4_gpu_tensor_free(out);
++    ds4_gpu_tensor_free(slab);
++    ds4_gpu_tensor_free(x);
++    ds4_gpu_cleanup();
++    free(actual);
++    free(baseline);
++    free(model);
++    return rc;
++}

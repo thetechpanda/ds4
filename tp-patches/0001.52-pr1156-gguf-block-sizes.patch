@@ -1,0 +1,97 @@
+diff --git a/ds4.c b/ds4.c
+index b2b5b93a20ffd6030588e70294e78b9e03c6c435..4d6c560a7f15e5fdbff535a30a4ab678a139bcae 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -2749,8 +2749,8 @@ static const gguf_type_info gguf_types[] = {
+     [16] = {"iq2_xxs",256,  66},
+     [17] = {"iq2_xs", 256,  74},
+     [18] = {"iq3_xxs",256,  98},
+-    [19] = {"iq1_s",  256, 110},
+-    [20] = {"iq4_nl", 256,  50},
++    [19] = {"iq1_s",  256,  50},
++    [20] = {"iq4_nl",  32,  18},
+     [21] = {"iq3_s",  256, 110},
+     [22] = {"iq2_s",  256,  82},
+     [23] = {"iq4_xs", 256, 136},
+@@ -2904,6 +2904,50 @@ static bool tensor_nbytes(uint32_t type, uint64_t elements, uint64_t *bytes) {
+     return true;
+ }
+ 
++/* Block geometry of the quantized types, spelled out from ggml's block
++ * structs, so a wrong table entry cannot hide behind the models that never
++ * use the type. */
++bool ds4_test_gguf_type_sizes(void) {
++    static const struct { uint32_t type, elems, bytes; } want[] = {
++        { 2,   32, 2 + 16},                                   /* q4_0 */
++        { 3,   32, 2 + 2 + 16},                               /* q4_1 */
++        { 6,   32, 2 + 4 + 16},                               /* q5_0 */
++        { 7,   32, 2 + 2 + 4 + 16},                           /* q5_1 */
++        { 8,   32, 2 + 32},                                   /* q8_0 */
++        {10, QK_K, 2 + 2 + QK_K/16 + QK_K/4},                 /* q2_k */
++        {11, QK_K, 2 + QK_K/4 + QK_K/8 + 12},                 /* q3_k */
++        {12, QK_K, 2 + 2 + QK_K/2 + 12},                      /* q4_k */
++        {13, QK_K, 2 + 2 + QK_K/2 + QK_K/8 + 12},             /* q5_k */
++        {14, QK_K, 2 + QK_K/2 + QK_K/4 + QK_K/16},            /* q6_k */
++        {15, QK_K, 4 + QK_K + QK_K/8},                        /* q8_k */
++        {16, QK_K, 2 + QK_K/4},                               /* iq2_xxs */
++        {17, QK_K, 2 + QK_K/4 + QK_K/32},                     /* iq2_xs */
++        {18, QK_K, 2 + QK_K/4 + QK_K/8},                      /* iq3_xxs */
++        {19, QK_K, 2 + QK_K/8 + QK_K/16},                     /* iq1_s */
++        {20,   32, 2 + 16},                                   /* iq4_nl */
++        {21, QK_K, 2 + QK_K/4 + QK_K/8 + QK_K/32 + 4},        /* iq3_s */
++        {22, QK_K, 2 + QK_K/4 + QK_K/16},                     /* iq2_s */
++        {23, QK_K, 2 + 2 + QK_K/2 + QK_K/64},                 /* iq4_xs */
++        {29, QK_K, QK_K/8 + QK_K/16 + QK_K/32},               /* iq1_m */
++        {39,   32, 1 + 16},                                   /* mxfp4 */
++    };
++    for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
++        const gguf_type_info *info = tensor_type(want[i].type);
++        uint64_t bytes = 0;
++        if (!info || info->block_elems != want[i].elems ||
++            info->block_bytes != want[i].bytes ||
++            !tensor_nbytes(want[i].type, 4ull * want[i].elems, &bytes) ||
++            bytes != 4ull * want[i].bytes)
++        {
++            fprintf(stderr, "gguf type %u (%s): table says %u values in %u bytes, ggml %u in %u\n",
++                    want[i].type, info ? info->name : "?", info ? info->block_elems : 0,
++                    info ? info->block_bytes : 0, want[i].elems, want[i].bytes);
++            return false;
++        }
++    }
++    return true;
++}
++
+ static ds4_cursor cursor_at(const ds4_model *m, uint64_t pos) {
+     ds4_cursor c = {
+         .base = m->map,
+diff --git a/tests/ds4_test.c b/tests/ds4_test.c
+index 6d2d44d0914b05af8bc93e34e32d49e8056cb6ec..dbdd382c419a9459cc8329da89587c223ee046d2 100644
+--- a/tests/ds4_test.c
++++ b/tests/ds4_test.c
+@@ -2,6 +2,7 @@
+ #define DS4_SERVER_TEST_NO_MAIN
+ #include <inttypes.h>
+ #include "../ds4_server.c"
++bool ds4_test_gguf_type_sizes(void);
+ #ifndef DS4_NO_GPU
+ #include "../ds4_gpu.h"
+ #include "../ds4_image.h"
+@@ -8220,6 +8221,10 @@ static void test_dspark_verify_depth(void) {
+ }
+ #endif
+ 
++static void test_gguf_type_sizes(void) {
++    TEST_ASSERT(ds4_test_gguf_type_sizes());
++}
++
+ static void test_server_unit_group(void) {
+     ds4_server_unit_tests_run();
+ }
+@@ -8255,6 +8260,7 @@ static const ds4_test_entry test_entries[] = {
+     {"--mtp-verify-depth", "mtp-verify-depth", "MTP speculative verify commits autoregressive-identical tokens at draft depth > 2", test_mtp_verify_depth},
+     {"--dspark-verify-depth", "dspark-verify-depth", "DSpark speculative verify commits autoregressive-identical tokens at draft depth > 2", test_dspark_verify_depth},
+ #endif
++    {"--gguf-types", "gguf-types", "GGUF quant block sizes match ggml's block structs", test_gguf_type_sizes},
+     {"--server", "server", "server parser/rendering/cache unit tests", test_server_unit_group},
+ };
+ 

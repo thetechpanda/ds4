@@ -1,0 +1,467 @@
+diff --git a/ds4_server.c b/ds4_server.c
+index 8e7cfbe9ed833f7d9bea6783e07d2086afc91617..723497f1aa7c5003e0186e7f3779a6685fa583ee 100644
+--- a/ds4_server.c
++++ b/ds4_server.c
+@@ -13802,7 +13802,7 @@ static char *build_qwen_tool_turn_visible_text(const request *r,
+                                                const char *content,
+                                                const tool_calls *calls) {
+     if (!r || !calls || calls->len == 0) return NULL;
+-    if (r->kind != REQ_CHAT || r->image_count != 0) return NULL;
++    if (r->kind != REQ_CHAT) return NULL;
+     if (r->api == API_RESPONSES || r->api == API_ANTHROPIC) return NULL;
+     if (r->model_syntax != SERVER_MODEL_SYNTAX_QWEN) return NULL;
+     if (!r->prompt_text || !r->prompt_text[0]) return NULL;
+@@ -20818,8 +20818,10 @@ static void test_qwen_tool_visible_checkpoint_boundary(void) {
+             TEST_ASSERT(build_qwen_tool_turn_visible_text(
+                 &r, "tool_calls", true, assistant.content, &assistant.calls) == NULL);
+             r.image_count = 1;
+-            TEST_ASSERT(build_qwen_tool_turn_visible_text(
+-                &r, "tool_calls", false, assistant.content, &assistant.calls) == NULL);
++            char *with_image = build_qwen_tool_turn_visible_text(
++                &r, "tool_calls", false, assistant.content, &assistant.calls);
++            TEST_ASSERT(with_image && visible && !strcmp(with_image, visible));
++            free(with_image);
+             r.image_count = 0;
+             r.api = API_RESPONSES;
+             TEST_ASSERT(build_qwen_tool_turn_visible_text(
+@@ -20855,6 +20857,81 @@ static void test_qwen_tool_visible_checkpoint_boundary(void) {
+     }
+ }
+ 
++/* A tool turn with images must arm the same visible frontier as a text
++ * turn. Exercise the builder -> remember -> routing path, not a manually
++ * populated visible checkpoint (which missed the image-count exclusion). */
++static void test_multimodal_tool_visible_checkpoint(void) {
++    const server_model_syntax syntaxes[] = {
++        SERVER_MODEL_SYNTAX_QWEN, SERVER_MODEL_SYNTAX_DEEPSEEK,
++        SERVER_MODEL_SYNTAX_DEEPSEEK41, SERVER_MODEL_SYNTAX_GLM,
++    };
++    for (size_t si = 0; si < sizeof(syntaxes) / sizeof(*syntaxes); si++) {
++        server s = {0};
++        pthread_mutex_init(&s.tool_mu, NULL);
++        server_slot slot = {0};
++        int tokens[] = {1, 2, 3, 4, 5, 6};
++        slot.session = ds4_session_new_test_checkpoint(tokens, 6);
++        ds4_vision_span image = {.token_start = 1,
++            .embedding = {.token_count = 2, .fingerprint = {7}}};
++        ds4_session_set_test_images(slot.session, &image, 1);
++        char markers[1][SERVER_IMAGE_MARKER_BYTES] = {"<image_A>"};
++        request r = {.kind = REQ_CHAT, .api = API_OPENAI,
++            .model_syntax = syntaxes[si], .think_mode = DS4_THINK_HIGH,
++            .image_count = 1, .images = &image, .image_markers = markers};
++        chat_msgs msgs = {0};
++        chat_msg user = {.role = xstrdup("user"),
++                         .content = xstrdup("inspect <image_A>")};
++        chat_msgs_push(&msgs, user);
++        r.prompt_text = render_chat_prompt_text_for_syntax(
++            r.model_syntax, &msgs, NULL, NULL, r.think_mode);
++        chat_msg assistant = {.role = xstrdup("assistant"), .content = xstrdup("")};
++        tool_call call = {.name = xstrdup("bash"), .arguments = xstrdup("{}")};
++        tool_calls_push(&assistant.calls, call);
++        assistant.calls.raw_tool_text = xstrdup(
++            r.model_syntax == SERVER_MODEL_SYNTAX_QWEN
++                ? "\n\n<tool_call>\n<function=bash>\n</function>\n</tool_call>"
++                : r.model_syntax == SERVER_MODEL_SYNTAX_GLM
++                ? "\n<tool_call>bash\n<arg_key>cmd</arg_key><arg_value>ls</arg_value>\n</tool_call>"
++                : "\n\n<｜DSML｜tool_calls>\n<｜DSML｜invoke name=\"bash\">\n</｜DSML｜invoke>\n</｜DSML｜tool_calls>");
++        char *visible = build_tool_turn_visible_text(
++            &r, "tool_calls", false, "", &assistant.calls);
++        TEST_ASSERT(visible != NULL);
++        thinking_live_remember(&s, &slot, visible, &r);
++        TEST_ASSERT(slot.thinking_live.valid);
++        chat_msgs_push(&msgs, assistant);
++        chat_msg result = {.role = xstrdup("tool"), .content = xstrdup("ok")};
++        chat_msgs_push(&msgs, result);
++        /* The next request receives a fresh marker nonce but the same image.
++         * Hidden reasoning in the live tokens is absent from this replay. */
++        free(msgs.v[0].content);
++        msgs.v[0].content = xstrdup("inspect <image_B>");
++        strcpy(markers[0], "<image_B>");
++        job next = {0};
++        next.req = r;
++        next.req.prompt_text = render_chat_prompt_text_for_syntax(
++            r.model_syntax, &msgs, NULL, NULL, r.think_mode);
++        ds4_tokens_push(&next.req.prompt, 999);
++        slot_reuse reuse = slot_probe_reuse_locked(&s, &slot, &next.req);
++        TEST_ASSERT(reuse.kind == REUSE_THINKING_VISIBLE);
++        TEST_ASSERT(reuse.reuse_tokens == 6);
++        TEST_ASSERT(job_slot_score(&s, &slot, &next, -1, 100) == 6);
++        /* Equal marker text must never authenticate different pixels. */
++        image.embedding.fingerprint[0]++;
++        TEST_ASSERT(slot_probe_reuse_locked(&s, &slot, &next.req).kind == REUSE_NONE);
++        image.embedding.fingerprint[0]--;
++        next.req.image_count = 0;
++        TEST_ASSERT(slot_probe_reuse_locked(&s, &slot, &next.req).kind == REUSE_NONE);
++        free(next.req.prompt_text);
++        ds4_tokens_free(&next.req.prompt);
++        free(visible);
++        free(r.prompt_text);
++        chat_msgs_free(&msgs);
++        visible_live_free(&slot.thinking_live);
++        ds4_session_free_test_checkpoint(slot.session);
++        pthread_mutex_destroy(&s.tool_mu);
++    }
++}
++
+ static void test_render_qwen_tool_round_trip(void) {
+     chat_msgs msgs = {0};
+     chat_msg user = {0};
+@@ -27592,6 +27669,8 @@ static void ds4_server_unit_tests_run(void) {
+     test_render_qwen_chat_prompt_text();
+     test_render_qwen_tool_round_trip();
+     test_qwen_tool_visible_checkpoint_boundary();
++    test_multimodal_tool_visible_checkpoint();
++    test_legacy_qwen_tool_visible_boundary();
+     test_qwen_decode_tracker_markers();
+     test_parse_qwen_tool_call_message();
+     test_qwen_literal_tool_end_in_argument();
+diff --git a/tests/test_png_decode.py b/tests/test_png_decode.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..4311b76d90b79de39f39ce01f6e5292d71c5718b
+--- /dev/null
++++ b/tests/test_png_decode.py
+@@ -0,0 +1,132 @@
++"""PNG format coverage without external image libraries.
++
++Run: python3 -m unittest discover -s tests -p test_png_decode.py
++"""
++import ctypes
++import os
++from pathlib import Path
++import shlex
++import struct
++import subprocess
++import tempfile
++import unittest
++import zlib
++
++
++class DecodedImage(ctypes.Structure):
++    _fields_ = [("width", ctypes.c_uint32), ("height", ctypes.c_uint32),
++                ("rgb", ctypes.POINTER(ctypes.c_uint8)),
++                ("fingerprint", ctypes.c_uint8 * 32)]
++
++
++def chunk(kind, data):
++    return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
++
++
++def fixture(width, height, depth, color, interlace, filter_type):
++    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[color]
++    maximum = (1 << depth) - 1
++    pixels = [[[(x * 37 + y * 71 + c * 113) * 251 % (maximum + 1)
++                for c in range(channels)] for x in range(width)] for y in range(height)]
++    palette = bytes(v for i in range(256) for v in (i, 255 - i, i ^ 85))
++    expected = bytearray()
++    for row in pixels:
++        for pixel in row:
++            if color == 3:
++                expected.extend(palette[pixel[0] * 3:pixel[0] * 3 + 3])
++            else:
++                rgb = pixel[:3] if channels >= 3 else pixel[:1] * 3
++                expected.extend(v >> 8 if depth == 16 else v * 255 // maximum for v in rgb)
++    passes = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8),
++              (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)] if interlace else [(0, 0, 1, 1)]
++    raw = bytearray()
++    bpp = max(1, (channels * depth + 7) // 8)
++    for xs, ys, dx, dy in passes:
++        if xs >= width or ys >= height:
++            continue
++        previous = None
++        for y in range(ys, height, dy):
++            samples = [v for x in range(xs, width, dx) for v in pixels[y][x]]
++            if depth == 16:
++                row = b''.join(struct.pack('>H', v) for v in samples)
++            elif depth == 8:
++                row = bytes(samples)
++            else:
++                row = bytearray((len(samples) * depth + 7) // 8)
++                for i, v in enumerate(samples):
++                    row[i * depth // 8] |= v << (8 - depth - i * depth % 8)
++            filtered = bytearray()
++            for i, v in enumerate(row):
++                a = row[i - bpp] if i >= bpp else 0
++                b = previous[i] if previous is not None else 0
++                c = previous[i - bpp] if previous is not None and i >= bpp else 0
++                p = a + b - c
++                paeth = min((a, b, c), key=lambda t: abs(p - t))
++                predictor = (0, a, b, (a + b) // 2, paeth)[filter_type]
++                filtered.append((v - predictor) & 255)
++            raw.append(filter_type)
++            raw.extend(filtered)
++            previous = row
++    header = struct.pack('>IIBBBBB', width, height, depth, color, 0, 0, interlace)
++    encoded = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header)
++    if color == 3:
++        encoded += chunk(b'PLTE', palette[:min(256, maximum + 1) * 3])
++        encoded += chunk(b'tRNS', bytes(range(min(256, maximum + 1))))
++    encoded += chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b'')
++    return encoded, bytes(expected)
++
++
++class PngDecodeTests(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        cls.temp = tempfile.TemporaryDirectory(prefix='ds4-png-test-')
++        cls.addClassCleanup(cls.temp.cleanup)
++        root = Path(__file__).resolve().parents[1]
++        lib = Path(cls.temp.name) / 'image.so'
++        subprocess.run(shlex.split(os.environ.get('CC', 'cc')) +
++                       ['-shared', '-fPIC', '-O2', str(root / 'ds4_image.c'),
++                        '-lm', '-o', str(lib)], check=True)
++        cls.lib = ctypes.CDLL(str(lib))
++        cls.lib.ds4_image_decode_memory.argtypes = [ctypes.POINTER(DecodedImage),
++            ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
++        cls.lib.ds4_image_decode_memory.restype = ctypes.c_int
++        cls.lib.ds4_image_free.argtypes = [ctypes.POINTER(DecodedImage)]
++
++    def decode(self, encoded):
++        image = DecodedImage()
++        error = ctypes.create_string_buffer(256)
++        data = ctypes.create_string_buffer(encoded)
++        try:
++            ok = self.lib.ds4_image_decode_memory(ctypes.byref(image), data,
++                                                 len(encoded), error, len(error))
++            return ok, image.width, image.height, (ctypes.string_at(image.rgb,
++                image.width * image.height * 3) if ok else error.value)
++        finally:
++            self.lib.ds4_image_free(ctypes.byref(image))
++
++    def test_formats_filters_and_small_passes(self):
++        formats = [(0, d) for d in (1, 2, 4, 8, 16)] + [(3, d) for d in (1, 2, 4, 8)]
++        formats += [(c, d) for c in (2, 4, 6) for d in (8, 16)]
++        for color, depth in formats:
++            for interlace in (0, 1):
++                for size in ((1, 1), (1, 9), (9, 1), (3, 5), (17, 13)):
++                    for filter_type in range(5):
++                        with self.subTest(color=color, depth=depth, interlace=interlace,
++                                          size=size, filter=filter_type):
++                            encoded, expected = fixture(*size, depth, color, interlace, filter_type)
++                            self.assertEqual(self.decode(encoded), (1, *size, expected))
++
++    def test_malformed(self):
++        good, _ = fixture(9, 7, 16, 6, 1, 4)
++        bad_crc = bytearray(good)
++        bad_crc[-1] ^= 1
++        for encoded in (good[:-5], bytes(bad_crc)):
++            self.assertEqual(self.decode(encoded)[0], 0)
++        for depth, color, interlace in ((3, 0, 0), (16, 3, 0), (4, 2, 0), (8, 6, 2)):
++            header = struct.pack('>IIBBBBB', 9, 7, depth, color, 0, 0, interlace)
++            encoded = good[:8] + chunk(b'IHDR', header) + good[33:]
++            self.assertEqual(self.decode(encoded)[0], 0)
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/third_party/iris/png.h b/third_party/iris/png.h
+index f82747fcc3a6038b4ee3fa0bde7585c0e6f8a4b3..c2f5b0bcdfaefd74654e5446698a7c16ac2af079 100644
+--- a/third_party/iris/png.h
++++ b/third_party/iris/png.h
+@@ -712,36 +712,35 @@ fail:
+ static int png_abs(int x) { return x < 0 ? -x : x; }
+ 
+ static int png_unfilter_row(uint8_t *row, const uint8_t *prev_row,
+-                            int filter, int width, int channels) {
+-    int bpp = channels;
++                            int filter, size_t row_bytes, int bpp) {
+ 
+     switch (filter) {
+         case 0:  /* None */
+             break;
+         case 1:  /* Sub */
+-            for (int i = bpp; i < width * channels; i++) {
++            for (size_t i = (size_t)bpp; i < row_bytes; i++) {
+                 row[i] = row[i] + row[i - bpp];
+             }
+             break;
+         case 2:  /* Up */
+             if (prev_row) {
+-                for (int i = 0; i < width * channels; i++) {
++                for (size_t i = 0; i < row_bytes; i++) {
+                     row[i] = row[i] + prev_row[i];
+                 }
+             }
+             break;
+         case 3:  /* Average */
+-            for (int i = 0; i < width * channels; i++) {
+-                int a = (i >= bpp) ? row[i - bpp] : 0;
++            for (size_t i = 0; i < row_bytes; i++) {
++                int a = (i >= (size_t)bpp) ? row[i - bpp] : 0;
+                 int b = prev_row ? prev_row[i] : 0;
+                 row[i] = row[i] + (a + b) / 2;
+             }
+             break;
+         case 4:  /* Paeth */
+-            for (int i = 0; i < width * channels; i++) {
+-                int a = (i >= bpp) ? row[i - bpp] : 0;
++            for (size_t i = 0; i < row_bytes; i++) {
++                int a = (i >= (size_t)bpp) ? row[i - bpp] : 0;
+                 int b = prev_row ? prev_row[i] : 0;
+-                int c = (prev_row && i >= bpp) ? prev_row[i - bpp] : 0;
++                int c = (prev_row && i >= (size_t)bpp) ? prev_row[i - bpp] : 0;
+                 int p = a + b - c;
+                 int pa = png_abs(p - a);
+                 int pb = png_abs(p - b);
+@@ -774,7 +773,7 @@ png_image *png_load_mem(const uint8_t *data, size_t len) {
+     if (memcmp(data, expected, 8) != 0) return NULL;
+ 
+     int width = 0, height = 0, color_type = -1, bit_depth = 0;
+-    int source_channels = 0;
++    int source_channels = 0, interlace = 0;
+     int seen_ihdr = 0, seen_idat = 0, seen_iend = 0;
+     uint8_t *idat_data = NULL;
+     size_t idat_len = 0;
+@@ -811,9 +810,10 @@ png_image *png_load_mem(const uint8_t *data, size_t len) {
+             }
+             bit_depth = chunk_data[8];
+             if (chunk_data[10] != 0 || chunk_data[11] != 0 ||
+-                chunk_data[12] != 0) {
++                chunk_data[12] > 1) {
+                 goto fail;
+             }
++            interlace = chunk_data[12];
+             width = (int)parsed_width;
+             height = (int)parsed_height;
+             color_type = chunk_data[9];
+@@ -828,7 +828,9 @@ png_image *png_load_mem(const uint8_t *data, size_t len) {
+             if (color_type == 3) {
+                 if (bit_depth != 1 && bit_depth != 2 &&
+                     bit_depth != 4 && bit_depth != 8) goto fail;
+-            } else if (bit_depth != 8) {
++            } else if (bit_depth != 8 && bit_depth != 16 &&
++                       !(color_type == 0 && (bit_depth == 1 ||
++                         bit_depth == 2 || bit_depth == 4))) {
+                 goto fail;
+             }
+             seen_ihdr = 1;
+@@ -882,64 +884,86 @@ png_image *png_load_mem(const uint8_t *data, size_t len) {
+         default: goto fail;
+     }
+ 
+-    /* Decompress */
+-    size_t row_payload = color_type == 3
+-        ? ((size_t)width * (size_t)bit_depth + 7) / 8
+-        : (size_t)width * (size_t)source_channels;
+-    size_t row_bytes = 1 + row_payload;
+-    if ((size_t)height > SIZE_MAX / row_bytes) goto fail;
+-    size_t raw_len = (size_t)height * row_bytes;
++    /* Adam7 passes use the same filtering and sample unpacking as a plain
++     * image. Each pass starts with no previous row; empty passes have no data. */
++    static const int x_start[7] = {0, 4, 0, 2, 0, 1, 0};
++    static const int y_start[7] = {0, 0, 4, 0, 2, 0, 1};
++    static const int x_step[7] = {8, 8, 4, 4, 2, 2, 1};
++    static const int y_step[7] = {8, 8, 8, 4, 4, 2, 2};
++    int passes = interlace ? 7 : 1;
++    size_t pass_width[7], pass_height[7], row_payload[7];
++    size_t raw_len = 0;
++    int bits_per_pixel = source_channels * bit_depth;
++    int filter_bpp = (bits_per_pixel + 7) / 8;
++    for (int p = 0; p < passes; p++) {
++        int xs = interlace ? x_start[p] : 0;
++        int ys = interlace ? y_start[p] : 0;
++        int dx = interlace ? x_step[p] : 1;
++        int dy = interlace ? y_step[p] : 1;
++        pass_width[p] = width > xs ? (size_t)(width - xs + dx - 1) / dx : 0;
++        pass_height[p] = height > ys ? (size_t)(height - ys + dy - 1) / dy : 0;
++        row_payload[p] = (pass_width[p] * bits_per_pixel + 7) / 8;
++        if (!pass_width[p] || !pass_height[p]) continue;
++        if (pass_height[p] > (SIZE_MAX - raw_len) / (1 + row_payload[p])) goto fail;
++        raw_len += pass_height[p] * (1 + row_payload[p]);
++    }
+     uint8_t *raw = png_inflate_zlib(idat_data, idat_len, raw_len);
+     free(idat_data);
+     idat_data = NULL;
+-
+     if (!raw) return NULL;
+ 
+-    /* Create image and apply filters */
+     png_image *img = png_create(width, height, channels);
+     if (!img) {
+         free(raw);
+         return NULL;
+     }
+ 
+-    uint8_t *prev_row = NULL;
+-
+-    for (int y = 0; y < height; y++) {
+-        uint8_t *row_data = raw + (size_t)y * row_bytes;
+-        int filter = row_data[0];
+-        uint8_t *row = row_data + 1;
+-
+-        int filter_width = color_type == 3 ? (int)row_payload : width;
+-        int filter_channels = color_type == 3 ? 1 : source_channels;
+-        if (!png_unfilter_row(row, prev_row, filter,
+-                              filter_width, filter_channels)) {
+-            png_free(img);
+-            free(raw);
+-            return NULL;
+-        }
+-
+-        uint8_t *dst = img->data + (size_t)y * (size_t)width * (size_t)channels;
+-        if (color_type == 3) {
+-            for (int x = 0; x < width; x++) {
+-                size_t bit = (size_t)x * (size_t)bit_depth;
+-                unsigned shift = 8u - (unsigned)bit_depth -
+-                                 (unsigned)(bit & 7u);
+-                size_t index = (row[bit >> 3] >> shift) &
+-                               ((1u << bit_depth) - 1u);
+-                if (index >= palette_entries) {
+-                    png_free(img);
+-                    free(raw);
+-                    return NULL;
++    size_t offset = 0;
++    for (int p = 0; p < passes; p++) {
++        if (!pass_width[p] || !pass_height[p]) continue;
++        uint8_t *prev_row = NULL;
++        for (size_t y = 0; y < pass_height[p]; y++) {
++            int filter = raw[offset];
++            uint8_t *row = raw + offset + 1;
++            offset += 1 + row_payload[p];
++            if (!png_unfilter_row(row, prev_row, filter, row_payload[p], filter_bpp)) {
++                png_free(img);
++                free(raw);
++                return NULL;
++            }
++            size_t oy = interlace ? y_start[p] + y * y_step[p] : y;
++            if (!interlace && bit_depth == 8 && color_type != 3) {
++                memcpy(img->data + oy * width * channels, row, row_payload[p]);
++                prev_row = row;
++                continue;
++            }
++            for (size_t x = 0; x < pass_width[p]; x++) {
++                size_t ox = interlace ? x_start[p] + x * x_step[p] : x;
++                uint8_t *dst = img->data + (oy * width + ox) * channels;
++                if (color_type == 3 || bit_depth < 8) {
++                    size_t bit = x * bit_depth;
++                    unsigned shift = 8u - (unsigned)bit_depth - (unsigned)(bit & 7u);
++                    unsigned sample = (row[bit >> 3] >> shift) & ((1u << bit_depth) - 1u);
++                    if (color_type == 3) {
++                        if (sample >= palette_entries) {
++                            png_free(img);
++                            free(raw);
++                            return NULL;
++                        }
++                        memcpy(dst, palette + sample * 3, 3);
++                        if (channels == 4) dst[3] = palette_alpha[sample];
++                    } else {
++                        dst[0] = (uint8_t)(sample * 255u / ((1u << bit_depth) - 1u));
++                    }
++                } else {
++                    /* The public image representation is 8-bit. Strip the
++                     * low byte of 16-bit samples after byte-wise unfiltering. */
++                    for (int c = 0; c < channels; c++)
++                        dst[c] = row[(x * channels + c) * (bit_depth / 8)];
+                 }
+-                dst[(size_t)x * channels + 0] = palette[index * 3 + 0];
+-                dst[(size_t)x * channels + 1] = palette[index * 3 + 1];
+-                dst[(size_t)x * channels + 2] = palette[index * 3 + 2];
+-                if (channels == 4) dst[(size_t)x * 4 + 3] = palette_alpha[index];
+             }
+-        } else {
+-            memcpy(dst, row, (size_t)width * (size_t)channels);
++            prev_row = row;
+         }
+-        prev_row = row;
+     }
+ 
+     free(raw);

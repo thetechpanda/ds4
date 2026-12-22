@@ -1,0 +1,932 @@
+diff --git a/Makefile b/Makefile
+index 5119a848ddafe189327c02c55e716fd87c4c1509..c96f080deb4717308d39e6bd2cffe0d720f0322b 100644
+--- a/Makefile
++++ b/Makefile
+@@ -25,7 +25,8 @@ DS4_DSPARK_MODEL ?= $(DS4_TEST_MODEL)
+ DS4_DSPARK_SUPPORT ?= gguf/DeepSeek-V4-Flash-DSpark-support-0731.gguf
+ 
+ ifeq ($(UNAME_S),Darwin)
+-METAL_LDLIBS := $(LDLIBS) -framework Foundation -framework Metal
++LDLIBS += -framework Foundation -framework ImageIO -framework CoreGraphics -framework CoreFoundation
++METAL_LDLIBS := $(LDLIBS) -framework Metal
+ CORE_OBJS = ds4.o ds4_image.o ds4_distributed.o ds4_tp.o ds4_ssd.o ds4_metal.o ds4_layer_pack.o ds4_engram.o
+ CPU_CORE_OBJS = ds4_cpu.o ds4_image.o ds4_distributed.o ds4_tp.o ds4_ssd.o ds4_layer_pack.o
+ else
+@@ -975,10 +976,10 @@ ds4_web.o: ds4_web.c ds4_web.h
+ ds4_kvstore.o: ds4_kvstore.c ds4_kvstore.h ds4.h ds4_ssd.h
+ 	$(CC) $(CFLAGS) -c -o $@ ds4_kvstore.c
+ 
+-ds4_test.o: tests/ds4_test.c ds4_server.c ds4.h ds4_image.h ds4_ssd.h ds4_distributed.h ds4_help.h ds4_kvstore.h rax.h ds4_prompt_prefix.h ds4_json.h
++ds4_test.o: tests/ds4_test.c tests/vocab_fixture.h ds4_server.c ds4.h ds4_image.h ds4_ssd.h ds4_distributed.h ds4_help.h ds4_kvstore.h rax.h ds4_prompt_prefix.h ds4_json.h
+ 	$(CC) $(CFLAGS) -Wno-unused-function -c -o $@ tests/ds4_test.c
+ 
+-ds4_agent_test.o: tests/ds4_agent_test.c ds4_agent.c ds4.h ds4_ssd.h ds4_distributed.h ds4_tp.h ds4_help.h ds4_prompt_prefix.h ds4_kvstore.h ds4_web.h linenoise.h ds4_json.h
++ds4_agent_test.o: tests/ds4_agent_test.c tests/vocab_fixture.h ds4_agent.c ds4.h ds4_ssd.h ds4_distributed.h ds4_tp.h ds4_help.h ds4_prompt_prefix.h ds4_kvstore.h ds4_web.h linenoise.h ds4_json.h
+ 	$(CC) $(CFLAGS) -Wno-unused-function -c -o $@ tests/ds4_agent_test.c
+ 
+ tests/cuda_long_context_smoke.o: tests/cuda_long_context_smoke.c ds4_gpu.h
+diff --git a/ds4.c b/ds4.c
+index 7eef9673dd4cee7d0fbaa641abe8963152e98b9c..f20c0c5773b6299684e0f92a83a60cf3cfeecef4 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -1196,11 +1196,7 @@ static bool ds4_m5_is_moe(uint32_t il) {
+     return ds4_model_is_mistral5() && il < g_ds4_m5.n_blocks && g_ds4_m5.block[il].ffn == 'E';
+ }
+ 
+-#if defined(__GNUC__) || defined(__clang__)
+-#define DS4_MAYBE_UNUSED __attribute__((unused))
+-#else
+-#define DS4_MAYBE_UNUSED
+-#endif
++/* DS4_MAYBE_UNUSED is defined below, beside its first user. */
+ 
+ /* A query needs sparse selection only after its complete four-token blocks
+  * exceed the budget. Share this boundary between query preparation and its
+@@ -1431,6 +1427,11 @@ static ds4_context_memory mistral5_context_memory_estimate(ds4_backend backend,
+ 
+ static int g_ds4_lock_fd = -1;
+ 
++#if defined(__GNUC__) || defined(__clang__)
++#define DS4_MAYBE_UNUSED __attribute__((unused))
++#else
++#define DS4_MAYBE_UNUSED
++#endif
+ 
+ /* Preparing the draft history costs prefill time. With streamed experts,
+  * a better draft can also save disk reads during generation. */
+@@ -42366,7 +42367,6 @@ typedef struct {
+     ds4_gpu_tensor *previous_kv[4], *previous_score[4];
+     ds4_gpu_tensor *verify_previous_kv[4], *verify_previous_score[4];
+     bool verify_prefix;
+-    bool score_selected_blocks;
+     ds4_gpu_tensor *engram_q_norm[2], *engram_k_norm[2];
+     ds41_prefill_row batch, *rows_view;
+     ds41_prefill_row carry;
+@@ -44817,13 +44817,6 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
+ #endif
+     g->tp_gate_fused = g->tp_world == 2 && !ds41_tp_gate_expand_off() &&
+         !getenv("DS4_METAL_DISABLE_V41_TP_SHARED_OWNER");
+-#ifdef __APPLE__
+-    /* Only a single-token layer sweep owns layer 20's block IDs until the
+-     * last reindex. Interleaved prefill and verifier rows share that scratch. */
+-    g->score_selected_blocks = g->tp_world == 1 &&
+-        !getenv("DS4_V41_DISABLE_CANDIDATE_SCORING") &&
+-        !getenv("DS4_METAL_DISABLE_V41_SCORE_ROWS4");
+-#endif
+     for (uint32_t il = 0; ok && il < DS4_N_LAYER; il++) {
+         const ds4_layer_weights *l = &w->layer[il];
+         if (layer_resident)
+@@ -44871,10 +44864,11 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
+     g->rope_tab_pos = 0;
+     g->tp_gate_fused = false;
+     for (uint32_t i = 0; i < 2; i++)
+-        if (rows[i]) ds4_engram_read_batch_finish(rows[i]);   /* a failure before layer 1 */
++        if (rows[i]) ds4_engram_read_batch_finish(rows[i]);   /* a failure before its layer */
+     if (ds4_gpu_commands_active() && !ds4_gpu_end_commands()) ok = false;
+     if (layer_resident && !metal_graph_stream_map_decode_static_all(m, w)) ok = false;
+     if (g->tp_world == 2 && ds4_gpu_tp_failed()) ok = false;
++    /* The queued head is already encoded: only read it back. */
+     if (ok && logits) ok = queued_head ?
+         ds4_gpu_tensor_read(g->logits, 0, logits, (uint64_t)DS4_N_VOCAB * sizeof(float)) != 0 :
+         ds41_graph_logits(g, m, w, logits);
+@@ -47784,8 +47778,8 @@ static bool special_token_at(const ds4_vocab *vocab, const char *p, int *token,
+     /* Match only this vocabulary's control tokens. In particular a code
+      * example containing <think> is ordinary text for Tekken. */
+     if (ds4_model_is_mistral5()) {
+-        if (*p != '[' && *p != '<') return false;
+-        const char close = *p == '[' ? ']' : '>';
++        if (c != '[' && c != '<') return false;
++        const char close = c == '[' ? ']' : '>';
+         size_t n = 1;
+         while (n < 32 && p[n] && p[n] != close) n++;
+         if (n == 32 || p[n] != close) return false;
+@@ -63033,7 +63027,6 @@ static bool qwen4_graph_moe_impl(ds4_qwen4_gpu_graph *g, const ds4_model *m, con
+         qwen4_graph_dense_ok(l->ffn_gate_shexp) && qwen4_graph_dense_ok(l->ffn_up_shexp) &&
+         qwen4_graph_dense_ok(l->ffn_down_shexp);
+ #ifdef DS4_HAS_QWEN4_METAL
+-    /* The shared expert uses the same matrix shape regardless of where routed weights live. */
+     const bool shared_dense = T > 8u &&
+         qwen4_graph_dense_ok(l->ffn_gate_shexp) && qwen4_graph_dense_ok(l->ffn_up_shexp) &&
+         qwen4_graph_dense_ok(l->ffn_down_shexp);
+@@ -68057,10 +68050,6 @@ static int qwen4_session_load_payload(ds4_session *s, FILE *fp, const uint32_t *
+         payload_set_err(err, errlen, "KV checkpoint predictor prefix or pending row is invalid");
+         rc = 1;
+     }
+-    if (!rc && *remaining != qwen4_payload_tensor_bytes(rows, mtp_rows, tail != 0) - 2u * sizeof(uint32_t)) {
+-        payload_set_err(err, errlen, "Qwen3.8 checkpoint tensor lengths do not match its layout");
+-        rc = 1;
+-    }
+     uint8_t *buf = xmalloc(DS4_SESSION_IO_CHUNK);
+     if (!rc && tail) rc = payload_read_tensor_span(fp, g->mtp_tail_R, 0,
+         (uint64_t)DS4_N_EMBD * DS4_N_HC * sizeof(float), buf, DS4_SESSION_IO_CHUNK, remaining, err, errlen);
+@@ -68114,9 +68103,7 @@ static int qwen4_session_load_payload(ds4_session *s, FILE *fp, const uint32_t *
+         return 1;
+     }
+     g->pos = rows;
+-    /* V2 lacks the pending trunk row. An MTP-enabled session rebuilds its
+-     * predictor on first use, just as it does for a plain V3 checkpoint. */
+-    g->mtp_pos = legacy ? 0u : mtp_rows;
++    g->mtp_pos = mtp_rows;
+     g->mtp_tail_valid = tail != 0;
+     g->mtp_tail_pos = rows ? rows - 1u : 0u;
+     g->mtp_tail_cached = false;
+@@ -85694,7 +85681,6 @@ bool ds4_session_vision_prefix_matches(
+         const ds4_vision_span *images,
+         size_t                 image_count) {
+     if (!s || (image_count != 0 && !images)) return false;
+-    if (!s->checkpoint_valid) return false;
+     if (s->checkpoint_image_count > image_count) return false;
+     for (size_t i = 0; i < s->checkpoint_image_count; i++) {
+         const ds4_vision_identity *old = &s->checkpoint_images[i];
+diff --git a/ds4_agent.c b/ds4_agent.c
+index fb901c76301ac0b4355d6dcbdf7a10b4f48e88fa..9ccdf32d1734eec613061ba1a25a0e170574d1db 100644
+--- a/ds4_agent.c
++++ b/ds4_agent.c
+@@ -1707,8 +1707,10 @@ static void agent_worker_maybe_append_system_prompt_reminder(agent_worker *w) {
+     agent_publish_system_status(w, "Re-injecting system prompt reminder...");
+     agent_trace(w, "system prompt reminder injected at transcript=%d",
+                 w->transcript.len);
++    /* Qwen and Mistral 5 take the reminder as plain system content; GLM's
++     * reminder is control text, tokenized as a rendered chat below. */
+     if (ds4_engine_is_mistral5(w->engine) ||
+-        agent_syntax_is_xml_tool_call(agent_tool_syntax_for_engine(w->engine))) {
++        agent_tool_syntax_for_engine(w->engine) == AGENT_TOOL_SYNTAX_QWEN) {
+         ds4_chat_append_message(w->engine, &w->transcript, "system", reminder);
+     } else {
+         ds4_tokenize_rendered_chat(w->engine, reminder, &w->transcript);
+diff --git a/ds4_image.c b/ds4_image.c
+index 1f639c7ba6d3e25c616e3235971831f419ad8fa2..719c720b66d4c3e589ed065ed018f151e93713c0 100644
+--- a/ds4_image.c
++++ b/ds4_image.c
+@@ -462,8 +462,6 @@ static void *ds4_resize_bicubic_rows(void *context) {
+             }
+         }
+     }
+-    return NULL;
+-}
+ 
+ static void ds4_resize_rgb_bicubic(
+         const uint8_t *src,
+diff --git a/ds4_server.c b/ds4_server.c
+index a6433e7b5df3f985afde45f7923e035e7ffa99a2..ad335c2e113a9bde6462945e9b9dc654b496ef78 100644
+--- a/ds4_server.c
++++ b/ds4_server.c
+@@ -4602,8 +4602,6 @@ static bool parse_anthropic_request(ds4_engine *e, server *s, const char *body,
+         return false;
+     }
+     kv_cache_restore_tool_memory_for_messages(s, &msgs);
+-    tool_memory_attach_to_messages(s, &msgs, &r->tool_replay);
+-    anthropic_prepare_live_continuation(s, r, &msgs);
+     const char *active_tool_schemas = r->has_tools ? tool_schemas : NULL;
+     r->prompt_preserves_reasoning =
+         chat_history_uses_tool_context(&msgs, active_tool_schemas);
+@@ -5619,7 +5617,6 @@ static bool parse_responses_request(ds4_engine *e, server *s, const char *body,
+     tool_memory_attach_to_messages(s, &msgs, &r->tool_replay);
+     r->prompt_preserves_reasoning =
+         chat_history_uses_tool_context(&msgs, active_tool_schemas);
+-    responses_prepare_live_continuation(s, r, &msgs);
+     render_request_chat(e, r, &msgs, active_tool_schemas);
+     if (!request_tokenize_multimodal_prompt(e, s, r, &msgs, err, errlen)) {
+         chat_msgs_free(&msgs);
+@@ -10135,7 +10132,7 @@ typedef struct {
+ static char *visible_prompt_key(const request *req, const char *text,
+                                  visible_image_key *images) {
+     memset(images, 0, sizeof(*images));
+-    if (!req || !text || req->image_count > SERVER_MAX_IMAGES ||
++    if (!req || !text || req->image_count > DS4_VISION_HARD_LIMIT ||
+         (req->image_count && !req->image_markers)) return NULL;
+     char *key = xstrdup(text);
+     const char *cursor = text;
+@@ -11671,8 +11668,8 @@ static bool build_live_prompt_suffix(server *s, server_slot *slot,
+                                       const request *req, const char *suffix,
+                                       ds4_tokens *out) {
+     const ds4_tokens *live = ds4_session_tokens(slot->session);
+-    if (!live || !suffix || req->image_count > SERVER_MAX_IMAGES) return false;
+-    ds4_vision_span spans[SERVER_MAX_IMAGES];
++    if (!live || !suffix || req->image_count > DS4_VISION_HARD_LIMIT) return false;
++    ds4_vision_span spans[DS4_VISION_HARD_LIMIT];
+     size_t old_count = req->image_count;
+     for (size_t i = 0; i < req->image_count; i++) {
+         if (!req->image_markers) return false;
+diff --git a/metal/argsort.metal b/metal/argsort.metal
+index 0076d4154bdaeaa45b49679d20f9dde0fac92f1e..72efbe0f1dd76729bf44f95e840e0fbaa17d5867 100644
+--- a/metal/argsort.metal
++++ b/metal/argsort.metal
+@@ -320,9 +320,6 @@ kernel void kernel_argsort_merge_f32_i32(
+ template [[host_name("kernel_argsort_merge_f32_i32_desc")]] kernel argsort_merge_t kernel_argsort_merge_f32_i32<DS4_SORT_ORDER_DESC>;
+ template [[host_name("kernel_argsort_merge_f32_i32_desc_causal")]] kernel argsort_merge_t kernel_argsort_merge_f32_i32<DS4_SORT_ORDER_DESC, true>;
+ template [[host_name("kernel_argsort_merge_f32_i32_desc_causal_prefix")]] kernel argsort_merge_t kernel_argsort_merge_f32_i32<DS4_SORT_ORDER_DESC, true, true>;
+-// The decode merge (one row, k = 512) keeps only the ordered top 512 of every merged pair: the same comparisons and
+-// tie order on NaN-free rows.
+-template [[host_name("kernel_argsort_merge_f32_i32_desc_prefix")]] kernel argsort_merge_t kernel_argsort_merge_f32_i32<DS4_SORT_ORDER_DESC, false, true>;
+ 
+ // The same merge with both runs and their scores staged in threadgroup memory first (at most 512 threads, 8 KB).
+ kernel void kernel_argsort_merge_f32_i32_desc_prefix_staged(
+@@ -579,7 +576,6 @@ static inline uint3 ds4_topk_prefix(device atomic_uint *hist, uint parity, uint
+         const uint2 r = ds4_topk_scan(hist + 3u * DS4_TOPK_BINS, 1024u, k, scratch, tid, lane, simd);
+         prefix = (prefix << 10) | r.x; k -= r.y; above += r.y;
+     }
+-    return uint3(prefix, k, above);
+ }
+ 
+ kernel void kernel_topk_select_zero(
+diff --git a/metal/dense.metal b/metal/dense.metal
+index 5a8741ddf18474e5e857415e3079bfa74519e4d2..29fbf70c71db83fbab0d8eaf801ea5afdf3ca115 100644
+--- a/metal/dense.metal
++++ b/metal/dense.metal
+@@ -275,12 +275,6 @@ static inline void helper_mv_reduce_and_write_rope(
+     threadgroup float * shmem_f32[NR0];
+ 
+     for (short row = 0; row < NR0; ++row) {
+-        shmem_f32[row] = (threadgroup float *) shmem + NW*row;
+-
+-        if (sgitg == 0) {
+-            shmem_f32[row][tiisg] = 0.0f;
+-        }
+-
+         sumf[row] = simd_sum(sumf[row]);
+     }
+ 
+@@ -402,13 +396,7 @@ void kernel_mul_mv_q8_0_f32_rope_impl(
+         threadgroup  char * shmem,
+         uint3  tgpig,
+         ushort tiisg,
+-        ushort sgitg,
+-        constant ds4_metal_args_mv_rope * rope,
+-        constant ds4_metal_args_mv_hc_expand4 * hc = nullptr,
+-        device const float * hc_add = nullptr,
+-        device const float * hc_residual = nullptr,
+-        device const float * hc_post = nullptr,
+-        device const float * hc_comb = nullptr) {
++        ushort sgitg) {
+     const short NSG = FC_mul_mv_nsg;
+ 
+     constexpr short NW = N_SIMDWIDTH;
+diff --git a/metal/dsv4_misc.metal b/metal/dsv4_misc.metal
+index 5b9ea55e1987ffd5c781bd9adf1f30588a86a06b..38ff6b7ac426130b667bf5f01929c0d451dc83c0 100644
+--- a/metal/dsv4_misc.metal
++++ b/metal/dsv4_misc.metal
+@@ -4475,25 +4475,7 @@ kernel void kernel_glm_attention_indexed_batch_group2(
+     }
+ }
+ 
+-/* Sparse queries reuse the same compact RoPE rows across tokens and heads. */
+-kernel void kernel_glm_prepare_indexed_rope(
+-        constant ds4_metal_args_glm_attention_indexed_batch &args,
+-        device const char *rope,
+-        device float2 *rotated,
+-        uint idx [[thread_position_in_grid]]) {
+-    const uint row = idx / 32u;
+-    if (row >= args.cache_cap) return;
+-    const uint r = 2u * (idx % 32u);
+-    float corr_dims[2] = {0.0f, 0.0f};
+-    if (args.qk_rope != 0u && args.ext_factor != 0.0f)
+-        glm_rope_yarn_corr_dims((int)args.qk_rope, (int)args.n_ctx_orig,
+-                args.freq_base, args.beta_fast, args.beta_slow, corr_dims);
+-    rotated[idx] = glm_cache_load_rotated_rope_pair_f16_only(rope,
+-            (uint64_t)row * args.qk_rope, r, row, args.qk_rope, args.freq_base,
+-            args.freq_scale, args.ext_factor, args.attn_factor, corr_dims[0], corr_dims[1]);
+-}
+-
+-template <bool assume_valid_rows, bool assume_valid_heads, bool rotated = false>
++template <bool assume_valid_rows, bool assume_valid_heads>
+ static inline void glm_attention_indexed_batch_lora_group8_vec_body(
+         constant ds4_metal_args_glm_attention_indexed_batch & args,
+         device const char *q,
+@@ -4737,10 +4719,6 @@ template [[host_name("kernel_glm_attention_indexed_batch_lora_group8_vec_valid_f
+ kernel glm_attention_indexed_batch_lora_group8_vec_t
+ kernel_glm_attention_indexed_batch_lora_group8_vec_impl<true, true>;
+ 
+-template [[host_name("kernel_glm_attention_indexed_batch_lora_group8_vec_valid_rotated")]]
+-kernel glm_attention_indexed_batch_lora_group8_vec_t
+-kernel_glm_attention_indexed_batch_lora_group8_vec_impl<true, true, false, true>;
+-
+ template [[host_name("kernel_glm_attention_indexed_batch_lora_group8_vec_prefix_fullheads")]]
+ kernel glm_attention_indexed_batch_lora_group8_vec_t
+ kernel_glm_attention_indexed_batch_lora_group8_vec_impl<false, true, true>;
+diff --git a/metal/qwen4.metal b/metal/qwen4.metal
+index 99389f43e3a1ea35001d45f6398a2d78b5275e0c..c2374d2fe0a385b985482ed86197475f65ea66fe 100644
+--- a/metal/qwen4.metal
++++ b/metal/qwen4.metal
+@@ -3062,80 +3062,6 @@ kernel void kernel_qwen4_moe_mid(
+     }
+ }
+ 
+-/* IQ2_XXS routed gate/up rows: qwen4_row_dot's type-16 lane map and
+- * per-lane accumulation order, with the grid and sign tables staged in
+- * threadgroup memory; lanes index them divergently, which serializes in the
+- * constant address space.  The shared slot keeps the generic row dot. */
+-static inline float qwen4_iq2xxs_row_dot_tg(device const char *row, device const float *x, uint in_dim,
+-                                            ushort tiisg, threadgroup const uint64_t *sgrid,
+-                                            threadgroup const uchar *ssigns) {
+-    float acc = 0.0f;
+-    const uint nb = in_dim / 256;
+-    const uint ib32 = tiisg / 4, j = tiisg % 4;
+-    for (uint ib = 0; ib < nb; ib++) {
+-        device const uchar *blk = (device const uchar *)(row + (uint64_t)ib * 66);
+-        const float d = (float)(*(device const half *)blk);
+-        device const ushort *q2 = (device const ushort *)(blk + 2) + 4 * ib32;
+-        const uint aux_g = (uint)q2[0] | ((uint)q2[1] << 16);
+-        const uint aux_s = (uint)q2[2] | ((uint)q2[3] << 16);
+-        const float dl = d * (0.5f + (float)(aux_s >> 28)) * 0.25f;
+-        threadgroup const uchar *grid = (threadgroup const uchar *)(sgrid + ((aux_g >> (8 * j)) & 0xFFu));
+-        const uint signs = ssigns[(aux_s >> (7 * j)) & 127u];
+-        device const float *y = x + ib * 256 + ib32 * 32 + j * 8;
+-        float part = 0.0f;
+-        for (uint i = 0; i < 8; i++) part += (float)grid[i] * ((signs >> i) & 1u ? -y[i] : y[i]);
+-        acc += dl * part;
+-    }
+-    return simd_sum(acc);
+-}
+-
+-kernel void kernel_qwen4_moe_mid_iq2xxs(
+-        constant ds4_metal_args_qwen4_moe & args,
+-        device const char    *gate_base,
+-        device const char    *up_base,
+-        device const int32_t *selected,
+-        device const float   *x,
+-        device float         *mid,
+-        device const char    *sh_gate,
+-        device const char    *sh_up,
+-        uint3 tgpig [[threadgroup_position_in_grid]],
+-        ushort tiisg [[thread_index_in_simdgroup]],
+-        ushort sgitg [[simdgroup_index_in_threadgroup]],
+-        ushort3 ntg [[threads_per_threadgroup]]) {
+-    threadgroup uint64_t sgrid[256];
+-    threadgroup uchar ssigns[128];
+-    const uint slot = tgpig.y;
+-    const uint tok = tgpig.z;
+-    const uint n_out = args.n_slots + args.has_shared;
+-    if (slot >= n_out || tok >= args.n_tokens) return;
+-    const uint nr = is_function_constant_defined(qwen4_mv_rows) ? qwen4_mv_rows : 2u;
+-    const uint dim = is_function_constant_defined(qwen4_mv_dim) ? qwen4_mv_dim : args.in_dim;
+-    const uint st = is_function_constant_defined(qwen4_mv_shared_type) ? qwen4_mv_shared_type : args.shared_type;
+-    const uint row0 = (tgpig.x * (ntg.x / 32u) + (uint)sgitg) * nr;
+-    device const float *xt = x + (uint64_t)tok * args.in_dim;
+-    if (slot == args.n_slots) {
+-        for (uint r = row0; r < row0 + nr && r < args.out_rows; r++) {
+-            const uint64_t off = (uint64_t)r * args.shared_row_bytes;
+-            const float g = qwen4_row_dot(sh_gate + off, xt, st, dim, tiisg);
+-            const float u = qwen4_row_dot(sh_up + off, xt, st, dim, tiisg);
+-            if (tiisg == 0) mid[((uint64_t)tok * n_out + slot) * args.out_rows + r] = qwen4_silu(g) * u;
+-        }
+-        return;
+-    }
+-    for (uint i = (uint)sgitg * 32u + tiisg; i < 256u; i += ntg.x) {
+-        sgrid[i] = ds4_metal_iq2xxs_grid[i];
+-        if (i < 128u) ssigns[i] = ds4_metal_ksigns_iq2xs[i];
+-    }
+-    threadgroup_barrier(mem_flags::mem_threadgroup);
+-    const uint64_t ebase = (uint64_t)(uint)selected[(uint64_t)tok * args.n_slots + slot] * args.expert_bytes;
+-    for (uint r = row0; r < row0 + nr && r < args.out_rows; r++) {
+-        const uint64_t off = ebase + (uint64_t)r * args.row_bytes;
+-        const float g = qwen4_iq2xxs_row_dot_tg(gate_base + off, xt, dim, tiisg, sgrid, ssigns);
+-        const float u = qwen4_iq2xxs_row_dot_tg(up_base + off, xt, dim, tiisg, sgrid, ssigns);
+-        if (tiisg == 0) mid[((uint64_t)tok * n_out + slot) * args.out_rows + r] = qwen4_silu(g) * u;
+-    }
+-}
+-
+ /* IQ2XXS gate/up input reuse, one or two rows per SIMD group. Each lane
+  * keeps the generic dot's eight-value part and ordered dl * part additions;
+  * only independent rows and projections share the activation loads. */
+@@ -3521,57 +3447,6 @@ kernel void kernel_qwen4_moe_down(
+     }
+ }
+ 
+-/* Single-token routed down rows with the weighted reduce folded in.  A
+- * threadgroup holds one simdgroup per slot (the shared expert last) over the
+- * same few output rows; each computes kernel_qwen4_moe_down's row dot, then
+- * one thread per row combines the slots exactly as kernel_qwen4_moe_reduce
+- * does and applies the hyper-connection update. */
+-#define QWEN4_DOWN_REDUCE_ROWS 4
+-kernel void kernel_qwen4_moe_down_reduce(
+-        constant ds4_metal_args_qwen4_moe & args,
+-        device const char    *down_base,
+-        device const int32_t *selected,     /* [n_slots] */
+-        device const float   *mid,          /* [n_slots+1][in_dim] */
+-        device const char    *sh_down,
+-        device const float   *weights,      /* [n_slots] */
+-        device const float   *shared_gate,  /* [1] raw logit */
+-        device float         *out,          /* [out_rows] */
+-        device float         *R,            /* [n_hc*out_rows] */
+-        device const float   *inj,          /* [n_hc*chunks][n_hc] norm partials */
+-        uint3 tgpig [[threadgroup_position_in_grid]],
+-        ushort tid [[thread_index_in_threadgroup]],
+-        ushort tiisg [[thread_index_in_simdgroup]],
+-        ushort sgitg [[simdgroup_index_in_threadgroup]]) {
+-    threadgroup float part[17][QWEN4_DOWN_REDUCE_ROWS];
+-    threadgroup float wgt[8];
+-    const uint n_hc = args.n_hc, ns = args.n_slots, slot = sgitg;
+-    if (tid < n_hc) wgt[tid] = qwen4_hc_inject_weight(inj, n_hc, tid);
+-    const uint dim = is_function_constant_defined(qwen4_mv_dim) ? qwen4_mv_dim : args.in_dim;
+-    const uint wt = is_function_constant_defined(qwen4_mv_type) ? qwen4_mv_type : args.weight_type;
+-    const uint st = is_function_constant_defined(qwen4_mv_shared_type) ? qwen4_mv_shared_type : args.shared_type;
+-    const uint d0 = tgpig.x * QWEN4_DOWN_REDUCE_ROWS;
+-    const bool shared = slot == ns;
+-    device const char *db = shared ? sh_down :
+-        down_base + (uint64_t)(uint)selected[slot] * args.expert_bytes;
+-    const uint row_bytes = shared ? args.shared_row_bytes : args.row_bytes;
+-    device const float *m = mid + (uint64_t)slot * args.in_dim;
+-    for (uint r = 0; r < QWEN4_DOWN_REDUCE_ROWS; r++) {
+-        const uint d = d0 + r;
+-        if (d >= args.out_rows) break;
+-        const float v = qwen4_row_dot(db + (uint64_t)d * row_bytes, m, shared ? st : wt, dim, tiisg);
+-        if (tiisg == 0) part[slot][r] = v;
+-    }
+-    threadgroup_barrier(mem_flags::mem_threadgroup);
+-    if (tid < QWEN4_DOWN_REDUCE_ROWS && d0 + tid < args.out_rows) {
+-        const uint d = d0 + tid;
+-        float o = 0.0f;
+-        for (uint s = 0; s < ns; s++) o += weights[s] * part[s][tid];
+-        o += qwen4_sigmoid(shared_gate[0]) * part[ns][tid];
+-        out[d] = o;
+-        for (uint s = 0; s < n_hc; s++) R[s * args.out_rows + d] += wgt[s] * o;
+-    }
+-}
+-
+ /* Q2_K NR2 down rows reuse each activation load across two independent
+  * accumulators. Keep the generic lane mapping, block/element order and SIMD
+  * reduction, including the unread 128-element weight padding at width 640. */
+diff --git a/tests/test_glm_attention.c b/tests/test_glm_attention.c
+index e69efd50886ff551cc11e8c63a27a7feb0483077..b16b3e6a6f0d1dfd01763defa59d734c20baea74 100644
+--- a/tests/test_glm_attention.c
++++ b/tests/test_glm_attention.c
+@@ -309,42 +309,6 @@ static void metal_prefill_prefix_case(uint32_t heads, uint32_t count, uint32_t r
+ }
+ #endif
+ 
+-#ifdef __APPLE__
+-/* Compare cached RoPE rotations with the original fused rotation on the same
+- * Metal device. Changing constant folding in the rotation can move low bits. */
+-static void selected_rope_prefill_case(void) {
+-    enum { T = 67, H = 8, D = 512, R = 64, N = 192, CAP = 257, K = 65 };
+-    const size_t n = (size_t)T * H * D;
+-    float *data = malloc(n * sizeof(*data));
+-    float *reference = malloc(n * sizeof(*reference));
+-    int32_t ids[T * K];
+-    check(data && reference, "RoPE fixture allocation");
+-    for (size_t i = 0; i < n; i++)
+-        data[i] = ((int)(i % 127u) - 63) / 64.0f;
+-    for (size_t i = 0; i < T * K; i++) ids[i] = (int32_t)((37u * i) % CAP);
+-    ds4_gpu_tensor *q = upload(data, (size_t)T * H * (N + R) * sizeof(float));
+-    ds4_gpu_tensor *low = upload(data, n * sizeof(float));
+-    ds4_gpu_tensor *kv = upload_cache(data, CAP * D, true);
+-    ds4_gpu_tensor *rope = upload_cache(data, CAP * R, true);
+-    ds4_gpu_tensor *sel = upload(ids, sizeof(ids));
+-    ds4_gpu_tensor *out = ds4_gpu_tensor_alloc(n * sizeof(float));
+-    check(out != NULL, "RoPE output allocation");
+-    for (uint32_t pass = 0; pass < 2; pass++) {
+-        if (!pass) setenv("DS4_METAL_DISABLE_GLM_PREFILL_ROPE_REUSE", "1", 1);
+-        else unsetenv("DS4_METAL_DISABLE_GLM_PREFILL_ROPE_REUSE");
+-        check(ds4_gpu_glm_attention_indexed_batch_lora_valid_tensor(
+-                  out, q, low, kv, rope, sel, T, K, CAP, true, H, D, N, R,
+-                  0, 8000000.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f) &&
+-              ds4_gpu_tensor_read(out, 0, pass ? data : reference, n * sizeof(float)),
+-              "selected RoPE prefill");
+-    }
+-    check(!memcmp(data, reference, n * sizeof(float)), "exact selected RoPE prefill");
+-    ds4_gpu_tensor_free(out); ds4_gpu_tensor_free(sel); ds4_gpu_tensor_free(rope);
+-    ds4_gpu_tensor_free(kv); ds4_gpu_tensor_free(low); ds4_gpu_tensor_free(q);
+-    free(reference); free(data);
+-}
+-#endif
+-
+ static void pooled_decode_cases(void) {
+ #ifdef __APPLE__
+     enum { D = 512, H = 8, V = 4, R = 64, C = 2056, S = 2051, B = 17,
+diff --git a/tests/test_metal_qwen4_moe_down.m b/tests/test_metal_qwen4_moe_down.m
+index 3e844702d6ed5be61b6aef98e0529ab950165285..b5390cdff65681c961b3da040e3243caaadaadff 100644
+--- a/tests/test_metal_qwen4_moe_down.m
++++ b/tests/test_metal_qwen4_moe_down.m
+@@ -51,16 +51,6 @@ typedef NS_ENUM(unsigned, Layout) {
+     if (b.location<=NSMaxRange(a)) fail(@"invalid source range");
+     return [s substringWithRange:NSMakeRange(a.location,b.location-a.location)];
+ }
+-/* Production kernel definitions close at the start of a line. Copy each
+- * tested entry point independently of any intervening kernels. */
+-static NSString *kernel_source(NSString *source, NSString *signature) {
+-    NSRange start = [source rangeOfString:signature];
+-    if (start.location == NSNotFound) fail(@"production kernel signature missing");
+-    NSRange rest = NSMakeRange(NSMaxRange(start), source.length - NSMaxRange(start));
+-    NSRange end = [source rangeOfString:@"\n}\n" options:0 range:rest];
+-    if (end.location == NSNotFound) fail(@"production kernel definition incomplete");
+-    return [source substringWithRange:NSMakeRange(start.location, NSMaxRange(end) - start.location)];
+-}
+ static NSString *production_source(NSString *repo, NSString *override) {
+     NSString *q=read_source(override ?: [repo stringByAppendingPathComponent:@"metal/qwen4.metal"]);
+     NSString *m=read_source([repo stringByAppendingPathComponent:@"metal/moe.metal"]);
+diff --git a/tests/test_qwen4_generation.c b/tests/test_qwen4_generation.c
+index ac8fd16ba641828ed228c554aa47732287599969..1ada0d6309df19d05e5f20eb03be0b2f09b2407a 100644
+--- a/tests/test_qwen4_generation.c
++++ b/tests/test_qwen4_generation.c
+@@ -99,30 +99,6 @@ static void generation_case(const char *model, bool streaming, bool prefill_refe
+     generation_need(seed.len > 0, "tokenize fixture");
+     for (int i = 0; i < length; i++) ds4_tokens_push(&prompt, seed.v[i % seed.len]);
+ 
+-    float *reference = NULL;
+-    if (prefill_reference) {
+-        ds4_session *resident = NULL;
+-        reference = malloc((GENERATION_STEPS + 1u) * (size_t)DS4_N_VOCAB * sizeof(float));
+-        generation_need(reference && ds4_session_create(&resident, engine, ctx) == 0, "resident reference");
+-        generation_need(ds4_session_sync(resident, &prompt, generation_error, sizeof(generation_error)) == 0,
+-                        "resident reference prefill");
+-        bool stopped = false;
+-        for (int step = 0; step <= GENERATION_STEPS; step++) {
+-            generation_need(ds4_session_copy_logits(resident, reference + (size_t)step * DS4_N_VOCAB,
+-                            (int)DS4_N_VOCAB) == (int)DS4_N_VOCAB, "resident reference logits");
+-            if (step == GENERATION_STEPS) break;
+-            const int token = ds4_session_argmax(resident);
+-            stopped = stopped || ds4_token_is_stop(engine, token);
+-            generation_need(ds4_session_eval(resident, stopped ? seed.v[step % seed.len] : token,
+-                            generation_error, sizeof(generation_error)) == 0, "resident reference decode");
+-        }
+-        ds4_session_free(resident);
+-        ds4_engine_close(engine);
+-        opt.ssd_streaming = true;
+-        opt.ssd_streaming_cache_experts = 1024u;
+-        generation_need(ds4_engine_open(&engine, &opt) == 0, "open streamed Qwen model");
+-    }
+-
+     generation_capture one_shot = {.path = "one-shot", .cap = cap, .length = length};
+     generation_need(ds4_engine_generate_argmax(engine, &prompt, GENERATION_STEPS, ctx,
+         generation_emit, generation_done, &one_shot, generation_progress, &one_shot) == 0,
+@@ -175,7 +151,6 @@ static void generation_case(const char *model, bool streaming, bool prefill_refe
+         generation_need(ds4_session_copy_logits(session, session_logits, (int)DS4_N_VOCAB) == (int)DS4_N_VOCAB,
+                         "read complete session vocabulary");
+         generation_logits(direct_logits, session_logits, cap, step);
+-        if (reference) generation_logits(reference + (size_t)step * DS4_N_VOCAB, session_logits, cap, step);
+         generation_need(direct->pos == (uint32_t)ds4_session_pos(session), "matching decode frontier positions");
+         if (step == GENERATION_STEPS) break;
+         const int token = ds4_session_argmax(session);
+diff --git a/tests/test_qwen4_kernels.c b/tests/test_qwen4_kernels.c
+index 6b97c7eb8860b00c8e663b59010fbac893f32fbc..b67009c6d927a3870c62482d9143c086b45825a3 100644
+--- a/tests/test_qwen4_kernels.c
++++ b/tests/test_qwen4_kernels.c
+@@ -3133,7 +3133,134 @@ static void test_moe_mm_tiles_exact(arena_t *a, uint32_t down_type) {
+     ds4_gpu_tensor_free(glists); ds4_gpu_tensor_free(gsel); ds4_gpu_tensor_free(gx);
+ }
+ 
+-#ifdef __APPLE__
++/* A baseline and candidate shader can run this same deterministic fixture in
++ * separate processes. RAW16_DUMP writes every mid/down bit, including guards,
++ * so a hash collision cannot hide drift in the exactness comparison. */
++static void raw16_record(FILE *dump, const float *v, uint64_t n,
++                         const uint32_t *meta, uint32_t stage) {
++    uint64_t hash = 1469598103934665603ull;
++    for (uint64_t i = 0; i < n; i++) {
++        uint32_t u; memcpy(&u, v + i, sizeof(u));
++        hash = (hash ^ u) * 1099511628211ull;
++    }
++    printf("  raw16 gate=%u down=%u K=%u F=%u O=%u nax=%u %s hash=%016llx\n",
++           meta[0], meta[1], meta[2], meta[3], meta[4], meta[5],
++           stage ? "down" : "mid", (unsigned long long)hash);
++    if (dump) {
++        require_ok(fwrite(meta, sizeof(*meta), 6, dump) == 6 &&
++                   fwrite(&stage, sizeof(stage), 1, dump) == 1 &&
++                   fwrite(&n, sizeof(n), 1, dump) == 1 &&
++                   fwrite(v, sizeof(*v), n, dump) == n, "raw16 output dump");
++    }
++}
++
++static void test_raw16_prefetch(arena_t *a) {
++    const int32_t count[] = {0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65};
++    const uint32_t NE = sizeof(count) / sizeof(*count), T = 361, slots = 2,
++                   n_out = 3, cap = 65, guard = 17;
++    const uint32_t cases[][3] = {{12, 12, 512}, {12, 12, 2560},
++                                {12, 39, 2560}, {39, 39, 512}, {16, 10, 512}};
++    const uint32_t n_case = sizeof(cases) / sizeof(*cases);
++    const float sentinel = -1234.5f;
++    const char *path = getenv("DS4_TEST_QWEN4_RAW16_DUMP");
++    FILE *dump = path && path[0] ? fopen(path, "wb") : NULL;
++    require_ok(!path || !path[0] || dump != NULL, "open raw16 output dump");
++    require_ok(ds4_gpu_device_is_m5_or_m6_apple_silicon(), "raw16 NAX fixture requires M5/M6");
++    g_rng = 0x12345678u;
++    int32_t *list = malloc((uint64_t)NE * cap * sizeof(*list));
++    require_ok(list != NULL, "raw16 routing lists allocation");
++    for (uint32_t i = 0; i < NE * cap; i++) list[i] = -1;
++    uint32_t next = 0;
++    for (uint32_t e = 0; e < NE; e++) for (int32_t j = 0; j < count[e]; j++) {
++        const uint32_t tok = (next++ * 17u) % T;
++        list[e * cap + (uint32_t)j] = (int32_t)(tok * slots + tok % slots);
++    }
++    require_ok(next == T, "raw16 counts cover each token once");
++    ds4_gpu_tensor *glists = ds4_gpu_tensor_alloc((uint64_t)NE * cap * sizeof(*list));
++    ds4_gpu_tensor *gcounts = ds4_gpu_tensor_alloc(sizeof(count));
++    require_ok(glists && gcounts &&
++               ds4_gpu_tensor_write(glists, 0, list, (uint64_t)NE * cap * sizeof(*list)) &&
++               ds4_gpu_tensor_write(gcounts, 0, count, sizeof(count)), "raw16 frozen routing");
++    free(list);
++    setenv("DS4_QWEN4_MOE_TAILS", "1", 1);
++    setenv("DS4_QWEN4_MOE_MID_TILES", "1", 1);
++    setenv("DS4_QWEN4_MOE_DOWN_TILES", "1", 1);
++    for (uint32_t c = 0; c < n_case; c++) {
++        const uint32_t gt = cases[c][0], dt = cases[c][1], K = cases[c][2];
++        const uint32_t F = 512, O = 65;
++        double *shadow;
++        const uint64_t goff = arena_tier(a, gt, (uint64_t)NE * F, K, &shadow); free(shadow);
++        const uint64_t uoff = arena_tier(a, gt, (uint64_t)NE * F, K, &shadow); free(shadow);
++        const uint64_t doff = arena_tier(a, dt, (uint64_t)NE * O, F, &shadow); free(shadow);
++        /* Distinct finite signed scale/min headers catch reuse beyond a Q4
++         * superblock, which a constant d/dmin fixture would fail to expose. */
++        const uint64_t offsets[] = {goff, uoff, doff};
++        const uint32_t types[] = {gt, gt, dt}, widths[] = {K, K, F}, rows[] = {F, F, O};
++        const uint16_t scales[] = {0x0c00, 0x1000, 0x8c00, 0x0800, 0x0000, 0x9000};
++        for (uint32_t w = 0; w < 3; w++) if (types[w] == 12u) {
++            const uint64_t blocks = (uint64_t)NE * rows[w] * (widths[w] / 256u);
++            for (uint64_t b = 0; b < blocks; b++) {
++                uint8_t *blk = a->base + offsets[w] + b * 144u;
++                const uint16_t d = scales[b % 6u], dm = scales[(b + 1u) % 6u];
++                memcpy(blk, &d, 2); memcpy(blk + 2, &dm, 2);
++            }
++        }
++        if (gt == 39u) {
++            /* The generic MXFP4 generator repeats every 16 rows; down blocks
++             * eight apart then cancel a periodic mid exactly. Vary exponents
++             * across both periods so this fallback guard exercises live down
++             * values, with normalized inputs and finite half intermediates. */
++            for (uint32_t w = 0; w < 3; w++) {
++                const uint32_t blocks = widths[w] / 32u;
++                for (uint64_t r = 0; r < (uint64_t)NE * rows[w]; r++)
++                    for (uint32_t b = 0; b < blocks; b++)
++                        a->base[offsets[w] + (r * blocks + b) * 17u] =
++                            (uint8_t)(120u + (r / 16u + b / 8u) % 4u);
++            }
++        }
++        float *x = rand_vec((uint64_t)T * K, gt == 39u ? 1.0f : 0.0625f);
++        ds4_gpu_tensor *gx = upload(x, (uint64_t)T * K); free(x);
++        const uint64_t mn = (uint64_t)T * n_out * F, pn = (uint64_t)T * n_out * O;
++        ds4_gpu_tensor *gm = upload(NULL, mn + guard), *gp = upload(NULL, pn + guard);
++        for (uint32_t level = 0; level <= 6; level++) {
++            char value[4]; snprintf(value, sizeof(value), "%u", level);
++            setenv("DS4_QWEN4_MOE_MM_NAX", value, 1);
++            require_ok(ds4_gpu_tensor_fill_f32(gm, sentinel, mn + guard) &&
++                       ds4_gpu_tensor_fill_f32(gp, sentinel, pn + guard) &&
++                       ds4_gpu_begin_commands() &&
++                       ds4_gpu_qwen4_moe_mm_mid_tensor(gm, gx, glists, gcounts, a->base, a->size,
++                           goff, uoff, gt, NE, T, slots, n_out, K, F, cap) &&
++                       ds4_gpu_qwen4_moe_mm_down_tensor(gp, gm, glists, gcounts, a->base, a->size,
++                           doff, dt, NE, T, slots, n_out, F, O, cap) &&
++                       ds4_gpu_end_commands(), "raw16 mid/down dispatch");
++            const uint32_t meta[] = {gt, dt, K, F, O, level};
++            for (uint32_t stage = 0; stage < 2; stage++) {
++                const uint32_t width = stage ? O : F;
++                const uint64_t live_n = stage ? pn : mn, n = live_n + guard;
++                float *got = download(stage ? gp : gm, n);
++                bool nonzero = false;
++                for (uint64_t i = 0; i < n; i++) {
++                    const uint64_t pair = i / width, tok = pair / n_out;
++                    const bool live = i < live_n && pair % n_out == tok % slots;
++                    uint32_t bits; memcpy(&bits, got + i, sizeof(bits));
++                    if (live) {
++                        require_ok((bits & 0x7f800000u) != 0x7f800000u && got[i] != sentinel,
++                                   "raw16 finite live output");
++                        nonzero |= (bits & 0x7fffffffu) != 0;
++                    } else require_ok(got[i] == sentinel, "raw16 reserved slot/tail guard");
++                }
++                require_ok(nonzero, "raw16 nontrivial live output");
++                raw16_record(dump, got, n, meta, stage);
++                free(got);
++            }
++        }
++        ds4_gpu_tensor_free(gp); ds4_gpu_tensor_free(gm); ds4_gpu_tensor_free(gx);
++    }
++    ds4_gpu_tensor_free(gcounts); ds4_gpu_tensor_free(glists);
++    if (dump) require_ok(fclose(dump) == 0, "close raw16 output dump");
++    printf("all raw16 prefetch fixture guards passed; compare dumps with the baseline shader\n");
++}
++
+ /* Cache-only and dense-prefix preparation must reproduce the outputs they
+  * retain from full preparation, including half stores and three-axis RoPE,
+  * without touching neighboring cache rows or a skipped indexer query. */
+@@ -3345,135 +3472,6 @@ static void test_mtp_project(arena_t *a) {
+     require_ok((saved ? setenv(env_name, saved, 1) : unsetenv(env_name)) == 0, "restore EH matvec threshold");
+     free(saved);
+ }
+-#endif
+-
+-/* A baseline and candidate shader can run this same deterministic fixture in
+- * separate processes. RAW16_DUMP writes every mid/down bit, including guards,
+- * so a hash collision cannot hide drift in the exactness comparison. */
+-static void raw16_record(FILE *dump, const float *v, uint64_t n,
+-                         const uint32_t *meta, uint32_t stage) {
+-    uint64_t hash = 1469598103934665603ull;
+-    for (uint64_t i = 0; i < n; i++) {
+-        uint32_t u; memcpy(&u, v + i, sizeof(u));
+-        hash = (hash ^ u) * 1099511628211ull;
+-    }
+-    printf("  raw16 gate=%u down=%u K=%u F=%u O=%u nax=%u %s hash=%016llx\n",
+-           meta[0], meta[1], meta[2], meta[3], meta[4], meta[5],
+-           stage ? "down" : "mid", (unsigned long long)hash);
+-    if (dump) {
+-        require_ok(fwrite(meta, sizeof(*meta), 6, dump) == 6 &&
+-                   fwrite(&stage, sizeof(stage), 1, dump) == 1 &&
+-                   fwrite(&n, sizeof(n), 1, dump) == 1 &&
+-                   fwrite(v, sizeof(*v), n, dump) == n, "raw16 output dump");
+-    }
+-}
+-
+-static void test_raw16_prefetch(arena_t *a) {
+-    const int32_t count[] = {0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65};
+-    const uint32_t NE = sizeof(count) / sizeof(*count), T = 361, slots = 2,
+-                   n_out = 3, cap = 65, guard = 17;
+-    const uint32_t cases[][3] = {{12, 12, 512}, {12, 12, 2560},
+-                                {12, 39, 2560}, {39, 39, 512}, {16, 10, 512}};
+-    const uint32_t n_case = sizeof(cases) / sizeof(*cases);
+-    const float sentinel = -1234.5f;
+-    const char *path = getenv("DS4_TEST_QWEN4_RAW16_DUMP");
+-    FILE *dump = path && path[0] ? fopen(path, "wb") : NULL;
+-    require_ok(!path || !path[0] || dump != NULL, "open raw16 output dump");
+-    require_ok(ds4_gpu_device_is_m5_or_m6_apple_silicon(), "raw16 NAX fixture requires M5/M6");
+-    g_rng = 0x12345678u;
+-    int32_t *list = malloc((uint64_t)NE * cap * sizeof(*list));
+-    require_ok(list != NULL, "raw16 routing lists allocation");
+-    for (uint32_t i = 0; i < NE * cap; i++) list[i] = -1;
+-    uint32_t next = 0;
+-    for (uint32_t e = 0; e < NE; e++) for (int32_t j = 0; j < count[e]; j++) {
+-        const uint32_t tok = (next++ * 17u) % T;
+-        list[e * cap + (uint32_t)j] = (int32_t)(tok * slots + tok % slots);
+-    }
+-    require_ok(next == T, "raw16 counts cover each token once");
+-    ds4_gpu_tensor *glists = ds4_gpu_tensor_alloc((uint64_t)NE * cap * sizeof(*list));
+-    ds4_gpu_tensor *gcounts = ds4_gpu_tensor_alloc(sizeof(count));
+-    require_ok(glists && gcounts &&
+-               ds4_gpu_tensor_write(glists, 0, list, (uint64_t)NE * cap * sizeof(*list)) &&
+-               ds4_gpu_tensor_write(gcounts, 0, count, sizeof(count)), "raw16 frozen routing");
+-    free(list);
+-    setenv("DS4_QWEN4_MOE_TAILS", "1", 1);
+-    setenv("DS4_QWEN4_MOE_MID_TILES", "1", 1);
+-    setenv("DS4_QWEN4_MOE_DOWN_TILES", "1", 1);
+-    for (uint32_t c = 0; c < n_case; c++) {
+-        const uint32_t gt = cases[c][0], dt = cases[c][1], K = cases[c][2];
+-        const uint32_t F = 512, O = 65;
+-        double *shadow;
+-        const uint64_t goff = arena_tier(a, gt, (uint64_t)NE * F, K, &shadow); free(shadow);
+-        const uint64_t uoff = arena_tier(a, gt, (uint64_t)NE * F, K, &shadow); free(shadow);
+-        const uint64_t doff = arena_tier(a, dt, (uint64_t)NE * O, F, &shadow); free(shadow);
+-        /* Distinct finite signed scale/min headers catch reuse beyond a Q4
+-         * superblock, which a constant d/dmin fixture would fail to expose. */
+-        const uint64_t offsets[] = {goff, uoff, doff};
+-        const uint32_t types[] = {gt, gt, dt}, widths[] = {K, K, F}, rows[] = {F, F, O};
+-        const uint16_t scales[] = {0x0c00, 0x1000, 0x8c00, 0x0800, 0x0000, 0x9000};
+-        for (uint32_t w = 0; w < 3; w++) if (types[w] == 12u) {
+-            const uint64_t blocks = (uint64_t)NE * rows[w] * (widths[w] / 256u);
+-            for (uint64_t b = 0; b < blocks; b++) {
+-                uint8_t *blk = a->base + offsets[w] + b * 144u;
+-                const uint16_t d = scales[b % 6u], dm = scales[(b + 1u) % 6u];
+-                memcpy(blk, &d, 2); memcpy(blk + 2, &dm, 2);
+-            }
+-        }
+-        if (gt == 39u) {
+-            /* The generic MXFP4 generator repeats every 16 rows; down blocks
+-             * eight apart then cancel a periodic mid exactly. Vary exponents
+-             * across both periods so this fallback guard exercises live down
+-             * values, with normalized inputs and finite half intermediates. */
+-            for (uint32_t w = 0; w < 3; w++) {
+-                const uint32_t blocks = widths[w] / 32u;
+-                for (uint64_t r = 0; r < (uint64_t)NE * rows[w]; r++)
+-                    for (uint32_t b = 0; b < blocks; b++)
+-                        a->base[offsets[w] + (r * blocks + b) * 17u] =
+-                            (uint8_t)(120u + (r / 16u + b / 8u) % 4u);
+-            }
+-        }
+-        float *x = rand_vec((uint64_t)T * K, gt == 39u ? 1.0f : 0.0625f);
+-        ds4_gpu_tensor *gx = upload(x, (uint64_t)T * K); free(x);
+-        const uint64_t mn = (uint64_t)T * n_out * F, pn = (uint64_t)T * n_out * O;
+-        ds4_gpu_tensor *gm = upload(NULL, mn + guard), *gp = upload(NULL, pn + guard);
+-        for (uint32_t level = 0; level <= 6; level++) {
+-            char value[4]; snprintf(value, sizeof(value), "%u", level);
+-            setenv("DS4_QWEN4_MOE_MM_NAX", value, 1);
+-            require_ok(ds4_gpu_tensor_fill_f32(gm, sentinel, mn + guard) &&
+-                       ds4_gpu_tensor_fill_f32(gp, sentinel, pn + guard) &&
+-                       ds4_gpu_begin_commands() &&
+-                       ds4_gpu_qwen4_moe_mm_mid_tensor(gm, gx, glists, gcounts, a->base, a->size,
+-                           goff, uoff, gt, NE, T, slots, n_out, K, F, cap) &&
+-                       ds4_gpu_qwen4_moe_mm_down_tensor(gp, gm, glists, gcounts, a->base, a->size,
+-                           doff, dt, NE, T, slots, n_out, F, O, cap) &&
+-                       ds4_gpu_end_commands(), "raw16 mid/down dispatch");
+-            const uint32_t meta[] = {gt, dt, K, F, O, level};
+-            for (uint32_t stage = 0; stage < 2; stage++) {
+-                const uint32_t width = stage ? O : F;
+-                const uint64_t live_n = stage ? pn : mn, n = live_n + guard;
+-                float *got = download(stage ? gp : gm, n);
+-                bool nonzero = false;
+-                for (uint64_t i = 0; i < n; i++) {
+-                    const uint64_t pair = i / width, tok = pair / n_out;
+-                    const bool live = i < live_n && pair % n_out == tok % slots;
+-                    uint32_t bits; memcpy(&bits, got + i, sizeof(bits));
+-                    if (live) {
+-                        require_ok((bits & 0x7f800000u) != 0x7f800000u && got[i] != sentinel,
+-                                   "raw16 finite live output");
+-                        nonzero |= (bits & 0x7fffffffu) != 0;
+-                    } else require_ok(got[i] == sentinel, "raw16 reserved slot/tail guard");
+-                }
+-                require_ok(nonzero, "raw16 nontrivial live output");
+-                raw16_record(dump, got, n, meta, stage);
+-                free(got);
+-            }
+-        }
+-        ds4_gpu_tensor_free(gp); ds4_gpu_tensor_free(gm); ds4_gpu_tensor_free(gx);
+-    }
+-    ds4_gpu_tensor_free(gcounts); ds4_gpu_tensor_free(glists);
+-    if (dump) require_ok(fclose(dump) == 0, "close raw16 output dump");
+-    printf("all raw16 prefetch fixture guards passed; compare dumps with the baseline shader\n");
+-}
+ 
+ /* MTP input staging: cat rows [rms(e)*g_e | 0] and [0 | rms(R_s)*g_h_s]
+  * (full-row or per-stream RMS), then R_out = proj[0] + proj[1+s]. */
+@@ -4620,7 +4618,6 @@ int main(void) {
+         munmap(arena.base, arena.size);
+         return 0;
+     }
+-#ifdef __APPLE__
+     if (run_prep) {
+         test_attention_cache_prep(&arena);
+         ds4_gpu_cleanup();
+@@ -4628,19 +4625,9 @@ int main(void) {
+         puts("all Qwen attention preparation kernel tests passed");
+         return 0;
+     }
+-#else
+-    if (run_prep) {
+-        fputs("Qwen cache-only preparation is a Metal kernel\n", stderr);
+-        ds4_gpu_cleanup();
+-        munmap(arena.base, arena.size);
+-        return 2;
+-    }
+-#endif
+     if (run_mtp) {
+-#ifdef __APPLE__
+         test_attention_cache_prep(&arena);
+         test_mtp_project(&arena);
+-#endif
+         test_mtp(&arena, 2560u, 4u);
+         test_mtp(&arena, 64u, 4u);
+         ds4_gpu_cleanup();
+@@ -4863,10 +4850,8 @@ int main(void) {
+     test_multi_gemv(&arena, 2560, 2);
+     test_multi_gemv(&arena, 64, 3);
+     printf("mtp\n");
+-#ifdef __APPLE__
+     test_attention_cache_prep(&arena);
+     test_mtp_project(&arena);
+-#endif
+     test_mtp(&arena, 2560, 4);
+     test_mtp(&arena, 64, 4);
+     test_hc_norm_reuse(&arena);
+diff --git a/tests/test_qwen4_moe_mm_compact.py b/tests/test_qwen4_moe_mm_compact.py
+index 6231c17027764dcb3a07efe097b44eab21addd9d..60c5c3a397c2b28a454b93f8500130e2869ec93e 100644
+--- a/tests/test_qwen4_moe_mm_compact.py
++++ b/tests/test_qwen4_moe_mm_compact.py
+@@ -69,7 +69,6 @@ def check_shader_mapping(metal):
+     down_half = metal.split('#define QWEN4_MOE_MM_DOWN_F16_INSTANCE(NT_)', 1)[1]
+     down_half = down_half.split('#undef QWEN4_MOE_MM_DOWN_F16_INSTANCE', 1)[0]
+     assert 'kernel_qwen4_moe_mm_down<NT_, half, 64>(' in down_half
+-    assert 'kernel_qwen4_moe_mm_down<4, half, 32>(' in metal
+     assert re.findall(r'QWEN4_MOE_MM_DOWN_F16_INSTANCE\((\d+)\)', down_half) == ['1', '2', '4', '8']
+ 
+ 
+@@ -104,16 +103,11 @@ def check_scanner_negative_controls(metal):
+         reject(body, body.replace('Cs, tgpig, tid', 'Cs, uint3(0), tid', 1), f'{marker}: lost grid index')
+         reject(body, body.replace(f'<NT, {scalar}, {shadow_enabled}, KS>', '<NT, float, true, KS>', 1),
+                f'{marker}: wrong template arguments')
+-        reject(body, body.replace(f'<NT, {scalar}, {shadow_enabled}, KS>',
+-                                  f'<NT, {scalar}, {shadow_enabled}, 64>', 1),
+-               f'{marker}: lost staging width')
+         wrong_shadow = 'mid_shadow' if shadow == 'nullptr' else 'nullptr'
+         reject(body, body.replace(f'mid, {shadow}, Ag', f'mid, {wrong_shadow}, Ag', 1),
+                f'{marker}: wrong shadow buffer')
+     reject('kernel_qwen4_moe_mm_down<NT_, half, 64>(', 'kernel_qwen4_moe_mm_down<NT_, float, 64>(',
+            'half down: wrong template')
+-    reject('kernel_qwen4_moe_mm_down<4, half, 32>(', 'kernel_qwen4_moe_mm_down<4, half, 64>(',
+-           'half down: wrong K32 staging width')
+     for nt in (1, 2, 4, 8):
+         reject(f'QWEN4_MOE_MM_DOWN_F16_INSTANCE({nt})', '', f'half down: missing NT={nt}')
+     return rejected
+diff --git a/tests/test_qwen4_mtp_prefill.c b/tests/test_qwen4_mtp_prefill.c
+index ca31ba6edbf6d6e7c3e3043c1e5e4571f4baf613..fb298c13c8e4094a35328249a04411415c149453 100644
+--- a/tests/test_qwen4_mtp_prefill.c
++++ b/tests/test_qwen4_mtp_prefill.c
+@@ -157,7 +157,7 @@ static bool reference_mtp_steps(ds4_qwen4_gpu_graph *g, const ds4_model *m, cons
+     if (ok) ok = qwen4_graph_attention(g, m, l, il, idx, T);
+     if (ok) ok = ds4_gpu_qwen4_hc_combine_tensor(g->R, g->blk, g->inj, T, E, hc) != 0;
+     if (ok) ok = qwen4_graph_hc_mix(g, m, l->hc_ffn_norm, l->hc_ffn_down, l->hc_ffn_up, l->hc_ffn_inject, T);
+-    if (ok) ok = qwen4_graph_moe(g, m, l, il, T);
++    if (ok) ok = qwen4_graph_moe(g, m, l, il, T, false);
+     ds4_gpu_tensor *last = NULL;
+     const char *argmax_env = getenv("DS4_QWEN4_MTP_GPU_ARGMAX");
+     const bool gpu_argmax = want_logits && draft_out && !logits_out &&
+diff --git a/tests/test_server_vision_live_state.py b/tests/test_server_vision_live_state.py
+index bfa5dca7e781cc7156d340d1aa8cde1a5d6e510c..67391588a30cb8a5f2fb00f9aaec0f05f8b7026c 100644
+--- a/tests/test_server_vision_live_state.py
++++ b/tests/test_server_vision_live_state.py
+@@ -25,7 +25,9 @@ Sections:
+             its live frontier cannot be rebuilt the server must answer 409
+             instead of generating from a context-free prompt.
+ 
+-These checks exercise server state with real weights. They do not grade OCR.
++These sections are real-model checks that exercise server state with real
++weights; they assert on usage counters (cached tokens), the server log, and
++HTTP status, not on generated text quality -- they do not grade OCR.
+ """
+ 
+ import argparse

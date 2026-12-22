@@ -1,0 +1,831 @@
+diff --git a/metal/moe.metal b/metal/moe.metal
+index c5c0fb60ad922f5caf74ba074d1e4d7cb7f992d3..1ad4718bb84a44a7158096f27414649a0d414359 100644
+--- a/metal/moe.metal
++++ b/metal/moe.metal
+@@ -3271,12 +3271,36 @@ void mmv_fn(
+     disp_fn(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
+ }
+ 
++// Shape identifies a projection contract, not a quantization type or a model
++// filename. Fixed cases require one token and a zero-based resident expert
++// blob, skip TP ownership, and (for sum6) omit the optional addend. Expert IDs,
++// route weights, and activation/clamp values remain dynamic.
++enum ds4_moe_decode_shape {
++    // Runtime bounds/strides, token offsets, TP ownership and optional addend.
++    DS4_MOE_SHAPE_GENERIC,
++    // Six-route Q2 sum6: K2048 -> 4096, row/expert 672/2752512 bytes,
++    // F32 mid stride 8192. IQ2 pack2 gate/up: K4096 -> 2048,
++    // row/expert 1056/2162688 bytes; gate/up broadcast the F32 input.
++    DS4_MOE_SHAPE_V4_FLASH,
++    // Six-route Q2 sum6: K2304 -> 5120, row/expert 756/3870720 bytes,
++    // F32 mid stride 9216.
++    DS4_MOE_SHAPE_V41_FLASH,
++    // Six-route Q2 sum6: K3072 -> 7168, row/expert 1008/7225344 bytes,
++    // F32 mid stride 12288.
++    DS4_MOE_SHAPE_V4_PRO,
++    // Eight-route IQ2 gate/up: K4096 -> 2048, row/expert 1056/2162688 bytes;
++    // input is broadcast. Grid z is the route slot (no token division).
++    // Per-expert Q2 down: K2048 -> 4096, row/expert 672/2752512 bytes,
++    // F32 mid stride 8192, one mid row per slot; sum8 remains separate.
++    DS4_MOE_SHAPE_GLM53_FLASH,
++};
++
+ typedef decltype(mmv_fn<kernel_mul_mv_q2_K_f32_impl<N_R0_Q2_K>>) mul_mv_id_disp_fn_t;
+ 
+ // Decode-time expert matvec. The ids tensor selects the routed expert for each
+ // slot, then this wrapper invokes the quantized row kernel for Q8_0, Q2_K, or
+ // IQ2_XXS weights without materializing per-expert dispatches on the CPU.
+-template<mul_mv_id_disp_fn_t disp_fn>
++template<mul_mv_id_disp_fn_t disp_fn, ds4_moe_decode_shape SHAPE = DS4_MOE_SHAPE_GENERIC>
+ kernel void kernel_mul_mv_id(
+         constant ds4_metal_args_mul_mv_id & args,
+         device const char * src0s,
+@@ -3290,53 +3314,56 @@ kernel void kernel_mul_mv_id(
+         ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+     (void)tiitg;
+ 
+-    const int iid1 = tgpig.z/args.nei0;
+-    const int idx  = tgpig.z%args.nei0;
++    const int iid1 = SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 0 : tgpig.z/args.nei0;
++    const int idx  = SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? tgpig.z : tgpig.z%args.nei0;
+ 
+     tgpig.z = 0;
+ 
+     const int32_t i02 = ((device const int32_t *) (ids + iid1*args.nbi1))[idx];
+ 
+-    const int64_t i11 = idx % args.ne11;
++    const int64_t i11 = SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? idx : idx % args.ne11;
+     const int64_t i12 = iid1;
+ 
+     const int64_t i1 = idx;
+     const int64_t i2 = i12;
+ 
+-    device char * dst_cur = dst + (i1*args.ne0 + i2*args.ne1*args.ne0)*sizeof(float);
++    const int ne0 = SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 4096 : args.ne0;
++    const uint64_t nb02 = SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 2752512 : args.nb02;
++    device char * dst_cur = dst + (i1*ne0 + i2*args.ne1*ne0)*sizeof(float);
+ 
+-    if (!ds4_tp_owns_expert(i02, args.ne02, args.tp_rank, args.tp_world)) {
++    if (SHAPE == DS4_MOE_SHAPE_GENERIC &&
++        !ds4_tp_owns_expert(i02, args.ne02, args.tp_rank, args.tp_world)) {
+         /* Unowned expert under the TP split: zero this threadgroup's output
+          * rows so the downstream expert-sum stages stay unchanged. */
+         const short NSG = FC_mul_mv_nsg;
+         const int row0 = (tgpig.x * NSG + sgitg) * args.nr0;
+         device float *dst_f32 = (device float *)dst_cur;
+-        for (int r = 0; r < args.nr0 && row0 + r < args.ne0; r++) {
++        for (int r = 0; r < args.nr0 && row0 + r < ne0; r++) {
+             if (tiisg == 0) dst_f32[row0 + r] = 0.0f;
+         }
+         return;
+     }
+ 
+     device const char * src0_cur =
+-        src0s + (int64_t)(i02 - args.tp_expert_base)*args.nb02;
+-    device const char * src1_cur = src1  + i11*args.nb11 + i12*args.nb12;
++        src0s + (int64_t)(i02 - (SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 0 : args.tp_expert_base))*nb02;
++    device const char * src1_cur = src1  + i11*(SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 8192 : args.nb11) + i12*args.nb12;
+ 
+     ds4_metal_args_mul_mv args0 = {
+-        /*.ne00 =*/ args.ne00,
+-        /*.ne01 =*/ args.ne01,
++        /*.ne00 =*/ SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 2048 : args.ne00,
++        /*.ne01 =*/ SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 4096 : args.ne01,
+         /*.ne02 =*/ 1,
+         /*.nb00 =*/ args.nb00,
+-        /*.nb01 =*/ args.nb01,
+-        /*.nb02 =*/ args.nb02,
+-        /*.nb03 =*/ args.nb02,
+-        /*.ne10 =*/ args.ne10,
++        /*.nb01 =*/ SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 672 : args.nb01,
++        /*.nb02 =*/ nb02,
++        /*.nb03 =*/ nb02,
++        /*.ne10 =*/ SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 2048 : args.ne10,
+         /*.ne11 =*/ 1,
+         /*.ne12 =*/ 1,
+         /*.nb10 =*/ args.nb10,
+-        /*.nb11 =*/ args.nb11,
++        /*.nb11 =*/ SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 8192 : args.nb11,
+         /*.nb12 =*/ args.nb12,
+         /*.nb13 =*/ args.nb12,
+-        /*.ne0  =*/ args.ne0,
++        /*.ne0  =*/ ne0,
+         /*.ne1  =*/ 1,
+         /*.nr0  =*/ args.nr0,
+         /*.r2   =*/ 1,
+@@ -3361,6 +3388,7 @@ typedef decltype(kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q8_0_f32_impl<N_R0_Q8_0>>
+ // Host-visible decode MoE matvec variants for the DS4 quant formats.
+ template [[host_name("kernel_mul_mv_id_q8_0_f32")]]    kernel kernel_mul_mv_id_q8_0_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q8_0_f32_impl<N_R0_Q8_0>>>;
+ template [[host_name("kernel_mul_mv_id_q2_K_f32")]]    kernel kernel_mul_mv_id_q_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q2_K_f32_impl<N_R0_Q2_K>>>;
++template [[host_name("kernel_mul_mv_id_q2_K_glm53_flash_f32")]] kernel kernel_mul_mv_id_q_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q2_K_f32_impl<N_R0_Q2_K>>, DS4_MOE_SHAPE_GLM53_FLASH>;
+ template [[host_name("kernel_mul_mv_id_q4_K_f32")]]    kernel kernel_mul_mv_id_q_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q4_K_f32_impl<N_R0_Q4_K>>>;
+ template [[host_name("kernel_mul_mv_id_q8_K_f32")]]    kernel kernel_mul_mv_id_q_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q8_K_f32_impl<N_R0_Q8_K>>>;
+ template [[host_name("kernel_mul_mv_id_iq2_xxs_f32")]] kernel kernel_mul_mv_id_q_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_iq2_xxs_f32_impl<N_R0_IQ2_XXS>>>;
+@@ -3725,6 +3753,7 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_f32(
+ // routed activation dispatch and avoids rereading the gate/up rows before the
+ // down projection.  The host uses this only for the normal release path where
+ // diagnostics do not request clamped gate/up intermediates.
++template<ds4_moe_decode_shape SHAPE>
+ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32(
+         constant ds4_metal_args_mul_mv_id & args,
+         constant ds4_metal_dsv4_moe_swiglu_weight_args & act,
+@@ -3742,25 +3771,29 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32(
+         ushort tiisg[[thread_index_in_simdgroup]],
+         ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+     const short NSG = FC_mul_mv_nsg;
+-    const int iid1 = tgpig.z / args.nei0;
+-    const int idx  = tgpig.z % args.nei0;
++    const int iid1 = SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 0 : tgpig.z / args.nei0;
++    const int idx  = SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? tgpig.z : tgpig.z % args.nei0;
+ 
+     tgpig.z = 0;
+ 
+     const int32_t i02 = ((device const int32_t *) (ids + iid1 * args.nbi1))[idx];
+-    if (!ds4_tp_owns_expert(i02, args.ne02, args.tp_rank, args.tp_world)) return;
+-    const int i02b = i02 - args.tp_expert_base;
+-    const int64_t i11 = idx % args.ne11;
++    if (SHAPE == DS4_MOE_SHAPE_GENERIC &&
++        !ds4_tp_owns_expert(i02, args.ne02, args.tp_rank, args.tp_world)) return;
++    const int i02b = SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? i02 : i02 - args.tp_expert_base;
++    const int64_t i11 = SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 0 : idx % args.ne11;
+     const int64_t i12 = iid1;
+ 
+-    const int nb = args.ne00 / QK_K;
++    const int nb = (SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 4096 : args.ne00) / QK_K;
+     const int first_row = (tgpig.x * NSG + sgitg) * N_R0_IQ2_XXS;
+     const int nb32 = nb * (QK_K / 32);
++    const uint64_t nb01 = SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 1056 : args.nb01;
++    const uint64_t nb02 = SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 2162688 : args.nb02;
++    const int ne0 = SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 2048 : args.ne0;
+ 
+     device const block_iq2_xxs *xg =
+-        (device const block_iq2_xxs *)(src0_gate + (int64_t)i02b * args.nb02 + (uint64_t)first_row * args.nb01);
++        (device const block_iq2_xxs *)(src0_gate + (int64_t)i02b * nb02 + (uint64_t)first_row * nb01);
+     device const block_iq2_xxs *xu =
+-        (device const block_iq2_xxs *)(src0_up + (int64_t)i02b * args.nb02 + (uint64_t)first_row * args.nb01);
++        (device const block_iq2_xxs *)(src0_up + (int64_t)i02b * nb02 + (uint64_t)first_row * nb01);
+     device const float *y =
+         (device const float *)(src1 + i11 * args.nb11 + i12 * args.nb12);
+ 
+@@ -3822,10 +3855,10 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32(
+             sumg[row] += dg * sg;
+             sumu[row] += du * su;
+ 
+-            dhg += args.nb01 / 2;
+-            dhu += args.nb01 / 2;
+-            qg  += args.nb01 / 2;
+-            qu  += args.nb01 / 2;
++            dhg += nb01 / 2;
++            dhu += nb01 / 2;
++            qg  += nb01 / 2;
++            qu  += nb01 / 2;
+         }
+ 
+         y4 += 32 * 32;
+@@ -3849,7 +3882,7 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32(
+         reduced_gate[row] = simd_sum(sumg[row]);
+         reduced_up[row] = simd_sum(sumu[row]);
+     }
+-    if (tiisg < N_R0_IQ2_XXS && first_row + tiisg < args.ne0) {
++    if (tiisg < N_R0_IQ2_XXS && first_row + tiisg < ne0) {
+         const uint out_row = first_row + tiisg;
+         const float gate = reduced_gate[tiisg] * 0.25f;
+         const float up = reduced_up[tiisg] * 0.25f;
+@@ -3868,6 +3901,11 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32(
+     (void)tiitg;
+ }
+ 
++typedef decltype(kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32<DS4_MOE_SHAPE_GENERIC>) iq2_pair_shape_t;
++template [[host_name("kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32")]] kernel iq2_pair_shape_t kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32<DS4_MOE_SHAPE_GENERIC>;
++template [[host_name("kernel_mul_mv_id_iq2_xxs_pair_swiglu_glm53_flash_f32")]] kernel iq2_pair_shape_t kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32<DS4_MOE_SHAPE_GLM53_FLASH>;
++
++template<ds4_moe_decode_shape SHAPE>
+ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_f32(
+         constant ds4_metal_args_mul_mv_id & args,
+         constant ds4_metal_dsv4_moe_swiglu_weight_args & act,
+@@ -3885,25 +3923,29 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_f32(
+         ushort tiisg[[thread_index_in_simdgroup]],
+         ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+     constexpr short NSG = 4;
+-    const int iid1 = tgpig.z / args.nei0;
+-    const int idx  = tgpig.z % args.nei0;
++    const int iid1 = SHAPE == DS4_MOE_SHAPE_V4_FLASH ? 0 : tgpig.z / args.nei0;
++    const int idx  = SHAPE == DS4_MOE_SHAPE_V4_FLASH ? tgpig.z : tgpig.z % args.nei0;
+ 
+     tgpig.z = 0;
+ 
+     const int32_t i02 = ((device const int32_t *) (ids + iid1 * args.nbi1))[idx];
+-    if (!ds4_tp_owns_expert(i02, args.ne02, args.tp_rank, args.tp_world)) return;
+-    const int i02b = i02 - args.tp_expert_base;
+-    const int64_t i11 = idx % args.ne11;
++    if (SHAPE == DS4_MOE_SHAPE_GENERIC &&
++        !ds4_tp_owns_expert(i02, args.ne02, args.tp_rank, args.tp_world)) return;
++    const int i02b = SHAPE == DS4_MOE_SHAPE_V4_FLASH ? i02 : i02 - args.tp_expert_base;
++    const int64_t i11 = SHAPE == DS4_MOE_SHAPE_V4_FLASH ? 0 : idx % args.ne11;
+     const int64_t i12 = iid1;
+ 
+-    const int nb = args.ne00 / QK_K;
++    const int nb = (SHAPE == DS4_MOE_SHAPE_V4_FLASH ? 4096 : args.ne00) / QK_K;
+     const int first_row = (tgpig.x * NSG + sgitg) * N_R0_IQ2_XXS;
+     const int nb32 = nb * (QK_K / 32);
++    const uint64_t nb01 = SHAPE == DS4_MOE_SHAPE_V4_FLASH ? 1056 : args.nb01;
++    const uint64_t nb02 = SHAPE == DS4_MOE_SHAPE_V4_FLASH ? 2162688 : args.nb02;
++    const int ne0 = SHAPE == DS4_MOE_SHAPE_V4_FLASH ? 2048 : args.ne0;
+ 
+     device const block_iq2_xxs *xg =
+-        (device const block_iq2_xxs *)(src0_gate + (int64_t)i02b * args.nb02 + (uint64_t)first_row * args.nb01);
++        (device const block_iq2_xxs *)(src0_gate + (int64_t)i02b * nb02 + (uint64_t)first_row * nb01);
+     device const block_iq2_xxs *xu =
+-        (device const block_iq2_xxs *)(src0_up + (int64_t)i02b * args.nb02 + (uint64_t)first_row * args.nb01);
++        (device const block_iq2_xxs *)(src0_up + (int64_t)i02b * nb02 + (uint64_t)first_row * nb01);
+     device const float *y =
+         (device const float *)(src1 + i11 * args.nb11 + i12 * args.nb12);
+ 
+@@ -3974,10 +4016,10 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_f32(
+             sumg[row] += dg * sg;
+             sumu[row] += du * su;
+ 
+-            dhg += args.nb01 / 2;
+-            dhu += args.nb01 / 2;
+-            qg  += args.nb01 / 2;
+-            qu  += args.nb01 / 2;
++            dhg += nb01 / 2;
++            dhu += nb01 / 2;
++            qg  += nb01 / 2;
++            qu  += nb01 / 2;
+         }
+ 
+         y4 += 32 * 32;
+@@ -4001,7 +4043,7 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_f32(
+         reduced_gate[row] = simd_sum(sumg[row]);
+         reduced_up[row] = simd_sum(sumu[row]);
+     }
+-    if (tiisg < N_R0_IQ2_XXS && first_row + tiisg < args.ne0) {
++    if (tiisg < N_R0_IQ2_XXS && first_row + tiisg < ne0) {
+         const uint out_row = first_row + tiisg;
+         const float gate = reduced_gate[tiisg] * 0.25f;
+         const float up = reduced_up[tiisg] * 0.25f;
+@@ -4020,6 +4062,10 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_f32(
+     (void)tiitg;
+ }
+ 
++typedef decltype(kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_f32<DS4_MOE_SHAPE_GENERIC>) iq2_pack2_shape_t;
++template [[host_name("kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_f32")]] kernel iq2_pack2_shape_t kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_f32<DS4_MOE_SHAPE_GENERIC>;
++template [[host_name("kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_v4_flash_f32")]] kernel iq2_pack2_shape_t kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_f32<DS4_MOE_SHAPE_V4_FLASH>;
++
+ 
+ kernel void kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32(
+         constant ds4_metal_args_mul_mv_id & args,
+@@ -6194,6 +6240,7 @@ kernel void kernel_mul_mv_id_iq2_xxs_sum6_f32(
+     (void)tgpig;
+ }
+ 
++template<ds4_moe_decode_shape SHAPE>
+ kernel void kernel_mul_mv_id_q2_K_sum6_f32(
+         constant ds4_metal_args_mul_mv_id & args,
+         device const char * src0s,
+@@ -6208,9 +6255,26 @@ kernel void kernel_mul_mv_id_q2_K_sum6_f32(
+         ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+     const short NSG = FC_mul_mv_nsg;
+     const short nr0 = N_R0_Q2_K;
+-    const int nb = args.ne00/QK_K;
++    // The host proves these bounds/strides; preserve the accumulation walk.
++    const int nb = (SHAPE == DS4_MOE_SHAPE_V4_FLASH ? 2048 :
++                    SHAPE == DS4_MOE_SHAPE_V41_FLASH ? 2304 :
++                    SHAPE == DS4_MOE_SHAPE_V4_PRO ? 3072 : args.ne00)/QK_K;
++    const int n_expert = SHAPE == DS4_MOE_SHAPE_GENERIC ? args.nei0 : 6;
++    const int ne0 = SHAPE == DS4_MOE_SHAPE_V4_FLASH ? 4096 :
++                    SHAPE == DS4_MOE_SHAPE_V41_FLASH ? 5120 :
++                    SHAPE == DS4_MOE_SHAPE_V4_PRO ? 7168 : args.ne0;
++    const uint64_t nb01 = SHAPE == DS4_MOE_SHAPE_V4_FLASH ? 672 :
++                          SHAPE == DS4_MOE_SHAPE_V41_FLASH ? 756 :
++                          SHAPE == DS4_MOE_SHAPE_V4_PRO ? 1008 : args.nb01;
++    const uint64_t nb02 = SHAPE == DS4_MOE_SHAPE_V4_FLASH ? 2752512 :
++                          SHAPE == DS4_MOE_SHAPE_V41_FLASH ? 3870720 :
++                          SHAPE == DS4_MOE_SHAPE_V4_PRO ? 7225344 : args.nb02;
++    const uint64_t nb11 = SHAPE == DS4_MOE_SHAPE_V4_FLASH ? 8192 :
++                          SHAPE == DS4_MOE_SHAPE_V41_FLASH ? 9216 :
++                          SHAPE == DS4_MOE_SHAPE_V4_PRO ? 12288 : args.nb11;
++    const int tp_expert_base = SHAPE == DS4_MOE_SHAPE_GENERIC ? args.tp_expert_base : 0;
+     const int first_row = (tgpig.x * NSG + sgitg) * nr0;
+-    const uint token = tgpig.y;
++    const uint token = SHAPE == DS4_MOE_SHAPE_GENERIC ? tgpig.y : 0;
+     device const int32_t *token_ids = (device const int32_t *)(ids + (uint64_t)token * args.nbi1);
+     device const char *token_src1 = src1 + (uint64_t)token * args.nb12;
+ 
+@@ -6224,9 +6288,10 @@ kernel void kernel_mul_mv_id_q2_K_sum6_f32(
+ 
+     for (int expert_slot = 0; expert_slot < n_expert; expert_slot++) {
+         const int32_t expert = token_ids[expert_slot];
+-        if (!ds4_tp_owns_expert(expert, args.ne02, args.tp_rank, args.tp_world)) continue;
+-        device const block_q2_K * x = (device const block_q2_K *)(src0s + (int64_t)(expert - args.tp_expert_base)*args.nb02 + first_row*args.nb01);
+-        device const float * y = (device const float *)(token_src1 + expert_slot*args.nb11);
++        if (SHAPE == DS4_MOE_SHAPE_GENERIC &&
++            !ds4_tp_owns_expert(expert, args.ne02, args.tp_rank, args.tp_world)) continue;
++        device const block_q2_K * x = (device const block_q2_K *)(src0s + (int64_t)(expert - tp_expert_base)*nb02 + first_row*nb01);
++        device const float * y = (device const float *)(token_src1 + expert_slot*nb11);
+         device const float * y4 = y + ix * QK_K + 128 * iq + 8 * ir;
+ 
+         for (int ib = ix; ib < nb; ib += 4) {
+@@ -6281,7 +6346,7 @@ kernel void kernel_mul_mv_id_q2_K_sum6_f32(
+         const float sum_all = simd_sum(sumf[row]);
+         if (tiisg == 0) {
+             float outv = sum_all;
+-            if (args.tp_addend) {
++            if (SHAPE == DS4_MOE_SHAPE_GENERIC && args.tp_addend) {
+                 outv += ((device const float *) add_in)[first_row + row];
+             }
+             dst_f32[first_row + row] = outv;
+@@ -6293,6 +6358,12 @@ kernel void kernel_mul_mv_id_q2_K_sum6_f32(
+     (void)tgpig;
+ }
+ 
++typedef decltype(kernel_mul_mv_id_q2_K_sum6_f32<DS4_MOE_SHAPE_GENERIC>) mul_mv_id_q2_K_sum6_t;
++template [[host_name("kernel_mul_mv_id_q2_K_sum6_f32")]] kernel mul_mv_id_q2_K_sum6_t kernel_mul_mv_id_q2_K_sum6_f32<DS4_MOE_SHAPE_GENERIC>;
++template [[host_name("kernel_mul_mv_id_q2_K_sum6_static_f32")]] kernel mul_mv_id_q2_K_sum6_t kernel_mul_mv_id_q2_K_sum6_f32<DS4_MOE_SHAPE_V4_FLASH>;
++template [[host_name("kernel_mul_mv_id_q2_K_sum6_v41_flash_f32")]] kernel mul_mv_id_q2_K_sum6_t kernel_mul_mv_id_q2_K_sum6_f32<DS4_MOE_SHAPE_V41_FLASH>;
++template [[host_name("kernel_mul_mv_id_q2_K_sum6_v4_pro_f32")]] kernel mul_mv_id_q2_K_sum6_t kernel_mul_mv_id_q2_K_sum6_f32<DS4_MOE_SHAPE_V4_PRO>;
++
+ kernel void kernel_mul_mv_slots6_q2_K_sum6_f32(
+         constant ds4_metal_args_mul_mv_id & args,
+         device const char * src00,
+diff --git a/speed-bench/README.md b/speed-bench/README.md
+index 53c8342e719136e64434978a875f0fb89328892a..926293e4b04b7a94d93daeef362b55ea7f5cbfd9 100644
+--- a/speed-bench/README.md
++++ b/speed-bench/README.md
+@@ -44,6 +44,107 @@ row is bit-identical and, with `--include-selection`, both variants select the
+ same non-EOS token. Use `--candidate-env NAME` to measure a rollback control,
+ or `--help` to compare explicit split schedules.
+ 
++Repeat `--candidate-env NAME` (up to eight distinct names) to compare several
++decode changes enabled versus all of them disabled in one paired run; the
++candidate sets every named variable to `1`. These are dispatch-time controls,
++not options cached when the engine opens. An unused name provides an A/A control.
++Repeat measurements with `--reverse-order` as well. This inverts the initial
++variant order and session pairing, so periodic compressor work is not always
++measured with the same variant first.
++
++The M5 resident Q2 sum6 decode specialization fixes selected projection
++dimensions and strides while preserving the original two-SIMDgroup
++threadgroups and floating point accumulation order. Unmatched shapes, SSD
++streaming, TP, quality mode and non-M5 devices retain the generic selection.
++To compare against its rollback:
++
++```
++make test-metal-q2-decode metal-decode-schedule-bench
++./speed-bench/metal_decode_schedule_bench -m ds4flash.gguf \
++  --prompt-file speed-bench/promessi_sposi.txt --prefix-tokens 2048 --ctx 4096 \
++  --warmup 32 --tokens 768 --control-first 4 --control-second 0 \
++  --candidate-env DS4_METAL_DISABLE_M5_Q2_SUM6_TUNING --include-selection
++# Repeat with --reverse-order. Control is specialized; candidate is generic.
++```
++
++On M5 Max 128 GB, macOS 26.6.2 high power mode, Flash Q2 with Q8 attention,
++shared and output weights, this comparison measured +0.17% and +0.22% decode
++throughput in opposite orders. All logits and selected tokens matched exactly;
++the gain is small, not a several-percent end-to-end improvement.
++
++The model-free test compares all consumed mid/output values bitwise, with
++poisoned outputs, guards, repeated/edge expert IDs, and tail/addend fallback
++cases. Its `--reference-only` mode keeps rollback enabled and prints an output
++checksum for cross-source comparisons.
++
++The resident M5 decode shape templates now cover three six-route Q2_K down
++projections (V4 Flash, V4.1 Flash and V4 PRO), the V4 Flash IQ2_XXS pack2
++gate/up pair, and the eight-route GLM 5.3 Flash IQ2_XXS pair and per-expert
++Q2_K down projection. Shape and tensor
++quantization are checked separately. Each template retains a generic fallback;
++SSD streaming, TP, batched decode and unmatched strides do not use these fixed
++routes. Qwen's ten-route MoE has a separate implementation.
++
++```sh
++make test-metal-q2-decode
++MTL_DEBUG_LAYER=1 ./tests/test_metal_q2_decode_exact --full-experts
++MTL_DEBUG_LAYER=1 ./tests/test_metal_q2_decode_exact --profile v41
++MTL_DEBUG_LAYER=1 ./tests/test_metal_q2_decode_exact --profile pro
++MTL_DEBUG_LAYER=1 ./tests/test_metal_q2_decode_exact --profile glm53
++```
++
++The full-expert case compares the Flash IQ2 and Q2 changes independently. The
++V4.1/PRO cases use synthetic eight-expert tensors with the real projection
++dimensions; GLM uses eight selected IDs from 288 synthetic experts. Only V4
++Flash and GLM 5.3 Flash have local model-backed throughput measurements. To
++compare the new IQ2 choices with a same-engine logit-exact rollback, pass
++`--candidate-env DS4_METAL_DISABLE_M5_IQ2_PACK2_SHAPE` for V4 Flash or
++`--candidate-env DS4_METAL_DISABLE_M5_IQ2_GLM53_SHAPE` for GLM 5.3 Flash to
++`metal_decode_schedule_bench`, then repeat with `--reverse-order`. The Q2
++rollback above still applies to the three six-route Q2 shapes. The GLM
++eight-route per-expert Q2 down kernel has its own independent rollback,
++`DS4_METAL_DISABLE_M5_GLM53_Q2_DOWN_SHAPE`, because it preserves eight
++separate down rows and the following sum8, rather than using sum6.
++
++On M5 Max 128 GB in high-power mode, 768-step V4 Flash decode A/B measured
++about 0.58-0.66% higher throughput with the shaped IQ2 pair in opposite
++orders; 512-step GLM 5.3 Flash measured about 0.62-0.65%. Both comparisons
++checked full-vocabulary logits and selected tokens exactly. Isolated Q2
++dispatch timings improved for V4.1/PRO shapes, but without local model weights
++there is no V4.1/PRO end-to-end claim. A synthetic isolated Flash IQ2 test
++regressed despite its real-model improvement; cache and concurrent-shared-FFN
++conditions matter, so do not infer throughput from isolated timings alone.
++With GLM's IQ2 shape held enabled, 512-step GLM decode gained 0.39-0.47%
++from its separate per-expert Q2 down shape; all compared outputs were exact.
++
++The GLM 5.3 KDA-output dense Q8_0 shape is separate from the MoE enum: it
++fixes K8192, output4096 and the 8704-byte row stride without changing Q8 dot
++or reduction order. `DS4_METAL_DISABLE_M5_GLM53_KDA_Q8_SHAPE` restores the
++generic dense kernel; mismatched shapes, TP, SSD and quality mode also use it.
++`make test-metal-q8-decode-shape` checks bit-exact output and nearby fallbacks.
++On M5 Max, the retested direct kernel saved 2.0-2.6% of GPU span for hot
++weights and 1.2-1.3% for 16 rotating matrices. Its individually toggled GLM
++model decode benefit was about 0.04-0.08%, smaller than the A/A bias in some
++short runs. This is a reproducible isolated improvement with a small model
++contribution, not a confidently measured standalone throughput gain.
++
++Combined 512-step GLM and 768-step Flash resident Q2 decode tests on the M5
++Max (128 GiB, high-power mode) use one engine, alternating session/order and
++the same 4/0 split schedule for both variants. Control has all listed shapes
++enabled; candidate rolls back all listed shapes. Every full-vocabulary logit
++row and selected token is bit-exact. Prefill is shared and untimed.
++
++| Model / rolled-back shapes | Normal control/candidate t/s | Reversed control/candidate t/s | Combined shaped benefit |
++| --- | ---: | ---: | ---: |
++| V4 Flash: IQ2 pack2 + Q2 sum6 | 43.3406 / 42.9706 | 41.0412 / 40.6088 | 0.86% / 1.06% |
++| GLM 5.3 Flash: IQ2 pair + Q2 down + KDA Q8 | 31.3639 / 30.9077 | 31.2736 / 30.8494 | 1.48% / 1.38% |
++
++Contemporaneous A/A controls showed apparent shaped-over-generic offsets of
+++0.23%/-0.05% for Flash and +0.01%/-0.15% for GLM in the same order pair.
++Results are per-model and cannot be combined across models or generalized to
++other contexts. The GLM KDA Q8 result was reconstructed and retested after its
++earlier variant was removed; these numbers refer to the current implementation.
++
+ To compare the default pre-M5 ratio-4 compressor pack/transpose fusion with the
+ legacy decode path, including token selection, use:
+ 
+diff --git a/tests/test_metal_q2_decode_exact.c b/tests/test_metal_q2_decode_exact.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..e06601537843843fade99d80900444cb17f0128d
+--- /dev/null
++++ b/tests/test_metal_q2_decode_exact.c
+@@ -0,0 +1,362 @@
++#define _DARWIN_C_SOURCE
++#include "ds4_gpu.h"
++
++#include <math.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++#define CHECK(x) do { if (!(x)) { \
++    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); goto done; \
++} } while (0)
++
++enum { INPUT = 4096, MID = 2048, OUTPUT = 4096,
++       EXPERTS = 8, FULL_EXPERTS = 256, GLM53_EXPERTS = 288,
++       DEFAULT_SELECTED = 6, MAX_SELECTED = 8, OUTPUTS = 5,
++       GUARD = 16, ROUTES = 4, PROFILE_DEFAULT = 0, PROFILE_V41, PROFILE_PRO, PROFILE_GLM53 };
++/* Same packed layouts as test_metal_moe_prefill.c; all payload bit patterns
++ * are valid grid/sign/scale codes when the half scales are finite. */
++typedef struct { uint16_t d; uint8_t qs[64]; } iq2_block;
++typedef struct { uint8_t scales[16], qs[64]; uint16_t d, dmin; } q2_block;
++
++typedef struct {
++    void *model;
++    uint64_t model_bytes, up_off, down_off;
++    uint32_t experts, selected, input_dim, mid_dim;
++    ds4_gpu_tensor *x, *ids, *weights, *addend, *result[OUTPUTS];
++} fixture;
++
++static uint32_t random_u32(uint32_t *state) {
++    *state ^= *state << 13;
++    *state ^= *state >> 17;
++    *state ^= *state << 5;
++    return *state;
++}
++
++static int run_moe(const fixture *f, uint32_t width, bool addend) {
++    const uint64_t gate_row = f->input_dim / 256 * sizeof(iq2_block);
++    const uint64_t down_row = f->mid_dim / 256 * sizeof(q2_block);
++    return ds4_gpu_routed_moe_one_tensor(
++        f->result[4], f->result[0], f->result[1], f->result[2], f->result[3],
++        f->model, f->model_bytes, 0, f->up_off, f->down_off, 16, 10,
++        f->mid_dim * gate_row, gate_row, width * down_row, down_row,
++        f->input_dim, f->mid_dim, width, f->ids, f->weights, f->experts, f->selected, 7.0f,
++        f->x, addend ? f->addend : NULL, 0, true);
++}
++
++int main(int argc, char **argv) {
++    bool reference_only = false, full_experts = false;
++    unsigned profile = PROFILE_DEFAULT;
++    for (int i = 1; i < argc; i++) {
++        if (!strcmp(argv[i], "--reference-only") && !reference_only) reference_only = true;
++        else if (!strcmp(argv[i], "--full-experts") && !full_experts) full_experts = true;
++        else if (!strcmp(argv[i], "--profile") && profile == PROFILE_DEFAULT && i + 1 < argc &&
++                 (!strcmp(argv[i + 1], "v41") || !strcmp(argv[i + 1], "pro") || !strcmp(argv[i + 1], "glm53"))) {
++            const char *value = argv[++i];
++            profile = !strcmp(value, "v41") ? PROFILE_V41 :
++                      !strcmp(value, "pro") ? PROFILE_PRO : PROFILE_GLM53;
++        } else {
++            fprintf(stderr, "usage: %s [--reference-only] [--full-experts | --profile v41|pro|glm53]\n", argv[0]);
++            return 2;
++        }
++    }
++    if (full_experts && profile != PROFILE_DEFAULT) {
++        fputs("--profile cannot be combined with --full-experts\n", stderr);
++        return 2;
++    }
++    const bool glm53 = profile == PROFILE_GLM53;
++    /* Do not silently compare two fallback paths. */
++    const char *conflicts[] = {
++        "DS4_METAL_DISABLE_ROUTED_PAIR_SWIGLU_FUSION",
++        "DS4_METAL_MOE_WRITE_CLAMPED_ACT",
++    };
++    for (unsigned i = 0; i < sizeof(conflicts) / sizeof(*conflicts); i++) {
++        if (getenv(conflicts[i])) {
++            fprintf(stderr, "unset %s for this test\n", conflicts[i]);
++            return 2;
++        }
++    }
++    const char *disable[] = {
++        "DS4_METAL_DISABLE_M5_IQ2_PACK2_SHAPE",
++        "DS4_METAL_DISABLE_M5_Q2_SUM6_TUNING",
++        "DS4_METAL_DISABLE_M5_IQ2_PAIR_PACK2",
++        "DS4_METAL_DISABLE_M5_IQ2_GLM53_SHAPE",
++        "DS4_METAL_DISABLE_M5_GLM53_Q2_DOWN_SHAPE",
++    };
++    if (full_experts && !reference_only && getenv(disable[2])) {
++        fprintf(stderr, "unset %s for --full-experts\n", disable[2]);
++        return 2;
++    }
++    char *saved[sizeof(disable) / sizeof(*disable)] = {0};
++    for (unsigned i = 0; i < sizeof(disable) / sizeof(*disable); i++) {
++        const char *value = getenv(disable[i]);
++        if (value) saved[i] = strdup(value);
++        if (value && !saved[i]) {
++            for (unsigned j = 0; j < sizeof(saved) / sizeof(*saved); j++) free(saved[j]);
++            return 1;
++        }
++    }
++
++    /* Enum selection keys on these projection dimensions and strides, not expert count. */
++    const struct { uint32_t input, mid, output; } dimensions[] = {
++        {INPUT, MID, OUTPUT}, {5120, 2304, 5120}, {7168, 3072, 7168}, {INPUT, MID, OUTPUT},
++    };
++    fixture f = {0};
++    f.experts = glm53 ? GLM53_EXPERTS : full_experts ? FULL_EXPERTS : EXPERTS;
++    f.selected = glm53 ? MAX_SELECTED : DEFAULT_SELECTED;
++    f.input_dim = dimensions[profile].input;
++    f.mid_dim = dimensions[profile].mid;
++    const uint32_t output_dim = dimensions[profile].output;
++    const uint32_t max_output = output_dim + 1;
++    ds4_gpu_tensor *slabs[OUTPUTS] = {0};
++    float *reference[OUTPUTS] = {0}, *actual = NULL;
++    const char *names[OUTPUTS] = {"gate-scratch", "up-scratch", "mid",
++                                  glm53 ? "experts-scratch" : "experts-unused", "out"};
++    const uint32_t capacity[OUTPUTS] = {
++        f.selected * f.mid_dim, f.selected * f.mid_dim, f.selected * f.mid_dim,
++        f.selected * max_output, max_output,
++    };
++    const uint32_t widths[] = {output_dim, output_dim - 1, output_dim + 1, output_dim};
++    const int32_t small_ids[ROUTES][MAX_SELECTED] = {
++        {7, 7, 7, 7, 7, 7}, {7, 0, 7, 0, 3, 3},
++        {0, 7, 1, 6, 2, 5}, {0, 1, 2, 3, 6, 7},
++    };
++    const int32_t large_ids[ROUTES][MAX_SELECTED] = {
++        {255, 255, 255, 255, 255, 255}, {255, 0, 255, 0, 128, 128},
++        {0, 255, 1, 254, 63, 127}, {0, 1, 63, 127, 254, 255},
++    };
++    const int32_t glm53_ids[ROUTES][MAX_SELECTED] = {
++        {287, 287, 287, 287, 287, 287, 287, 287},
++        {287, 0, 287, 0, 128, 128, 286, 286},
++        {0, 287, 1, 286, 63, 127, 191, 255},
++        {0, 1, 63, 127, 254, 255, 286, 287},
++    };
++    const int32_t (*ids)[MAX_SELECTED] = glm53 ? glm53_ids : full_experts ? large_ids : small_ids;
++    bool used[GLM53_EXPERTS] = {0};
++    for (unsigned route = 0; route < ROUTES; route++)
++        for (unsigned i = 0; i < f.selected; i++) used[ids[route][i]] = true;
++    const float weights[ROUTES][MAX_SELECTED] = {
++        {-0.75f, 0.5f, 0.0f, -0.125f, 0.25f, 0.0625f, -0.375f, 0.875f},
++        {-0.5f, 0.0f, 0.25f, -0.0f, 1.0f, -1.25f, 0.125f, -0.625f},
++        {0.0f, -0.0f, 0.0f, -0.0f, 0.0f, -0.0f, 0.0f, -0.0f},
++        {0.125f, 0.25f, 0.5f, 0.75f, 1.0f, 1.5f, -0.375f, 2.0f},
++    };
++    float input[f.input_dim], addend[max_output];
++    const uint32_t sentinel = 0x7fc12345u;
++    const uint64_t page = (uint64_t)getpagesize();
++    const uint64_t gate_bytes = (uint64_t)f.experts * f.mid_dim * f.input_dim / 256 * sizeof(iq2_block);
++    const uint64_t down_blocks = (uint64_t)f.experts * max_output * f.mid_dim / 256;
++    uint64_t checksum = UINT64_C(14695981039346656037);
++    int rc = 1;
++
++    /* Never request the new shader when loading an original MoE source. */
++    if (reference_only) {
++        CHECK(setenv(disable[0], "1", 1) == 0);
++        CHECK(setenv(disable[1], "1", 1) == 0);
++        if (full_experts) CHECK(setenv(disable[2], "1", 1) == 0);
++    }
++    if (glm53) {
++        /* Eight routes cannot use Q2 direct sum. Disable both GLM shapes before init. */
++        CHECK(setenv(disable[1], "1", 1) == 0);
++    }
++    if (reference_only || glm53) {
++        CHECK(setenv(disable[3], "1", 1) == 0);
++        CHECK(setenv(disable[4], "1", 1) == 0);
++    }
++    CHECK(sizeof(iq2_block) == 66 && sizeof(q2_block) == 84);
++    CHECK(ds4_gpu_init());
++    if (!ds4_gpu_device_is_m5_apple_silicon()) {
++        puts("Q2 decode tuning: SKIP (requires M5 for distinct A/B paths)");
++        rc = 0;
++        goto done;
++    }
++    ds4_gpu_set_quality(false);
++    ds4_gpu_set_ssd_streaming(false);
++    f.up_off = (gate_bytes + page - 1) / page * page;
++    f.down_off = 2 * f.up_off;
++    f.model_bytes = (f.down_off + down_blocks * sizeof(q2_block) + page - 1) / page * page;
++    CHECK(posix_memalign(&f.model, (size_t)page, (size_t)f.model_bytes) == 0);
++    memset(f.model, 0, (size_t)f.model_bytes);
++    uint32_t state = 7919;
++    for (unsigned tensor = 0; tensor < 2; tensor++) {
++        iq2_block *b = (iq2_block *)((char *)f.model + tensor * f.up_off);
++        for (unsigned e = 0; e < f.experts; e++) {
++            if (f.experts != EXPERTS && !used[e]) continue;
++            for (uint64_t i = (uint64_t)e * f.mid_dim * f.input_dim / 256;
++                 i < (uint64_t)(e + 1) * f.mid_dim * f.input_dim / 256; i++) {
++                b[i].d = (uint16_t)(0x1000u + (random_u32(&state) & 0x7ffu));
++                for (unsigned j = 0; j < sizeof(b[i].qs); j++) b[i].qs[j] = random_u32(&state);
++            }
++        }
++    }
++    q2_block *b = (q2_block *)((char *)f.model + f.down_off);
++    for (unsigned e = 0; e < f.experts; e++) {
++        if (f.experts != EXPERTS && !used[e]) continue;
++        /* Dense prefixes use width-dependent expert strides, including at the highest ID. */
++        const uint64_t first = (uint64_t)e * (f.experts != EXPERTS ? output_dim - 1 : max_output) * f.mid_dim / 256;
++        const uint64_t end = (uint64_t)(e + 1) * max_output * f.mid_dim / 256;
++        for (uint64_t i = first; i < end; i++) {
++            b[i].d = (uint16_t)(0x1c00u + (random_u32(&state) & 0x7ffu));
++            b[i].dmin = (uint16_t)(0x1800u + (random_u32(&state) & 0x7ffu));
++            for (unsigned j = 0; j < sizeof(b[i].scales); j++) b[i].scales[j] = random_u32(&state);
++            for (unsigned j = 0; j < sizeof(b[i].qs); j++) b[i].qs[j] = random_u32(&state);
++        }
++    }
++    /* Each width uses a densely packed prefix with its own expert stride. */
++    CHECK(ds4_gpu_set_model_map(f.model, f.model_bytes));
++    f.x = ds4_gpu_tensor_alloc(sizeof(input));
++    f.ids = ds4_gpu_tensor_alloc(f.selected * sizeof(int32_t));
++    f.weights = ds4_gpu_tensor_alloc(f.selected * sizeof(float));
++    f.addend = ds4_gpu_tensor_alloc(sizeof(addend));
++    actual = malloc((f.selected * max_output + 2 * GUARD) * sizeof(float));
++    CHECK(f.x && f.ids && f.weights && f.addend && actual);
++    for (unsigned i = 0; i < OUTPUTS; i++) {
++        const uint64_t bytes = (capacity[i] + 2 * GUARD) * sizeof(float);
++        slabs[i] = ds4_gpu_tensor_alloc(bytes);
++        reference[i] = malloc(bytes);
++        CHECK(slabs[i] && reference[i]);
++        f.result[i] = ds4_gpu_tensor_view(slabs[i], GUARD * sizeof(float), capacity[i] * sizeof(float));
++        CHECK(f.result[i]);
++    }
++    for (unsigned i = 0; i < max_output; i++)
++        addend[i] = ((int)(random_u32(&state) % 101) - 50) / 256.0f;
++    CHECK(ds4_gpu_tensor_write(f.addend, 0, addend, sizeof(addend)));
++
++    for (unsigned c = 0; c < sizeof(widths) / sizeof(*widths); c++) {
++        const bool with_addend = c == 3;
++        if (glm53 && with_addend) {
++            printf("Q2 decode profile=glm53 experts=%u width=%u addend=1: SKIP (non-TP eight-route addend unsupported)\n",
++                   f.experts, widths[c]);
++            continue;
++        }
++        /* gate ne11=1 broadcasts x. The fused IQ2 kernel also uses idx%ne11
++         * for gate/up stores: only their first mid_dim entries are shared scratch,
++         * with no defined winning expert. Mid instead uses idx and saves all
++         * selected rows; mid/out are deterministic observable outputs. */
++        /* Eight routes consume all per-expert Q2 rows, including with the tuned down path. */
++        const uint32_t count[OUTPUTS] = {f.mid_dim, f.mid_dim, f.selected * f.mid_dim,
++                                         glm53 ? f.selected * widths[c] : 0, widths[c]};
++        const unsigned variants = (full_experts || glm53) && c == 0 && !reference_only ? 2 : 1;
++        for (unsigned variant = 0; variant < variants; variant++) {
++            const bool pair_case = (full_experts || glm53) && c == 0 && variant == 0 && !reference_only;
++            const bool down_case = (full_experts || glm53) && c == 0 && variant == 1 && !reference_only;
++            const char *name = full_experts && pair_case ? "IQ2 pack2 shape eligible (Q2 off)" :
++                               full_experts && down_case ? "Q2 sum6 static eligible (shape off)" :
++                               reference_only ? (glm53 ? "reference (Q2 generic down)" : "reference") :
++                               glm53 && pair_case ? "IQ2 glm53 shape eligible (Q2 generic down)" :
++                               glm53 && down_case ? "Q2 glm53 down shape eligible (IQ2 generic pair)" :
++                               glm53 ? "IQ2 glm53 / Q2 down guard probes" :
++                               profile && c == 0 ? (profile == PROFILE_V41 ? "Q2 v41 enum eligible" : "Q2 pro enum eligible") :
++                               profile ? "Q2 fallback (guarded)" : "Q2 fallback (shape off)";
++            const unsigned runs = !full_experts || reference_only || c == 0 ? 4 : 1;
++            for (unsigned route = 0; route < ROUTES; route++) {
++                state = 65537u + route * 104729u;
++                for (unsigned i = 0; i < f.input_dim; i++)
++                    input[i] = ldexpf(((int)(random_u32(&state) % 1025) - 512) / 1024.0f, (int)route - 2);
++                CHECK(ds4_gpu_tensor_write(f.x, 0, input, sizeof(input)));
++                CHECK(ds4_gpu_tensor_write(f.ids, 0, ids[route], f.selected * sizeof(int32_t)));
++                CHECK(ds4_gpu_tensor_write(f.weights, 0, weights[route], f.selected * sizeof(float)));
++                for (unsigned run = 0; run < runs; run++) {
++                    const bool rollback = reference_only || run == 0 || ((full_experts || glm53) ? run == 2 : run == 3);
++                    const char *rollback_values[] = {"1", "0", ""}; /* Presence, not truthiness. */
++                    if (glm53) {
++                        CHECK(setenv(disable[1], "1", 1) == 0);
++                        CHECK(!rollback && !down_case ? unsetenv(disable[3]) == 0 : setenv(disable[3], "1", 1) == 0);
++                        CHECK(!rollback && !pair_case ? unsetenv(disable[4]) == 0 : setenv(disable[4], "1", 1) == 0);
++                    } else if (full_experts) {
++                        CHECK(pair_case && !rollback ? unsetenv(disable[0]) == 0 : setenv(disable[0], "1", 1) == 0);
++                        /* Non-eligible widths/addend request tuning once, then check its fallback guards. */
++                        CHECK((down_case && !rollback) || (!reference_only && c != 0) ?
++                              unsetenv(disable[1]) == 0 : setenv(disable[1], "1", 1) == 0);
++                    } else {
++                        CHECK(rollback ? setenv(disable[1], rollback_values[(route + run) % 3], 1) == 0
++                                       : unsetenv(disable[1]) == 0);
++                    }
++                    for (unsigned i = 0; i < OUTPUTS; i++) {
++                        for (uint32_t j = 0; j < capacity[i] + 2 * GUARD; j++) {
++                            const uint32_t bits = j >= GUARD && j < GUARD + count[i] ?
++                                0x7fc00001u + run : sentinel;
++                            memcpy(&actual[j], &bits, sizeof(bits));
++                        }
++                        CHECK(ds4_gpu_tensor_write(slabs[i], 0, actual, (capacity[i] + 2 * GUARD) * sizeof(float)));
++                    }
++                    CHECK(ds4_gpu_begin_commands());
++                    CHECK(run_moe(&f, widths[c], with_addend));
++                    CHECK(ds4_gpu_end_commands());
++                    for (unsigned i = 0; i < OUTPUTS; i++) {
++                        const uint64_t bytes = (capacity[i] + 2 * GUARD) * sizeof(float);
++                        CHECK(ds4_gpu_tensor_read(slabs[i], 0, actual, bytes));
++                        for (uint32_t j = 0; j < capacity[i] + 2 * GUARD; j++) {
++                            uint32_t bits, expected;
++                            memcpy(&bits, &actual[j], sizeof(bits));
++                            const bool active = j >= GUARD && j < GUARD + count[i];
++                            if ((active && !isfinite(actual[j])) || (!active && bits != sentinel)) {
++                                fprintf(stderr, "Q2 invalid/guard experts=%u variant=%s width=%u addend=%d route=%u run=%u %s[%u]=0x%08x\n",
++                                        f.experts, full_experts || profile ? name : "default", widths[c], with_addend, route, run, names[i], j, bits);
++                                goto done;
++                            }
++                            if (run && !(i < 2 && active) &&
++                                memcmp(&reference[i][j], &actual[j], sizeof(float))) {
++                                memcpy(&expected, &reference[i][j], sizeof(expected));
++                                fprintf(stderr, "Q2 mismatch experts=%u variant=%s width=%u addend=%d route=%u run=%u %s[%u] ref=0x%08x actual=0x%08x\n",
++                                        f.experts, full_experts || profile ? name : "default", widths[c], with_addend, route, run, names[i], j, expected, bits);
++                                goto done;
++                            }
++                            if (i == 4 && active && route == 2)
++                                CHECK(actual[j] == (with_addend ? addend[j - GUARD] : 0.0f));
++                            /* FNV-1a, canonical low-to-high bytes of every defined
++                             * output word, once per case, independent of run mode. */
++                            if (run == 0 && variant == 0 && (i == 2 || i == 4) && active) {
++                                for (unsigned byte = 0; byte < sizeof(bits); byte++) {
++                                    checksum ^= (bits >> (8 * byte)) & 0xffu;
++                                    checksum *= UINT64_C(1099511628211);
++                                }
++                            }
++                        }
++                        if (run == 0) memcpy(reference[i], actual, bytes);
++                    }
++                }
++            }
++            if (full_experts)
++                printf("Q2 decode experts=%u variant=%s width=%u addend=%d: PASS (4 routes x %s, mid/out %s, scratch finite, sentinels intact)\n",
++                       f.experts, name, widths[c], with_addend, reference_only ? "AAAA" : c == 0 ? "ABAB" : "A",
++                       runs == 4 ? "bitwise exact" : "finite");
++            else if (profile)
++                printf("Q2 decode profile=%s experts=%u input=%u mid=%u variant=%s width=%u addend=%d: PASS (4 routes x %s, %s, sentinels intact)\n",
++                       profile == PROFILE_V41 ? "v41" : profile == PROFILE_PRO ? "pro" : "glm53",
++                       f.experts, f.input_dim, f.mid_dim, name, widths[c], with_addend,
++                       reference_only ? "AAAA" : glm53 ? "ABAB" : "ABBA",
++                       glm53 ? "8 expert-output scratch rows/mid/out bitwise exact" : "mid/out bitwise exact, scratch finite");
++            else
++                printf("Q2 decode width=%u addend=%d: PASS (4 routes x %s, mid/out bitwise exact, scratch finite, sentinels intact)\n",
++                       widths[c], with_addend, reference_only ? "AAAA" : "ABBA");
++        }
++    }
++    printf("Q2 defined outputs checksum=%016llx (%s)\n",
++           (unsigned long long)checksum,
++           glm53 ? "mid/out bits, once per executed case; addend skipped" :
++                   "all mid/out bits, once per case");
++
++    rc = 0;
++done:
++    if (ds4_gpu_commands_active() && !ds4_gpu_end_commands()) rc = 1;
++    for (unsigned i = 0; i < OUTPUTS; i++) {
++        ds4_gpu_tensor_free(f.result[i]);
++        ds4_gpu_tensor_free(slabs[i]);
++        free(reference[i]);
++    }
++    ds4_gpu_tensor_free(f.x);
++    ds4_gpu_tensor_free(f.ids);
++    ds4_gpu_tensor_free(f.weights);
++    ds4_gpu_tensor_free(f.addend);
++    ds4_gpu_cleanup();
++    free(f.model);
++    free(actual);
++    for (unsigned i = 0; i < sizeof(disable) / sizeof(*disable); i++) {
++        if (saved[i] ? setenv(disable[i], saved[i], 1) != 0 : unsetenv(disable[i]) != 0) rc = 1;
++        free(saved[i]);
++    }
++    return rc;
++}

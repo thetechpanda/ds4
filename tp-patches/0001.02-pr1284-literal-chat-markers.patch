@@ -1,0 +1,2587 @@
+diff --git a/.gitignore b/.gitignore
+index 337ef43d710ad4b5d52b65df54392c545897c5e4..987b7caed44095478022fa652d0535fac4843a0a 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -111,6 +111,7 @@
+ /tests/test_cuda_ssd_repack
+ /tests/test_deepseek41_gguf
+ /tests/test_qwen4_ngrams
++/tests/test_chat_markers
+ /tests/test_qwen4_ngram_state
+ /tests/test_qwen4_mtp_prefill
+ /tests/test_qwen4_mtp_policy
+diff --git a/Makefile b/Makefile
+index dd0ea676a3cb6edfda33c9a040952198609eb532..fa1cb0d55f66b81b6325f5de6f6c83c929e25dff 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1201,6 +1201,16 @@ tests/test_qwen4_ngrams.o: tests/test_qwen4_ngrams.c ds4.c ds4.h
+ tests/test_qwen4_ngrams: tests/test_qwen4_ngrams.o $(filter-out ds4_cpu.o,$(CPU_CORE_OBJS))
+ 	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -o $@ $^ $(LDLIBS)
+ 
++tests/test_chat_markers.o: tests/test_chat_markers.c tests/vocab_fixture.h ds4.c ds4.h ds4_kvstore.h
++	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -Wno-unused-function -DDS4_NO_GPU -I. -c -o $@ $<
++
++tests/test_chat_markers: tests/test_chat_markers.o ds4_kvstore.o rax.o $(filter-out ds4_cpu.o,$(CPU_CORE_OBJS))
++	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -o $@ $^ $(METAL_LDLIBS)
++
++.PHONY: test-chat-markers
++test-chat-markers: tests/test_chat_markers
++	./tests/test_chat_markers
++
+ .PHONY: test-qwen4-ngrams
+ test-qwen4-ngrams: tests/test_qwen4_ngrams
+ 	./tests/test_qwen4_ngrams
+@@ -1554,6 +1564,7 @@ test: ds4_test ds4_agent_test ds4-eval q4k-dot-test mxfp4-dot-test test-session-
+ 	./tests/test_gpu_args
+ 	./tests/test_gpu_args_cli.sh
+ 	./tests/test_prompt_prefix
++	./tests/test_chat_markers
+ 	./tests/test_sampling
+ 	./tests/test_deepseek4_vision_image
+ 	./tests/test_image_decode
+@@ -1620,6 +1631,7 @@ clean:
+ 	rm -f tests/test_mmvq_cuda tests/test_mmvq_rocm
+ 	rm -f tests/test_qwen4_ngrams
+ 	rm -f tests/test_qwen4_memory tests/test_qwen4_mtp_policy tests/test_qwen4_ssd_experts
++	rm -f tests/test_chat_markers
+ 	rm -f tests/test_qwen4_ngram_state
+ 	rm -f tests/test_qwen4_mtp_prefill
+ 	rm -f tests/test_qwen4_generation
+diff --git a/docs/SERVER.md b/docs/SERVER.md
+index 07581250012262d8a7e64d3d93a0056f3c65e550..7733cd569e5ced04fecdc802667fd761c387d3c8 100644
+--- a/docs/SERVER.md
++++ b/docs/SERVER.md
+@@ -132,6 +132,13 @@ workloads, the controls are `--kv-cache-min-tokens`,
+ `--kv-cache-boundary-trim-tokens`, and `--kv-cache-boundary-align-tokens`.
+ Check `./ds4-server --help` for their defaults.
+ 
++Marker strings such as `<｜User｜>`, `<|user|>` or `<think>` that appear inside
++message content are tokenized as ordinary text. Internally the rendered prompt
++carries a `0x01` byte in front of such a string; the tokenizer drops it, and
++cache keys derived from tokens carry it too, so prompt text and cache keys
++stay byte-identical. Set `DS4_SERVER_KV_DEBUG=1` to log disk cache lookups
++that find no matching prefix.
++
+ Quantization variants may share compatible prefixes. Add
+ `--kv-cache-reject-different-quant` for same-quant reuse only.
+ Cache files contain prompt text and model state: treat the directory as
+diff --git a/docs/TESTING.md b/docs/TESTING.md
+index 9d168800e66b6e881665229a1daecfbb9baf9456..dbdcf31947e38993afca751b5e45efef9e259a73 100644
+--- a/docs/TESTING.md
++++ b/docs/TESTING.md
+@@ -12,11 +12,16 @@ It also records which checks were not completed. A smoke test is not full QA.
+ Model-free checks include:
+ 
+ ```sh
+-make ds4_test ds4_agent_test test-session-state
++make ds4_test ds4_agent_test test-session-state test-chat-markers
+ ./ds4_test --server
+ ./ds4_agent_test
+ ```
+ 
++`test-chat-markers` checks that chat marker strings in message content are
++tokenized as plain text for every model family, using synthetic vocabularies.
++`DS4_TEST_CHAT_MARKER_MODELS="a.gguf b.gguf"` also runs it on real vocabularies;
++those files are only memory-mapped, no backend is initialized.
++
+ On Metal, small GPU tensor tests are available without loading a full GGUF:
+ 
+ ```sh
+diff --git a/ds4.c b/ds4.c
+index 3c2866a9a24578462b2489f2f8e41ecf2f335d26..8c65994c1e7e5859b82e5e4865c2ed5d22159304 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -48084,6 +48084,50 @@ void ds4_tokenize_text(ds4_engine *e, const char *text, ds4_tokens *out) {
+     bpe_tokenize_text(&e->vocab, text ? text : "", out);
+ }
+ 
++/* Chat marker strings the rendered-chat tokenizer turns into special tokens.
++ * With a NULL vocab every marker is listed with token id 0: the escaping code
++ * must not depend on the loaded model, only on whether a string looks like a
++ * marker. */
++typedef struct {
++    const char *text;
++    int token;
++} chat_marker;
++
++#define CHAT_MARKER_COUNT 25
++
++static void chat_markers(const ds4_vocab *vocab, chat_marker *out) {
++#define MARKER_ID(field) (vocab ? vocab->field : 0)
++    const chat_marker table[CHAT_MARKER_COUNT] = {
++        {"<｜begin▁of▁sentence｜>", MARKER_ID(bos_id)},
++        {"<｜end▁of▁sentence｜>",   MARKER_ID(eos_id)},
++        {"[gMASK]",                MARKER_ID(bos_id)},
++        {"<sop>",                  MARKER_ID(sop_id)},
++        {"<|system|>",             MARKER_ID(system_id)},
++        {"<｜System｜>",            vocab && DS4_MODEL_FAMILY != DS4_MODEL_FAMILY_DEEPSEEK41 ? -1 : MARKER_ID(system_id)},
++        {"<｜User｜>",              MARKER_ID(user_id)},
++        {"<｜Assistant｜>",         MARKER_ID(assistant_id)},
++        {"<|user|>",               MARKER_ID(user_id)},
++        {"<|assistant|>",          MARKER_ID(assistant_id)},
++        {"<|observation|>",        MARKER_ID(observation_id)},
++        {"<think>",                MARKER_ID(think_start_id)},
++        {"</think>",               MARKER_ID(think_end_id)},
++        {"<tool_call>",            MARKER_ID(tool_call_start_id)},
++        {"</tool_call>",           MARKER_ID(tool_call_end_id)},
++        {"<tool_response>",        MARKER_ID(tool_response_start_id)},
++        {"</tool_response>",       MARKER_ID(tool_response_end_id)},
++        {"<arg_key>",              MARKER_ID(arg_key_start_id)},
++        {"</arg_key>",             MARKER_ID(arg_key_end_id)},
++        {"<arg_value>",            MARKER_ID(arg_value_start_id)},
++        {"</arg_value>",           MARKER_ID(arg_value_end_id)},
++        {"｜DSML｜",                MARKER_ID(dsml_id)},
++        {"<|im_start|>",           MARKER_ID(im_start_id)},
++        {"<|im_end|>",             MARKER_ID(im_end_id)},
++        {"<|endoftext|>",          MARKER_ID(endoftext_id)},
++    };
++#undef MARKER_ID
++    memcpy(out, table, sizeof(table));
++}
++
+ static bool special_token_at(const ds4_vocab *vocab, const char *p, int *token, size_t *len) {
+     const unsigned char c = (unsigned char)*p;
+     if (c != '<' && c != '[' && c != 0xef) return false;
+@@ -48103,39 +48147,10 @@ static bool special_token_at(const ds4_vocab *vocab, const char *p, int *token,
+         *token = id;
+         return true;
+     }
+-    struct special {
+-        const char *text;
+-        int token;
+-    } specials[] = {
+-        {"<｜begin▁of▁sentence｜>", vocab->bos_id},
+-        {"<｜end▁of▁sentence｜>",   vocab->eos_id},
+-        {"[gMASK]",                vocab->bos_id},
+-        {"<sop>",                  vocab->sop_id},
+-        {"<|system|>",             vocab->system_id},
+-        {"<｜System｜>",            DS4_MODEL_FAMILY == DS4_MODEL_FAMILY_DEEPSEEK41 ? vocab->system_id : -1},
+-        {"<｜User｜>",              vocab->user_id},
+-        {"<｜Assistant｜>",         vocab->assistant_id},
+-        {"<|user|>",               vocab->user_id},
+-        {"<|assistant|>",          vocab->assistant_id},
+-        {"<|observation|>",        vocab->observation_id},
+-        {"<think>",                vocab->think_start_id},
+-        {"</think>",               vocab->think_end_id},
+-        {"<tool_call>",            vocab->tool_call_start_id},
+-        {"</tool_call>",           vocab->tool_call_end_id},
+-        {"<tool_response>",        vocab->tool_response_start_id},
+-        {"</tool_response>",       vocab->tool_response_end_id},
+-        {"<arg_key>",              vocab->arg_key_start_id},
+-        {"</arg_key>",             vocab->arg_key_end_id},
+-        {"<arg_value>",            vocab->arg_value_start_id},
+-        {"</arg_value>",           vocab->arg_value_end_id},
+-        {"｜DSML｜",                vocab->dsml_id},
+-        {"<|im_start|>",           vocab->im_start_id},
+-        {"<|im_end|>",             vocab->im_end_id},
+-        {"<|endoftext|>",          vocab->endoftext_id},
+-    };
+-
+-    for (size_t i = 0; i < sizeof(specials) / sizeof(specials[0]); i++) {
+-        if (specials[i].token < 0) continue;
++    chat_marker specials[CHAT_MARKER_COUNT];
++    chat_markers(vocab, specials);
++    for (size_t i = 0; i < CHAT_MARKER_COUNT; i++) {
++        if (specials[i].token < 0 || !specials[i].text) continue;
+         size_t n = strlen(specials[i].text);
+         if (!strncmp(p, specials[i].text, n)) {
+             *token = specials[i].token;
+@@ -48146,6 +48161,45 @@ static bool special_token_at(const ds4_vocab *vocab, const char *p, int *token,
+     return false;
+ }
+ 
++/* Length of the chat marker string at p, or 0. Independent of the vocab. */
++static size_t chat_marker_len_at(const char *p) {
++    const unsigned char c = (unsigned char)*p;
++    if (c != '<' && c != '[' && c != 0xef) return 0; /* first byte of any marker */
++    chat_marker markers[CHAT_MARKER_COUNT];
++    chat_markers(NULL, markers);
++    for (size_t i = 0; i < CHAT_MARKER_COUNT; i++) {
++        if (!markers[i].text) continue;
++        size_t n = strlen(markers[i].text);
++        if (!strncmp(p, markers[i].text, n)) return n;
++    }
++    return 0;
++}
++
++/* Keep marker strings inside message content out of the special-token path.
++ * Each marker gets a DS4_CHAT_ESCAPE byte in front and a literal escape byte is
++ * doubled; tokenize_rendered_chat_vocab() removes the escapes and tokenizes
++ * the marker as ordinary text. */
++char *ds4_chat_escape_markers(const char *text, size_t len, size_t *out_len) {
++    char *out = xmalloc(len * 2 + 1);
++    size_t n = 0;
++    for (size_t i = 0; i < len;) {
++        size_t m = chat_marker_len_at(text + i);
++        if (m > len - i) m = 0;
++        if (m) {
++            out[n++] = DS4_CHAT_ESCAPE;
++            memcpy(out + n, text + i, m);
++            n += m;
++            i += m;
++        } else {
++            if (text[i] == DS4_CHAT_ESCAPE) out[n++] = DS4_CHAT_ESCAPE;
++            out[n++] = text[i++];
++        }
++    }
++    out[n] = '\0';
++    if (out_len) *out_len = n;
++    return out;
++}
++
+ int ds4_mistral5_control_at(ds4_engine *e, const char *text) {
+     int token;
+     size_t len;
+@@ -48162,27 +48216,80 @@ static void tokenize_rendered_chat_vocab(const ds4_vocab *vocab, const char *tex
+                                          token_vec *out) {
+     if (!text) text = "";
+ 
+-    const char *span = text;
++    /* Text between special tokens is BPE'd as one unit, minus the escape bytes
++     * added by ds4_chat_escape_markers(): an escaped marker or escape byte is
++     * copied through as ordinary text.  Any other escape byte stays as is. */
+     const char *p = text;
++    char *span = xmalloc(strlen(text) + 1);
++    size_t span_len = 0;
+     while (*p) {
+         int token = -1;
+         size_t len = 0;
+-        if (special_token_at(vocab, p, &token, &len)) {
+-            tokenize_span(vocab, span, (size_t)(p - span), out);
++        if (*p == DS4_CHAT_ESCAPE) {
++            len = p[1] == DS4_CHAT_ESCAPE ? 1 : chat_marker_len_at(p + 1);
++            if (len) {
++                memcpy(span + span_len, p + 1, len);
++                span_len += len;
++                p += 1 + len;
++                continue;
++            }
++        } else if (special_token_at(vocab, p, &token, &len)) {
++            tokenize_span(vocab, span, span_len, out);
++            span_len = 0;
+             token_vec_push(out, token);
+             p += len;
+-            span = p;
+             continue;
+         }
+-        p++;
++        span[span_len++] = *p++;
+     }
+-    tokenize_span(vocab, span, (size_t)(p - span), out);
++    tokenize_span(vocab, span, span_len, out);
++    free(span);
+ }
+ 
+ void ds4_tokenize_rendered_chat(ds4_engine *e, const char *text, ds4_tokens *out) {
+     tokenize_rendered_chat_vocab(&e->vocab, text, out);
+ }
+ 
++/* Tokenizer-only engine for tests and tools: maps the GGUF and loads its
++ * vocabulary, nothing else.  No weights are read and no backend is started.
++ * family NULL validates the file as a real model; otherwise it forces the
++ * chat syntax, which lets a synthetic GGUF with only tokenizer metadata stand
++ * in for any family. */
++static int vocab_only_saved_family = -1;
++
++int ds4_engine_open_vocab_only(ds4_engine **out, const char *model_path, const char *family) {
++    *out = NULL;
++    ds4_engine *e = xcalloc(1, sizeof(*e));
++    model_open(&e->model, model_path, false, false);
++    vocab_only_saved_family = (int)DS4_MODEL_FAMILY;
++    if (!family) {
++        config_validate_model(&e->model);
++    } else if (!strcmp(family, "deepseek4")) {
++        g_ds4_shape.family = DS4_MODEL_FAMILY_DEEPSEEK4;
++    } else if (!strcmp(family, "deepseek41")) {
++        g_ds4_shape.family = DS4_MODEL_FAMILY_DEEPSEEK41;
++    } else if (!strcmp(family, "glm")) {
++        g_ds4_shape.family = DS4_MODEL_FAMILY_GLM_DSA;
++    } else if (!strcmp(family, "qwen4")) {
++        g_ds4_shape.family = DS4_MODEL_FAMILY_QWEN4_EXP;
++    } else {
++        model_close(&e->model);
++        free(e);
++        return 1;
++    }
++    vocab_load(&e->vocab, &e->model);
++    *out = e;
++    return 0;
++}
++
++void ds4_engine_close_vocab_only(ds4_engine *e) {
++    if (!e) return;
++    vocab_free(&e->vocab);
++    model_close(&e->model);
++    free(e);
++    if (vocab_only_saved_family >= 0) g_ds4_shape.family = (ds4_model_family)vocab_only_saved_family;
++}
++
+ void ds4_chat_begin(ds4_engine *e, ds4_tokens *tokens) {
+     chat_push_bos_sequence(&e->vocab, tokens);
+ }
+@@ -48306,7 +48413,9 @@ void ds4_chat_append_message(ds4_engine *e, ds4_tokens *tokens, const char *role
+     if (DS4_MODEL_FAMILY == DS4_MODEL_FAMILY_GLM_DSA) {
+         if (!strcmp(role, "system") || !strcmp(role, "developer")) {
+             if (vocab->system_id >= 0) token_vec_push(tokens, vocab->system_id);
+-            tokenize_rendered_chat_vocab(vocab, content, tokens);
++            /* System text can carry user data; callers that want control
++             * markers in it append them with ds4_tokenize_rendered_chat(). */
++            bpe_tokenize_text(vocab, content, tokens);
+         } else if (!strcmp(role, "assistant")) {
+             token_vec_push(tokens, vocab->assistant_id);
+             if (strncmp(content, "<think>", 7) != 0 &&
+@@ -48413,6 +48522,58 @@ char *ds4_token_text(ds4_engine *e, int token, size_t *len) {
+     return out;
+ }
+ 
++typedef struct {
++    char *ptr;
++    size_t len, cap;
++} text_buf;
++
++static void text_buf_append(text_buf *b, const char *s, size_t n) {
++    if (b->len + n + 1 > b->cap) {
++        b->cap = (b->len + n + 1) * 2;
++        b->ptr = xrealloc(b->ptr, b->cap);
++    }
++    memcpy(b->ptr + b->len, s, n);
++    b->len += n;
++    b->ptr[b->len] = '\0';
++}
++
++/* Inverse of ds4_tokenize_rendered_chat(): special tokens become their marker
++ * text, tokens that are ordinary text get marker strings escaped exactly like
++ * ds4_chat_escape_markers() does for message content.  Runs of ordinary tokens
++ * are escaped as a whole because a marker string may span several tokens. */
++char *ds4_tokens_render_chat_text(ds4_engine *e, const ds4_tokens *tokens, size_t *out_len) {
++    chat_marker markers[CHAT_MARKER_COUNT];
++    chat_markers(&e->vocab, markers);
++    text_buf out = {0}, run = {0};
++    text_buf_append(&out, "", 0);
++    text_buf_append(&run, "", 0);
++    for (int i = 0; i < (tokens ? tokens->len : 0); i++) {
++        bool special = false; /* eos is in the table too, as <｜end▁of▁sentence｜> */
++        for (size_t j = 0; !special && j < CHAT_MARKER_COUNT; j++)
++            special = markers[j].token >= 0 && markers[j].token == tokens->v[i];
++        size_t len = 0;
++        char *piece = ds4_token_text(e, tokens->v[i], &len);
++        if (special) {
++            size_t n = 0;
++            char *esc = ds4_chat_escape_markers(run.ptr, run.len, &n);
++            text_buf_append(&out, esc, n);
++            free(esc);
++            run.len = 0;
++            text_buf_append(&out, piece, len);
++        } else {
++            text_buf_append(&run, piece, len);
++        }
++        free(piece);
++    }
++    size_t n = 0;
++    char *esc = ds4_chat_escape_markers(run.ptr, run.len, &n);
++    text_buf_append(&out, esc, n);
++    free(esc);
++    free(run.ptr);
++    if (out_len) *out_len = out.len;
++    return out.ptr;
++}
++
+ static bool vocab_token_is_generation_stop(const ds4_vocab *vocab, int token) {
+     if (!vocab || token < 0) return false;
+     if (token == vocab->eos_id) return true;
+diff --git a/ds4.h b/ds4.h
+index b06822b1befe5a1a70c882cd9540d806a5359b6b..1fc3ab4cf70c04deafe013b71231fd0b39728445 100644
+--- a/ds4.h
++++ b/ds4.h
+@@ -389,7 +389,24 @@ void ds4_tokens_append(ds4_tokens *dst, const ds4_tokens *src);
+ bool ds4_tokens_starts_with(const ds4_tokens *tokens, const ds4_tokens *prefix);
+ 
+ void ds4_tokenize_text(ds4_engine *e, const char *text, ds4_tokens *out);
++/* Tokenize a rendered chat: marker strings such as <｜User｜> or <|user|> become
++ * special tokens.  Message content must go through ds4_chat_escape_markers()
++ * first so its markers stay plain text; raw prompts that are documented to
++ * carry markers are passed as is. */
+ void ds4_tokenize_rendered_chat(ds4_engine *e, const char *text, ds4_tokens *out);
++/* Tokenizer-only engine (tests, tools): maps the GGUF and loads its vocabulary;
++ * no weights, no backend.  family is "deepseek4", "deepseek41", "glm" or
++ * "qwen4" to force the chat syntax for a tokenizer-only GGUF, or NULL to read
++ * it from a real model file.  Returns 0 on success. */
++int ds4_engine_open_vocab_only(ds4_engine **out, const char *model_path, const char *family);
++void ds4_engine_close_vocab_only(ds4_engine *e);
++#define DS4_CHAT_ESCAPE '\x01'
++/* Returns a malloc'd copy of text[0..len) in which every chat marker string is
++ * preceded by DS4_CHAT_ESCAPE (and a literal escape byte is doubled). */
++char *ds4_chat_escape_markers(const char *text, size_t len, size_t *out_len);
++/* Token to text in the form ds4_tokenize_rendered_chat() accepts: special
++ * tokens as their markers, marker strings inside plain tokens escaped. */
++char *ds4_tokens_render_chat_text(ds4_engine *e, const ds4_tokens *tokens, size_t *out_len);
+ void ds4_chat_begin(ds4_engine *e, ds4_tokens *tokens);
+ void ds4_encode_chat_prompt(
+         ds4_engine *e,
+diff --git a/ds4_agent.c b/ds4_agent.c
+index 9ccdf32d1734eec613061ba1a25a0e170574d1db..15a0a311a4b0e63725a8513023a77c509dab80ba 100644
+--- a/ds4_agent.c
++++ b/ds4_agent.c
+@@ -1650,10 +1650,14 @@ static void agent_append_system_prompt(ds4_engine *engine, ds4_tokens *tokens,
+         free(tools_prompt);
+         return;
+     }
+-    if (agent_syntax_is_xml_tool_call(agent_tool_syntax_for_engine(engine)))
++    /* Qwen only: GLM's tool prompt is control text and must be tokenized
++     * below, not appended as plain system content. */
++    if (agent_tool_syntax_for_engine(engine) == AGENT_TOOL_SYNTAX_QWEN)
+         ds4_chat_append_message(engine, tokens, "system", tools_prompt);
+     else {
+-        if (ds4_engine_is_deepseek41(engine))
++        /* GLM's tool prompt is control text too: its <tool_call>/<arg_key>
++         * examples must become the dedicated tokens. */
++        if (ds4_engine_is_deepseek41(engine) || ds4_engine_is_glm_dsa(engine))
+             ds4_chat_append_message(engine, tokens, "system", "");
+         ds4_tokenize_rendered_chat(engine, tools_prompt, tokens);
+     }
+@@ -1712,6 +1716,9 @@ static void agent_worker_maybe_append_system_prompt_reminder(agent_worker *w) {
+     if (ds4_engine_is_mistral5(w->engine) ||
+         agent_tool_syntax_for_engine(w->engine) == AGENT_TOOL_SYNTAX_QWEN) {
+         ds4_chat_append_message(w->engine, &w->transcript, "system", reminder);
++    } else if (agent_tool_syntax_for_engine(w->engine) == AGENT_TOOL_SYNTAX_GLM) {
++        ds4_chat_append_message(w->engine, &w->transcript, "system", "");
++        ds4_tokenize_rendered_chat(w->engine, reminder, &w->transcript);
+     } else {
+         ds4_tokenize_rendered_chat(w->engine, reminder, &w->transcript);
+     }
+diff --git a/ds4_kvstore.c b/ds4_kvstore.c
+index 4eb3022ae5631a662f2b68979ba16a5abbbface0..f83184ffa962ba37c6f778c7f1f805f644d7e4c3 100644
+--- a/ds4_kvstore.c
++++ b/ds4_kvstore.c
+@@ -660,15 +660,8 @@ void ds4_kvstore_close(ds4_kvstore *kc) {
+ char *ds4_kvstore_render_tokens_text(ds4_engine *engine,
+                                      const ds4_tokens *tokens,
+                                      size_t *out_len) {
+-    kv_buf b = {0};
+-    for (int i = 0; i < tokens->len; i++) {
+-        size_t len = 0;
+-        char *piece = ds4_token_text(engine, tokens->v[i], &len);
+-        kv_buf_append(&b, piece, len);
+-        free(piece);
+-    }
+-    if (out_len) *out_len = b.len;
+-    return kv_buf_take(&b);
++    /* Same form the server renders prompts in, so the byte keys agree. */
++    return ds4_tokens_render_chat_text(engine, tokens, out_len);
+ }
+ 
+ bool ds4_kvstore_byte_prefix_match(const char *text, size_t text_len,
+@@ -1198,7 +1191,12 @@ int ds4_kvstore_try_load_text(ds4_kvstore *kc,
+     const size_t prompt_bytes = strlen(prompt_text);
+     int idx = ds4_kvstore_find_text_prefix(kc, prompt_text, model_id, quant_bits,
+                                            ds4_session_ctx(session));
+-    if (idx < 0) return 0;
++    if (idx < 0) {
++        kv_logf(kc, DS4_KVSTORE_LOG_DEBUG,
++                "%s: kv cache text lookup miss prompt_bytes=%zu entries=%d",
++                kv_log_name(kc), prompt_bytes, kc->len);
++        return 0;
++    }
+ 
+     ds4_kvstore_entry e = kc->entry[idx];
+     char *path = kv_xstrdup(e.path);
+diff --git a/ds4_kvstore.h b/ds4_kvstore.h
+index a80e45b0cf4d7a0a6e0b44b35538f615f5035374..1b85fc1461aff58c84e8799739698a17efc06fb8 100644
+--- a/ds4_kvstore.h
++++ b/ds4_kvstore.h
+@@ -31,6 +31,7 @@ typedef enum {
+     DS4_KVSTORE_LOG_DEFAULT,
+     DS4_KVSTORE_LOG_KVCACHE,
+     DS4_KVSTORE_LOG_WARNING,
++    DS4_KVSTORE_LOG_DEBUG,  /* diagnostics the front end may drop */
+ } ds4_kvstore_log_type;
+ 
+ typedef struct {
+diff --git a/ds4_server.c b/ds4_server.c
+index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe07036c8c26a 100644
+--- a/ds4_server.c
++++ b/ds4_server.c
+@@ -150,6 +150,28 @@ static void buf_puts(buf *b, const char *s) {
+     buf_append(b, s, strlen(s));
+ }
+ 
++/* Append text that comes from a message rather than from the chat template.
++ * Chat marker strings inside it are escaped so that ds4_tokenize_rendered_chat()
++ * keeps them as plain text instead of turning them into special tokens. */
++static void buf_put_content_len(buf *b, const char *s, size_t n) {
++    if (!s || !n) return;
++    size_t escaped_len = 0;
++    char *escaped = ds4_chat_escape_markers(s, n, &escaped_len);
++    buf_append(b, escaped, escaped_len);
++    free(escaped);
++}
++
++static void buf_put_content(buf *b, const char *s) {
++    if (s) buf_put_content_len(b, s, strlen(s));
++}
++
++/* An assistant message that starts with a think tag is replayed raw model
++ * output (see text_starts_with_think_tag()); its tags stay real tokens. */
++static void buf_put_assistant_content(buf *b, const char *s) {
++    if (s && (!strncmp(s, "<think>", 7) || !strncmp(s, "</think>", 8))) buf_puts(b, s);
++    else buf_put_content(b, s);
++}
++
+ static void buf_printf(buf *b, const char *fmt, ...) {
+     va_list ap;
+     va_start(ap, fmt);
+@@ -2475,7 +2497,7 @@ static void append_tools_prompt_text(buf *b, const char *tool_schemas, bool v41)
+         "When thinking mode is enabled, finish reasoning with </think> before any tool calls or final response.\n\n"
+         "Otherwise, output directly after </think> with tool calls or final response.\n\n"
+         "### Available Tool Schemas\n\n");
+-    buf_puts(b, tool_schemas);
++    buf_put_content(b, tool_schemas);
+     buf_puts(b, "\n\nYou MUST strictly follow the above defined tool name and parameter schemas to invoke tool calls. "
+                 "Use the exact parameter names from the schemas.");
+ }
+@@ -2614,10 +2636,13 @@ static void append_glm_tools_prompt_text(buf *b, const char *tool_schemas) {
+         char *raw = NULL;
+         if (!json_raw_value(&p, &raw)) break;
+         bool emitted = false;
+-        if (!append_glm_tool_schema_json(b, raw, &emitted)) {
+-            buf_puts(b, raw);
++        buf inner = {0};
++        if (!append_glm_tool_schema_json(&inner, raw, &emitted)) {
++            buf_puts(&inner, raw);
+             emitted = true;
+         }
++        buf_put_content_len(b, inner.ptr, inner.len);
++        buf_free(&inner);
+         free(raw);
+         if (emitted) {
+             buf_puts(b, "\n\n\n");
+@@ -2671,16 +2696,33 @@ static void append_glm_tag_body_text(buf *b, const char *s, const char *end) {
+     }
+ }
+ 
++/* The appenders above only entity-escape (they also build parse-side text).
++ * These variants additionally keep chat marker strings in the text plain. */
++static void buf_escape_markers_from(buf *b, size_t from) {
++    if (b->len <= from) return;
++    size_t n = 0;
++    char *escaped = ds4_chat_escape_markers(b->ptr + from, b->len - from, &n);
++    b->len = from;
++    buf_append(b, escaped, n);
++    free(escaped);
++}
++
++static void append_glm_tag_body_content(buf *b, const char *s, const char *end) {
++    const size_t from = b->len;
++    append_glm_tag_body_text(b, s, end);
++    buf_escape_markers_from(b, from);
++}
++
+ static void append_glm_arg_key_text(buf *b, const char *s) {
+-    append_glm_tag_body_text(b, s, "</arg_key>");
++    append_glm_tag_body_content(b, s, "</arg_key>");
+ }
+ 
+ static void append_glm_arg_value_text(buf *b, const char *s) {
+-    append_glm_tag_body_text(b, s, "</arg_value>");
++    append_glm_tag_body_content(b, s, "</arg_value>");
+ }
+ 
+ static void append_glm_tool_response_text(buf *b, const char *s) {
+-    append_glm_tag_body_text(b, s, "</tool_response>");
++    append_glm_tag_body_content(b, s, "</tool_response>");
+ }
+ 
+ static bool chat_msg_is_glm_tool_result(const chat_msg *m) {
+@@ -2751,14 +2793,39 @@ static void append_dsml_json_literal(buf *b, const char *s, bool v41) {
+     }
+ }
+ 
++static void append_tool_result_content(buf *b, const char *s) {
++    const size_t from = b->len;
++    append_tool_result_text(b, s);
++    buf_escape_markers_from(b, from);
++}
++
++static void append_dsml_attr_content(buf *b, const char *s) {
++    const size_t from = b->len;
++    append_dsml_attr_escaped(b, s);
++    buf_escape_markers_from(b, from);
++}
++
++static void append_dsml_parameter_content(buf *b, const char *s, bool v41) {
++    const size_t from = b->len;
++    append_dsml_parameter_text(b, s, v41);
++    buf_escape_markers_from(b, from);
++}
++
++static void append_dsml_json_content(buf *b, const char *s, bool v41) {
++    const size_t from = b->len;
++    append_dsml_json_literal(b, s, v41);
++    buf_escape_markers_from(b, from);
++}
++
++
+ static void append_dsml_arg(buf *b, const json_arg *arg, bool v41) {
+     buf_puts(b, v41 ? DS41_PARAM_START " name=\"" : "<｜DSML｜parameter name=\"");
+-    append_dsml_attr_escaped(b, arg->key);
++    append_dsml_attr_content(b, arg->key);
+     buf_puts(b, "\" string=\"");
+     buf_puts(b, arg->is_string ? "true" : "false");
+     buf_puts(b, "\">");
+-    if (arg->is_string) append_dsml_parameter_text(b, arg->value, v41);
+-    else append_dsml_json_literal(b, arg->value, v41);
++    if (arg->is_string) append_dsml_parameter_content(b, arg->value, v41);
++    else append_dsml_json_content(b, arg->value, v41);
+     buf_puts(b, v41 ? DS41_PARAM_END "\n" : "</｜DSML｜parameter>\n");
+ }
+ 
+@@ -2842,12 +2909,12 @@ static void append_dsml_tool_calls_text(buf *b, const tool_calls *calls, bool v4
+     for (int i = 0; i < calls->len; i++) {
+         const tool_call *tc = &calls->v[i];
+         buf_puts(b, v41 ? DS41_INVOKE_START " name=\"" : "<｜DSML｜invoke name=\"");
+-        append_dsml_attr_escaped(b, tc->name);
++        append_dsml_attr_content(b, tc->name);
+         buf_puts(b, "\">\n");
+         if (!append_dsml_arguments_from_json(b, tc->arguments, NULL, v41)) {
+             buf_puts(b, v41 ? DS41_PARAM_START " name=\"arguments\" string=\"true\">" :
+                             "<｜DSML｜parameter name=\"arguments\" string=\"true\">");
+-            append_dsml_parameter_text(b, tc->arguments, v41);
++            append_dsml_parameter_content(b, tc->arguments, v41);
+             buf_puts(b, v41 ? DS41_PARAM_END "\n" : "</｜DSML｜parameter>\n");
+         }
+         buf_puts(b, v41 ? DS41_INVOKE_END "\n" : "</｜DSML｜invoke>\n");
+@@ -2911,13 +2978,13 @@ static void append_qwen_tool_calls_text(buf *b, const tool_calls *calls, bool ha
+                     const json_arg *arg = &args.v[idx];
+                     args.v[idx].used = true;
+                     buf_puts(b, "<parameter=");
+-                    append_glm_tag_body_text(b, arg->key, ">");
++                    append_glm_tag_body_content(b, arg->key, ">");
+                     buf_puts(b, ">\n");
+                     if (arg->is_string) {
+-                        append_glm_tag_body_text(b, arg->value, "</parameter>");
++                        append_glm_tag_body_content(b, arg->value, "</parameter>");
+                     } else {
+                         char *min = json_minify_raw_value(arg->value ? arg->value : "null");
+-                        append_glm_tag_body_text(b, min && min[0] ? min : "null", "</parameter>");
++                        append_glm_tag_body_content(b, min && min[0] ? min : "null", "</parameter>");
+                         free(min);
+                     }
+                     buf_puts(b, "\n</parameter>\n");
+@@ -2926,7 +2993,7 @@ static void append_qwen_tool_calls_text(buf *b, const tool_calls *calls, bool ha
+             json_args_free(&args);
+         } else if (tc->arguments && tc->arguments[0]) {
+             buf_puts(b, "<parameter=arguments>\n");
+-            append_glm_tag_body_text(b, tc->arguments, "</parameter>");
++            append_glm_tag_body_content(b, tc->arguments, "</parameter>");
+             buf_puts(b, "\n</parameter>\n");
+         }
+         buf_puts(b, "</function>\n</tool_call>");
+@@ -3005,7 +3072,7 @@ static char *render_deepseek_chat_prompt_text(const chat_msgs *msgs, const char
+         const chat_msg *m = &msgs->v[i];
+         if (!role_is_system(m->role)) continue;
+         if (system.len) buf_puts(&system, "\n\n");
+-        buf_puts(&system, m->content ? m->content : "");
++        buf_put_content(&system, m->content);
+     }
+     for (int i = 0; i < msgs->len; i++) {
+         const chat_msg *m = &msgs->v[i];
+@@ -3025,13 +3092,13 @@ static char *render_deepseek_chat_prompt_text(const chat_msgs *msgs, const char
+             continue;
+         } else if (!strcmp(m->role, "user")) {
+             buf_puts(&out, "<｜User｜>");
+-            buf_puts(&out, m->content ? m->content : "");
++            buf_put_content(&out, m->content);
+             pending_assistant = true;
+             pending_tool_result = false;
+         } else if (!strcmp(m->role, "tool") || !strcmp(m->role, "function")) {
+             if (!pending_tool_result) buf_puts(&out, "<｜User｜>");
+             buf_puts(&out, "<tool_result>");
+-            append_tool_result_text(&out, m->content);
++            append_tool_result_content(&out, m->content);
+             buf_puts(&out, "</tool_result>");
+             pending_assistant = true;
+             pending_tool_result = true;
+@@ -3041,7 +3108,7 @@ static char *render_deepseek_chat_prompt_text(const chat_msgs *msgs, const char
+                 if (think) {
+                     if (tool_context || i > last_user_idx) {
+                         buf_puts(&out, "<think>");
+-                        buf_puts(&out, m->reasoning ? m->reasoning : "");
++                        buf_put_content(&out, m->reasoning);
+                         buf_puts(&out, "</think>");
+                     } else {
+                         buf_puts(&out, "</think>");
+@@ -3050,7 +3117,7 @@ static char *render_deepseek_chat_prompt_text(const chat_msgs *msgs, const char
+                     buf_puts(&out, "</think>");
+                 }
+             }
+-            buf_puts(&out, m->content ? m->content : "");
++            buf_put_assistant_content(&out, m->content);
+             append_dsml_tool_calls_text(&out, &m->calls, false);
+             buf_puts(&out, "<｜end▁of▁sentence｜>");
+             pending_assistant = false;
+@@ -3076,6 +3143,18 @@ static void append_trimmed_text(buf *out, const char *text) {
+     while (*start && isspace(*start)) start++;
+     const unsigned char *end = start + strlen((const char *)start);
+     while (end > start && isspace(end[-1])) end--;
++    buf_put_content_len(out, (const char *)start, (size_t)(end - start));
++}
++
++static void append_trimmed_assistant_text(buf *out, const char *text) {
++    if (!text_starts_with_think_tag(text)) {
++        append_trimmed_text(out, text);
++        return;
++    }
++    const unsigned char *start = (const unsigned char *)text;
++    while (*start && isspace(*start)) start++;
++    const unsigned char *end = start + strlen((const char *)start);
++    while (end > start && isspace(end[-1])) end--;
+     buf_append(out, (const char *)start, (size_t)(end - start));
+ }
+ 
+@@ -3086,7 +3165,7 @@ static void append_glm_assistant_message_prefix(buf *out,
+     if (text_starts_with_think_tag(content)) return;
+     if (preserve_reasoning) {
+         buf_puts(out, "<think>");
+-        buf_puts(out, m && m->reasoning ? m->reasoning : "");
++        buf_put_content(out, m ? m->reasoning : NULL);
+         buf_puts(out, "</think>");
+     } else {
+         buf_puts(out, "<think></think>");
+@@ -3125,7 +3204,7 @@ static char *render_glm_chat_prompt_text(const chat_msgs *msgs,
+         const chat_msg *m = &msgs->v[i];
+         if (!role_is_system(m->role)) continue;
+         buf_puts(&out, "<|system|>");
+-        buf_puts(&out, m->content ? m->content : "");
++        buf_put_content(&out, m->content);
+     }
+ 
+     bool pending_assistant = false;
+@@ -3143,7 +3222,7 @@ static char *render_glm_chat_prompt_text(const chat_msgs *msgs,
+         } else if (!strcmp(m->role, "user")) {
+             observation_open = false;
+             buf_puts(&out, "<|user|>");
+-            buf_puts(&out, m->content ? m->content : "");
++            buf_put_content(&out, m->content);
+             pending_assistant = true;
+         } else if (!strcmp(m->role, "assistant")) {
+             observation_open = false;
+@@ -3151,7 +3230,7 @@ static char *render_glm_chat_prompt_text(const chat_msgs *msgs,
+             buf_puts(&out, "<|assistant|>");
+             append_glm_assistant_message_prefix(
+                 &out, m, think && (tool_context || i > last_user_idx));
+-            append_trimmed_text(&out, m->content);
++            append_trimmed_assistant_text(&out, m->content);
+             append_tool_calls_text_for_syntax(&out, SERVER_MODEL_SYNTAX_GLM,
+                                               &m->calls, tool_orders);
+             pending_assistant = false;
+@@ -3299,27 +3378,27 @@ static char *render_deepseek41_chat_ordered(const chat_msgs *msgs, int start,
+             if (i == 0 && initial_system) {
+                 if (tool_schemas && tool_schemas[0]) buf_puts(&out, "\n\n");
+             } else buf_puts(&out, "<｜System｜>");
+-            buf_puts(&out, m->content ? m->content : "");
++            buf_put_content(&out, m->content);
+             pending = i > 0 || live_tail;
+             user_open = false;
+         } else if (role_is_user_like(m->role)) {
+             buf_puts(&out, user_open ? "\n\n" : "<｜User｜>");
+             if (strcmp(m->role, "user")) {
+                 buf_puts(&out, "<tool_result>");
+-                append_tool_result_text(&out, m->content);
++                append_tool_result_content(&out, m->content);
+                 buf_puts(&out, "</tool_result>");
+-            } else buf_puts(&out, m->content ? m->content : "");
++            } else buf_put_content(&out, m->content);
+             pending = user_open = true;
+         } else if (!strcmp(m->role, "assistant")) {
+             if (pending) {
+                 buf_puts(&out, "<｜Assistant｜>");
+                 if (think && (keep_reasoning || i > last_user)) {
+                     buf_puts(&out, "<think>");
+-                    buf_puts(&out, m->reasoning ? m->reasoning : "");
++                    buf_put_content(&out, m->reasoning);
+                 }
+                 buf_puts(&out, "</think>");
+             }
+-            buf_puts(&out, m->content ? m->content : "");
++            buf_put_assistant_content(&out, m->content);
+             append_dsml_tool_calls_text(&out, &m->calls, true);
+             buf_puts(&out, "<｜end▁of▁sentence｜>");
+             pending = user_open = false;
+@@ -3356,7 +3435,8 @@ static void append_qwen_tools_prompt_text(buf *b, const char *tool_schemas) {
+         }
+         if (emitted) {
+             buf_puts(b, "\n{\"type\": \"function\", \"function\": ");
+-            buf_puts(b, inner.ptr ? inner.ptr : "{}");
++            if (inner.ptr) buf_put_content_len(b, inner.ptr, inner.len);
++            else buf_puts(b, "{}");
+             buf_putc(b, '}');
+         }
+         buf_free(&inner);
+@@ -3381,7 +3461,7 @@ static void append_qwen_tools_prompt_text(buf *b, const char *tool_schemas) {
+ static void append_qwen_tool_response(buf *b, const char *text, size_t len) {
+     char *body = xstrndup(text ? text : "", len);
+     buf_puts(b, "\n<tool_response>\n");
+-    append_glm_tag_body_text(b, body, "</tool_response>");
++    append_glm_tag_body_content(b, body, "</tool_response>");
+     buf_puts(b, "\n</tool_response>");
+     free(body);
+ }
+@@ -3873,13 +3953,13 @@ static char *render_deepseek_live_tool_tail(const chat_msgs *msgs, int start,
+             continue;
+         } else if (!strcmp(m->role, "user")) {
+             buf_puts(&out, "<｜User｜>");
+-            buf_puts(&out, m->content ? m->content : "");
++            buf_put_content(&out, m->content);
+             pending_assistant = true;
+             pending_tool_result = false;
+         } else if (!strcmp(m->role, "tool") || !strcmp(m->role, "function")) {
+             if (!pending_tool_result) buf_puts(&out, "<｜User｜>");
+             buf_puts(&out, "<tool_result>");
+-            append_tool_result_text(&out, m->content);
++            append_tool_result_content(&out, m->content);
+             buf_puts(&out, "</tool_result>");
+             pending_assistant = true;
+             pending_tool_result = true;
+@@ -3888,13 +3968,13 @@ static char *render_deepseek_live_tool_tail(const chat_msgs *msgs, int start,
+                 buf_puts(&out, "<｜Assistant｜>");
+                 if (think) {
+                     buf_puts(&out, "<think>");
+-                    buf_puts(&out, m->reasoning ? m->reasoning : "");
++                    buf_put_content(&out, m->reasoning);
+                     buf_puts(&out, "</think>");
+                 } else {
+                     buf_puts(&out, "</think>");
+                 }
+             }
+-            buf_puts(&out, m->content ? m->content : "");
++            buf_put_assistant_content(&out, m->content);
+             append_dsml_tool_calls_text(&out, &m->calls, false);
+             buf_puts(&out, "<｜end▁of▁sentence｜>");
+             pending_assistant = false;
+@@ -3929,13 +4009,13 @@ static char *render_glm_live_tool_tail(const chat_msgs *msgs, int start,
+         } else if (!strcmp(m->role, "user")) {
+             observation_open = false;
+             buf_puts(&out, "<|user|>");
+-            buf_puts(&out, m->content ? m->content : "");
++            buf_put_content(&out, m->content);
+             pending_assistant = true;
+         } else if (!strcmp(m->role, "assistant")) {
+             observation_open = false;
+             buf_puts(&out, "<|assistant|>");
+             append_glm_assistant_message_prefix(&out, m, think);
+-            append_trimmed_text(&out, m->content);
++            append_trimmed_assistant_text(&out, m->content);
+             append_tool_calls_text_for_syntax(&out, SERVER_MODEL_SYNTAX_GLM,
+                                               &m->calls, tool_orders);
+             pending_assistant = false;
+@@ -11346,6 +11426,9 @@ static void kv_cache_evict(kv_disk_cache *kc, const ds4_tokens *live,
+ 
+ static void kv_cache_log_cb(void *ud, ds4_kvstore_log_type type, const char *msg) {
+     (void)ud;
++    /* The server has no log levels; debug lines are opt-in like
++     * DS4_SERVER_BATCH_LOG. */
++    if (type == DS4_KVSTORE_LOG_DEBUG && !getenv("DS4_SERVER_KV_DEBUG")) return;
+     ds4_log_type stype = DS4_LOG_KVCACHE;
+     if (type == DS4_KVSTORE_LOG_DEFAULT) stype = DS4_LOG_DEFAULT;
+     else if (type == DS4_KVSTORE_LOG_WARNING) stype = DS4_LOG_WARNING;
+@@ -12434,6 +12517,18 @@ static bool complete_tool_call_inside_thinking(server_model_syntax syntax,
+ static int server_eval_token(server *s, server_slot *slot, int token,
+                              char *err, size_t errlen);
+ 
++/* First occurrence of a real template marker in rendered text: skips the ones
++ * that message content escaped (preceded by an odd run of DS4_CHAT_ESCAPE). */
++static const char *strstr_chat_marker(const char *begin, const char *s, const char *marker) {
++    while ((s = strstr(s, marker)) != NULL) {
++        size_t escapes = 0;
++        while (s - (ptrdiff_t)escapes > begin && s[-(ptrdiff_t)escapes - 1] == DS4_CHAT_ESCAPE) escapes++;
++        if (escapes % 2 == 0) return s;
++        s += strlen(marker);
++    }
++    return NULL;
++}
++
+ static char *rendered_chat_system_region(const char *prompt_text) {
+     if (!prompt_text) return xstrdup("");
+     const char *p = prompt_text;
+@@ -12447,14 +12542,21 @@ static char *rendered_chat_system_region(const char *prompt_text) {
+     }
+     while (*p && isspace((unsigned char)*p)) p++;
+ 
+-    const char *user = strstr(p, "<｜User｜>");
+-    const char *assistant = strstr(p, "<｜Assistant｜>");
++    const char *user = strstr_chat_marker(p, p, "<｜User｜>");
++    const char *assistant = strstr_chat_marker(p, p, "<｜Assistant｜>");
+     const char *end = NULL;
+     if (user && assistant) end = user < assistant ? user : assistant;
+     else end = user ? user : assistant;
+     if (!end) end = p + strlen(p);
+     while (end > p && isspace((unsigned char)end[-1])) end--;
+-    return xstrndup(p, (size_t)(end - p));
++    /* The region is re-embedded as message text, which escapes markers again,
++     * so drop the escapes it carries from the rendered prompt. */
++    buf region = {0};
++    for (const char *c = p; c < end; c++) {
++        if (*c == DS4_CHAT_ESCAPE && c + 1 < end) c++;
++        buf_putc(&region, *c);
++    }
++    return buf_take(&region);
+ }
+ 
+ static char *build_invalid_dsml_tool_error_suffix(const request *r,
+@@ -12480,7 +12582,7 @@ static char *build_invalid_dsml_tool_error_suffix(const request *r,
+         buf_puts(&suffix, "</think>");
+     }
+     buf_puts(&suffix, "<｜end▁of▁sentence｜><｜User｜><tool_result>");
+-    append_tool_result_text(&suffix, tool_error.ptr ? tool_error.ptr : "");
++    append_tool_result_content(&suffix, tool_error.ptr ? tool_error.ptr : "");
+     buf_puts(&suffix, "</tool_result><｜Assistant｜>");
+     buf_puts(&suffix, r && ds4_think_mode_enabled(r->think_mode) ? "<think>" : "</think>");
+ 
+@@ -13019,10 +13121,10 @@ static char *build_tool_checkpoint_suffix(const request *r, const char *content,
+     }
+     buf suffix = {0};
+     if (r && ds4_think_mode_enabled(r->think_mode)) {
+-        buf_puts(&suffix, reasoning ? reasoning : "");
++        buf_put_content(&suffix, reasoning);
+         buf_puts(&suffix, syntax_think_close(syntax));
+     }
+-    buf_puts(&suffix, content ? content : "");
++    buf_put_assistant_content(&suffix, content);
+     append_tool_calls_text_for_syntax(&suffix, syntax, calls,
+                                       r ? &r->tool_orders : NULL);
+     if (syntax != SERVER_MODEL_SYNTAX_GLM) {
+@@ -13052,11 +13154,11 @@ static char *build_responses_visible_assistant_suffix(const request *r,
+      * match this visible shortcut and can still use exact token-prefix replay. */
+     if (r && ds4_think_mode_enabled(r->think_mode)) {
+         if (r->reasoning_summary_emit && calls && calls->len > 0) {
+-            buf_puts(&suffix, reasoning ? reasoning : "");
++            buf_put_content(&suffix, reasoning);
+         }
+         buf_puts(&suffix, syntax_think_close(syntax));
+     }
+-    buf_puts(&suffix, content ? content : "");
++    buf_put_assistant_content(&suffix, content);
+     append_tool_calls_text_for_syntax(&suffix, syntax, calls,
+                                       r ? &r->tool_orders : NULL);
+     if (syntax != SERVER_MODEL_SYNTAX_GLM) {
+@@ -13128,10 +13230,10 @@ static char *build_thinking_visible_text(const request *r,
+     buf_append(&visible, r->prompt_text, pt_len - tag_len);
+     if (r->model_syntax == SERVER_MODEL_SYNTAX_GLM) {
+         buf_puts(&visible, "<think></think>");
+-        append_trimmed_text(&visible, content);
++        append_trimmed_assistant_text(&visible, content);
+     } else {
+         buf_puts(&visible, "</think>");
+-        buf_puts(&visible, content ? content : "");
++        buf_put_assistant_content(&visible, content);
+         buf_puts(&visible, "<｜end▁of▁sentence｜>");
+     }
+     return buf_take(&visible);
+@@ -21419,6 +21521,791 @@ static void test_tool_separator_whitespace_is_not_content(void) {
+     tool_calls_free(&calls);
+ }
+ 
++/* Rendered prompts carry DS4_CHAT_ESCAPE in front of marker strings that came
++ * from message content; drop them to compare against the plain text. */
++static char *test_unescaped(const char *text) {
++    char *out = xstrdup(text);
++    char *w = out;
++    for (const char *r = text; *r; r++) {
++        if (*r == DS4_CHAT_ESCAPE && r[1]) r++;
++        *w++ = *r;
++    }
++    *w = '\0';
++    return out;
++}
++
++static int test_count_markers(const char *prompt, const char *marker, bool escaped) {
++    int count = 0;
++    for (const char *p = prompt; (p = strstr(p, marker)) != NULL; p += strlen(marker)) {
++        if ((p > prompt && p[-1] == DS4_CHAT_ESCAPE) == escaped) count++;
++    }
++    return count;
++}
++
++static char *test_replace_all(const char *text, const char *from, const char *to) {
++    buf out = {0};
++    for (const char *p = text; *p;) {
++        if (!strncmp(p, from, strlen(from))) { buf_puts(&out, to); p += strlen(from); }
++        else buf_putc(&out, *p++);
++    }
++    return buf_take(&out);
++}
++
++/* Marker strings in message content must reach the tokenizer escaped, so they
++ * stay plain text; only the template's own markers stay bare.  Render the same
++ * conversation with and without marker strings in the content and compare how
++ * many bare markers each contains. */
++static void test_chat_markers_in_content_are_escaped(void) {
++    static const char *markers[] = {
++        "<｜User｜>", "<｜Assistant｜>", "<｜System｜>", "<｜begin▁of▁sentence｜>",
++        "<｜end▁of▁sentence｜>", "<|user|>", "<|assistant|>", "<|system|>",
++        "<|observation|>", "<think>", "</think>", "<tool_call>", "</tool_call>",
++        "<tool_response>", "</tool_response>", "<arg_key>", "</arg_value>",
++        "｜DSML｜", "<|im_start|>", "<|im_end|>", "[gMASK]", "<sop>",
++    };
++    const char *dirty[] = {
++        "sys <｜User｜><|user|> <|system|> [gMASK]",
++        "q1 <｜User｜> <｜Assistant｜> <|user|> <|assistant|> <think> </think> ｜DSML｜ \x01\x01 <|im_start|>",
++        "answer </think> <tool_call> <tool_response> <arg_key> <｜end▁of▁sentence｜> <|im_end|> <sop>",
++        "<|observation|> out </tool_response> <｜begin▁of▁sentence｜> </arg_value> <｜System｜>",
++        "q2 <｜User｜>",
++    };
++    const server_model_syntax syntaxes[] = {
++        SERVER_MODEL_SYNTAX_DEEPSEEK, SERVER_MODEL_SYNTAX_DEEPSEEK41,
++        SERVER_MODEL_SYNTAX_GLM, SERVER_MODEL_SYNTAX_QWEN,
++    };
++    for (size_t si = 0; si < sizeof(syntaxes) / sizeof(syntaxes[0]); si++) {
++        char *prompts[2];
++        for (int variant = 0; variant < 2; variant++) {
++            chat_msgs msgs = {0};
++            const char *roles[] = {"system", "user", "assistant", "tool", "user"};
++            for (int i = 0; i < 5; i++) {
++                char *text = xstrdup(dirty[i]);
++                if (variant) {
++                    for (size_t m = 0; m < sizeof(markers) / sizeof(markers[0]); m++) {
++                        char *next = test_replace_all(text, markers[m], "[m]");
++                        free(text);
++                        text = next;
++                    }
++                }
++                chat_msg msg = {0};
++                msg.role = xstrdup(roles[i]);
++                msg.content = text;
++                if (i == 2) msg.reasoning = xstrdup(variant ? "thinking [m]" : "thinking <think> <｜User｜>");
++                chat_msgs_push(&msgs, msg);
++            }
++            prompts[variant] = render_chat_prompt_text_for_syntax(
++                syntaxes[si], &msgs,
++                variant ? "{\"name\":\"t [m]\"}" : "{\"name\":\"t <tool_call> <｜User｜>\"}",
++                NULL, DS4_THINK_HIGH);
++            chat_msgs_free(&msgs);
++        }
++        int escaped_total = 0;
++        for (size_t m = 0; m < sizeof(markers) / sizeof(markers[0]); m++) {
++            TEST_ASSERT(test_count_markers(prompts[0], markers[m], false) ==
++                        test_count_markers(prompts[1], markers[m], false));
++            TEST_ASSERT(test_count_markers(prompts[1], markers[m], true) == 0);
++            escaped_total += test_count_markers(prompts[0], markers[m], true);
++        }
++        TEST_ASSERT(escaped_total > 10);
++        /* a literal escape byte in content is doubled */
++        TEST_ASSERT(strstr(prompts[0], "\x01\x01\x01\x01 ") != NULL);
++        free(prompts[0]);
++        free(prompts[1]);
++    }
++
++    size_t n = 0;
++    char *e = ds4_chat_escape_markers("a<|user|>b\x01<think>", 18, &n);
++    TEST_ASSERT(n == strlen(e) && !strcmp(e, "a\x01<|user|>b\x01\x01\x01<think>"));
++    free(e);
++    e = ds4_chat_escape_markers("<|user|>", 3, &n); /* cut off inside a marker */
++    TEST_ASSERT(!strcmp(e, "<|u"));
++    free(e);
++
++    /* the system region helper hands back text without escapes */
++    char *region = rendered_chat_system_region(
++        "<｜begin▁of▁sentence｜>sys \x01<｜User｜> more\x01\x01 x<｜User｜>hi");
++    TEST_ASSERT(!strcmp(region, "sys <｜User｜> more\x01 x"));
++    free(region);
++}
++
++/* ---- marker escaping: helpers, tool calls, raw think tags, suffix builders ---- */
++
++#include "tests/vocab_fixture.h"
++
++static void test_kv_text_stub_file_model(const char *dir, const char *text,
++                                         uint8_t model_id, uint8_t reason,
++                                         uint32_t tokens, uint64_t payload_bytes);
++
++#define TEST_ESC "\x01"
++
++static const server_model_syntax test_syntaxes[] = {
++    SERVER_MODEL_SYNTAX_DEEPSEEK, SERVER_MODEL_SYNTAX_DEEPSEEK41,
++    SERVER_MODEL_SYNTAX_GLM, SERVER_MODEL_SYNTAX_QWEN,
++};
++#define N_TEST_SYNTAXES (sizeof(test_syntaxes) / sizeof(test_syntaxes[0]))
++
++static const char *const test_dirty_text =
++    "a <｜User｜> b <|user|> c </think> <tool_call> ｜DSML｜ <|im_start|> [gMASK] z";
++
++static int test_count_esc(const char *s) {
++    int n = 0;
++    for (; *s; s++) n += *s == DS4_CHAT_ESCAPE;
++    return n;
++}
++
++static void test_expect_str(const char *got, const char *want, int line) {
++    if (strcmp(got, want)) {
++        fprintf(stderr, "ds4_server.c:%d: got \"%s\" want \"%s\"\n", line, got, want);
++        test_failures++;
++    }
++}
++
++#define TEST_EXPECT_STR(got, want) test_expect_str((got), (want), __LINE__)
++
++static void test_chat_content_helpers(void) {
++    buf b = {0};
++    buf_put_content(&b, "p <think> q");
++    TEST_EXPECT_STR(b.ptr, "p " TEST_ESC "<think> q");
++    buf_free(&b);
++    buf_put_content(&b, NULL);
++    TEST_ASSERT(b.len == 0);
++    buf_put_content_len(&b, "<think>xyz", 4);
++    TEST_EXPECT_STR(b.ptr, "<thi");
++    buf_free(&b);
++
++    /* assistant text that starts with a think tag is replayed raw */
++    buf_put_assistant_content(&b, "<think>r</think> x <｜User｜>");
++    TEST_EXPECT_STR(b.ptr, "<think>r</think> x <｜User｜>");
++    buf_free(&b);
++    buf_put_assistant_content(&b, "</think> x <｜User｜>");
++    TEST_EXPECT_STR(b.ptr, "</think> x <｜User｜>");
++    buf_free(&b);
++    buf_put_assistant_content(&b, " <think>r</think> x");
++    TEST_EXPECT_STR(b.ptr, " " TEST_ESC "<think>" "r" TEST_ESC "</think> x");
++    buf_free(&b);
++    buf_put_assistant_content(&b, "plain <｜User｜>");
++    TEST_EXPECT_STR(b.ptr, "plain " TEST_ESC "<｜User｜>");
++    buf_free(&b);
++    buf_put_assistant_content(&b, NULL);
++    TEST_ASSERT(b.len == 0);
++
++    /* trimmed variants: trim first, then escape (or keep raw for think tags) */
++    append_trimmed_text(&b, "  \n <think> a <｜User｜>\t ");
++    TEST_EXPECT_STR(b.ptr, TEST_ESC "<think> a " TEST_ESC "<｜User｜>");
++    buf_free(&b);
++    append_trimmed_assistant_text(&b, "  <think> a <｜User｜>\n");
++    TEST_EXPECT_STR(b.ptr, TEST_ESC "<think> a " TEST_ESC "<｜User｜>");
++    buf_free(&b);
++    append_trimmed_assistant_text(&b, "<think> a <｜User｜>\n ");
++    TEST_EXPECT_STR(b.ptr, "<think> a <｜User｜>");
++    buf_free(&b);
++    append_trimmed_assistant_text(&b, "  hi <｜User｜> \n");
++    TEST_EXPECT_STR(b.ptr, "hi " TEST_ESC "<｜User｜>");
++    buf_free(&b);
++    append_trimmed_assistant_text(&b, NULL);
++    TEST_ASSERT(b.len == 0);
++
++    /* entity-escaping helpers stay pure, the *_content wrappers add markers */
++    append_tool_result_text(&b, "a </tool_result> <think>");
++    TEST_EXPECT_STR(b.ptr, "a &lt;/tool_result> <think>");
++    buf_free(&b);
++    append_tool_result_content(&b, "a </tool_result> <think>");
++    TEST_EXPECT_STR(b.ptr, "a &lt;/tool_result> " TEST_ESC "<think>");
++    buf_free(&b);
++    append_glm_tag_body_text(&b, "x </arg_value> <think>", "</arg_value>");
++    TEST_EXPECT_STR(b.ptr, "x &lt;/arg_value> <think>");
++    buf_free(&b);
++    append_glm_tag_body_content(&b, "x </arg_value> <think>", "</arg_value>");
++    TEST_EXPECT_STR(b.ptr, "x &lt;/arg_value> " TEST_ESC "<think>");
++    buf_free(&b);
++    append_dsml_parameter_content(&b, "v <think> ｜DSML｜", false);
++    TEST_EXPECT_STR(b.ptr, "v " TEST_ESC "<think> " TEST_ESC "｜DSML｜");
++    buf_free(&b);
++    append_dsml_json_content(&b, "{\"a\":\"<think>\"}", false);
++    TEST_EXPECT_STR(b.ptr, "{\"a\":\"" TEST_ESC "<think>\"}");
++    buf_free(&b);
++    append_dsml_attr_content(&b, "n<think>｜DSML｜");
++    TEST_EXPECT_STR(b.ptr, "n&lt;think&gt;" TEST_ESC "｜DSML｜");
++    buf_free(&b);
++
++    /* buf_escape_markers_from only touches what was appended after `from` */
++    buf_puts(&b, "<think>");
++    buf_puts(&b, "<think>");
++    buf_escape_markers_from(&b, 7);
++    TEST_EXPECT_STR(b.ptr, "<think>" TEST_ESC "<think>");
++    buf_free(&b);
++
++    /* strstr_chat_marker: bare markers only, odd escape runs mean "escaped" */
++    const char *t1 = "x " TEST_ESC "<think> y <think>";
++    TEST_ASSERT(strstr_chat_marker(t1, t1, "<think>") == strrchr(t1, '<'));
++    const char *t2 = "x " TEST_ESC TEST_ESC "<think>";
++    TEST_ASSERT(strstr_chat_marker(t2, t2, "<think>") == strstr(t2, "<think>"));
++    const char *t3 = "x " TEST_ESC TEST_ESC TEST_ESC "<think>";
++    TEST_ASSERT(strstr_chat_marker(t3, t3, "<think>") == NULL);
++    const char *t4 = "<think>";
++    TEST_ASSERT(strstr_chat_marker(t4, t4, "<think>") == t4);
++    TEST_ASSERT(strstr_chat_marker(t1, t1, "<nothere>") == NULL);
++
++    /* rendered_chat_system_region skips escaped turn markers and drops escapes */
++    char *region = rendered_chat_system_region(
++        "<｜begin▁of▁sentence｜>rule " TEST_ESC "<｜Assistant｜> and " TEST_ESC TEST_ESC
++        " <｜User｜>Hi<｜Assistant｜><think>");
++    TEST_EXPECT_STR(region, "rule <｜Assistant｜> and " TEST_ESC);
++    free(region);
++}
++
++static void test_fill_dirty_calls(tool_calls *calls, const char *name, const char *arguments) {
++    tool_call tc = {0};
++    tc.name = xstrdup(name);
++    tc.arguments = xstrdup(arguments);
++    tool_calls_push(calls, tc);
++}
++
++static char *test_defang(const char *text) {
++    static const char *markers[] = {
++        "<｜User｜>", "<｜Assistant｜>", "<｜System｜>", "<｜begin▁of▁sentence｜>",
++        "<｜end▁of▁sentence｜>", "<|user|>", "<|assistant|>", "<|system|>",
++        "<|observation|>", "<think>", "</think>", "<tool_call>", "</tool_call>",
++        "<tool_response>", "</tool_response>", "<arg_key>", "</arg_value>",
++        "｜DSML｜", "<|im_start|>", "<|im_end|>", "[gMASK]", "<sop>", "<|endoftext|>",
++    };
++    char *out = xstrdup(text);
++    for (size_t m = 0; m < sizeof(markers) / sizeof(markers[0]); m++) {
++        char *next = test_replace_all(out, markers[m], "[m]");
++        free(out);
++        out = next;
++    }
++    return out;
++}
++
++/* Tool names, argument keys and values, structured JSON values and tool
++ * schemas reach the prompt escaped, for every syntax. */
++static void test_chat_markers_in_tool_calls_are_escaped(void) {
++    static const char *markers[] = {
++        "<｜User｜>", "<｜Assistant｜>", "<｜begin▁of▁sentence｜>", "<｜end▁of▁sentence｜>",
++        "<|user|>", "<|assistant|>", "<|system|>", "<|observation|>", "<think>", "</think>",
++        "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>", "<arg_key>",
++        "</arg_value>", "｜DSML｜", "<|im_start|>", "<|im_end|>", "[gMASK]",
++    };
++    const char *name = "b<think>｜DSML｜";
++    const char *args =
++        "{\"k｜DSML｜y\":\"v <｜User｜> <think> ｜DSML｜ <|im_end|>\",\"n\":1,"
++        "\"obj\":{\"a\":\"<tool_call> ｜DSML｜\"},\"ok\":true}";
++    const char *schema = "{\"name\":\"b\",\"description\":\"d <tool_call> <｜User｜> ｜DSML｜\"}";
++    for (size_t si = 0; si < N_TEST_SYNTAXES; si++) {
++        char *prompts[2];
++        for (int variant = 0; variant < 2; variant++) {
++            chat_msgs msgs = {0};
++            chat_msg user = {0};
++            user.role = xstrdup("user");
++            user.content = xstrdup("go");
++            chat_msgs_push(&msgs, user);
++            chat_msg asst = {0};
++            asst.role = xstrdup("assistant");
++            asst.content = variant ? test_defang("txt <think> 1") : xstrdup("txt <think> 1");
++            asst.reasoning = variant ? test_defang("why <think> 2") : xstrdup("why <think> 2");
++            char *n = variant ? test_defang(name) : xstrdup(name);
++            char *a = variant ? test_defang(args) : xstrdup(args);
++            test_fill_dirty_calls(&asst.calls, n, a);
++            free(n);
++            free(a);
++            /* arguments that are not a JSON object take a fallback path */
++            char *bad = variant ? test_defang("oops <think> ｜DSML｜ <｜User｜>") :
++                                  xstrdup("oops <think> ｜DSML｜ <｜User｜>");
++            test_fill_dirty_calls(&asst.calls, "raw", bad);
++            free(bad);
++            chat_msgs_push(&msgs, asst);
++            chat_msg tool = {0};
++            tool.role = xstrdup("tool");
++            tool.content = variant ? test_defang(test_dirty_text) : xstrdup(test_dirty_text);
++            chat_msgs_push(&msgs, tool);
++            char *sch = variant ? test_defang(schema) : xstrdup(schema);
++            prompts[variant] = render_chat_prompt_text_for_syntax(
++                test_syntaxes[si], &msgs, sch, NULL, DS4_THINK_HIGH);
++            free(sch);
++            chat_msgs_free(&msgs);
++        }
++        int escaped_total = 0;
++        for (size_t m = 0; m < sizeof(markers) / sizeof(markers[0]); m++) {
++            TEST_ASSERT(test_count_markers(prompts[0], markers[m], false) ==
++                        test_count_markers(prompts[1], markers[m], false));
++            escaped_total += test_count_markers(prompts[0], markers[m], true);
++        }
++        TEST_ASSERT(escaped_total >= 17);
++        free(prompts[0]);
++        free(prompts[1]);
++    }
++}
++
++/* An assistant turn that starts with a think tag is raw model output and keeps
++ * real tags; anything else is escaped.  Checked at every place that renders
++ * assistant text, prompts and suffix builders alike. */
++static void test_chat_assistant_think_tag_content_stays_raw(void) {
++    const char *raw = "<think>plan</think> answer <｜User｜> <|user|>";
++    const char *dirty = "x <think>plan</think> answer <｜User｜> <|user|>";
++    for (size_t si = 0; si < N_TEST_SYNTAXES; si++) {
++        const server_model_syntax syntax = test_syntaxes[si];
++        for (int variant = 0; variant < 2; variant++) {
++            const char *content = variant ? dirty : raw;
++            const bool want_esc = variant != 0;
++            chat_msgs msgs = {0};
++            chat_msg user = {0};
++            user.role = xstrdup("user");
++            user.content = xstrdup("hi");
++            chat_msgs_push(&msgs, user);
++            chat_msg asst = {0};
++            asst.role = xstrdup("assistant");
++            asst.content = xstrdup(content);
++            asst.reasoning = xstrdup("r");
++            test_fill_dirty_calls(&asst.calls, "bash", "{\"command\":\"ls\"}");
++            chat_msgs_push(&msgs, asst);
++            chat_msg tool = {0};
++            tool.role = xstrdup("tool");
++            tool.content = xstrdup("ok");
++            chat_msgs_push(&msgs, tool);
++            chat_msg asst2 = {0};
++            asst2.role = xstrdup("assistant");
++            asst2.content = xstrdup(content);
++            chat_msgs_push(&msgs, asst2);
++
++            /* full prompt: both assistant turns */
++            char *prompt = render_chat_prompt_text_for_syntax(
++                syntax, &msgs, NULL, NULL, DS4_THINK_HIGH);
++            TEST_ASSERT((test_count_esc(prompt) > 0) == want_esc);
++            free(prompt);
++
++            /* live tail after the tool call: tool result, then assistant text */
++            char *tail = render_live_tool_tail_for_syntax(syntax, &msgs, 2, NULL, DS4_THINK_HIGH);
++            TEST_ASSERT((test_count_esc(tail) > 0) == want_esc);
++            free(tail);
++            chat_msgs_free(&msgs);
++
++            /* suffix builders for a finished turn */
++            tool_calls calls = {0}, none = {0};
++            test_fill_dirty_calls(&calls, "bash", "{\"command\":\"ls\"}");
++            chat_msgs base = {0};
++            chat_msg u2 = {0};
++            u2.role = xstrdup("user");
++            u2.content = xstrdup("hi");
++            chat_msgs_push(&base, u2);
++            request r;
++            request_init(&r, REQ_CHAT, 128);
++            r.think_mode = DS4_THINK_HIGH;
++            r.model_syntax = syntax;
++            r.reasoning_summary_emit = true;
++            r.prompt_text = render_chat_prompt_text_for_syntax(
++                syntax, &base, NULL, NULL, DS4_THINK_HIGH);
++            char *s;
++            s = build_tool_checkpoint_suffix(&r, content, "r", &calls);
++            TEST_ASSERT((test_count_esc(s) > 0) == want_esc);
++            free(s);
++            s = build_responses_visible_assistant_suffix(&r, content, "r", &calls);
++            TEST_ASSERT((test_count_esc(s) > 0) == want_esc);
++            free(s);
++            s = build_responses_visible_assistant_suffix(&r, content, "r", &none);
++            TEST_ASSERT((test_count_esc(s) > 0) == want_esc);
++            free(s);
++            s = build_thinking_visible_text(&r, content, NULL);
++            TEST_ASSERT(s != NULL && (test_count_esc(s) > 0) == want_esc);
++            free(s);
++            if (syntax == SERVER_MODEL_SYNTAX_QWEN) {
++                s = build_qwen_assistant_suffix(&r, content, "r", true, &calls);
++                TEST_ASSERT((test_count_esc(s) > 0) == want_esc);
++                free(s);
++                s = build_qwen_assistant_suffix(&r, content, NULL, false, &none);
++                TEST_ASSERT((test_count_esc(s) > 0) == want_esc);
++                free(s);
++            }
++            request_free(&r);
++            chat_msgs_free(&base);
++            tool_calls_free(&calls);
++            tool_calls_free(&none);
++        }
++    }
++}
++
++/* What a checkpoint remembers for the live KV must equal, byte for byte, what
++ * the next request renders for the same conversation, markers in content
++ * included. */
++static void test_checkpoint_suffixes_equal_next_render_with_markers(void) {
++    const char *schema = "{\"name\":\"bash\",\"description\":\"d <tool_call> <｜User｜>\","
++                         "\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{}}}}";
++    const char *content = "ans <｜User｜> <|user|> </think> <tool_call> ｜DSML｜ <|im_end|>";
++    const char *reasoning = "why <think> <｜Assistant｜> <|assistant|> <tool_response>";
++    const char *args = "{\"command\":\"echo <｜User｜> <|user|> ｜DSML｜ <think>\"}";
++    for (size_t si = 0; si < N_TEST_SYNTAXES; si++) {
++        const server_model_syntax syntax = test_syntaxes[si];
++        chat_msgs prefix = {0};
++        chat_msg sys = {0};
++        sys.role = xstrdup("system");
++        sys.content = xstrdup(test_dirty_text);
++        chat_msgs_push(&prefix, sys);
++        chat_msg user = {0};
++        user.role = xstrdup("user");
++        user.content = xstrdup(test_dirty_text);
++        chat_msgs_push(&prefix, user);
++        char *prompt_text = render_chat_prompt_text_for_syntax(
++            syntax, &prefix, schema, NULL, DS4_THINK_HIGH);
++
++        request r;
++        request_init(&r, REQ_CHAT, 128);
++        r.think_mode = DS4_THINK_HIGH;
++        r.model_syntax = syntax;
++        r.reasoning_summary_emit = true;
++        r.prompt_text = xstrdup(prompt_text);
++
++        for (int with_calls = 0; with_calls < 2; with_calls++) {
++            for (int kind = 0; kind < 2; kind++) {
++                /* kind 0: tool checkpoint, kind 1: Responses visible suffix;
++                 * without calls only the Responses one is used */
++                if (!with_calls && kind == 0) continue;
++                tool_calls calls = {0};
++                if (with_calls) test_fill_dirty_calls(&calls, "bash", args);
++                char *suffix = kind == 0 ?
++                    build_tool_checkpoint_suffix(&r, content, reasoning, &calls) :
++                    build_responses_visible_assistant_suffix(&r, content, reasoning, &calls);
++                buf canonical = {0};
++                buf_puts(&canonical, prompt_text);
++                buf_puts(&canonical, suffix);
++
++                chat_msgs history = {0};
++                chat_msg hsys = {0};
++                hsys.role = xstrdup("system");
++                hsys.content = xstrdup(test_dirty_text);
++                chat_msgs_push(&history, hsys);
++                chat_msg huser = {0};
++                huser.role = xstrdup("user");
++                huser.content = xstrdup(test_dirty_text);
++                chat_msgs_push(&history, huser);
++                chat_msg asst = {0};
++                asst.role = xstrdup("assistant");
++                asst.content = xstrdup(content);
++                /* a final answer drops reasoning from the visible transcript */
++                asst.reasoning = xstrdup(with_calls ? reasoning : "");
++                if (with_calls) test_fill_dirty_calls(&asst.calls, "bash", args);
++                chat_msgs_push(&history, asst);
++                char *future = render_chat_prompt_text_for_syntax(
++                    syntax, &history, schema, NULL, DS4_THINK_HIGH);
++                if (strcmp(canonical.ptr, future) && syntax != SERVER_MODEL_SYNTAX_QWEN) {
++                    fprintf(stderr, "syntax %zu calls=%d kind=%d:\n  suffix : %s\n  future : %s\n",
++                            si, with_calls, kind, suffix, future + strlen(prompt_text));
++                }
++                /* Qwen's final-answer suffix stops before the newline after <|im_end|> */
++                const size_t clen = strlen(canonical.ptr);
++                TEST_ASSERT(!strcmp(canonical.ptr, future) ||
++                            (syntax == SERVER_MODEL_SYNTAX_QWEN && !strncmp(future, canonical.ptr, clen) &&
++                             !strcmp(future + clen, "\n")));
++                TEST_ASSERT(test_count_esc(suffix) > 0);
++                free(future);
++                chat_msgs_free(&history);
++                buf_free(&canonical);
++                free(suffix);
++                tool_calls_free(&calls);
++            }
++        }
++
++        /* thinking live checkpoint: a prefix of the next render when the client
++         * leaves reasoning out (without tools; with tools a DeepSeek render
++         * keeps an empty <think> block the checkpoint leaves out) */
++        free(r.prompt_text);
++        free(prompt_text);
++        prompt_text = render_chat_prompt_text_for_syntax(
++            syntax, &prefix, NULL, NULL, DS4_THINK_HIGH);
++        r.prompt_text = xstrdup(prompt_text);
++        char *visible = build_thinking_visible_text(&r, content, NULL);
++        TEST_ASSERT(visible != NULL);
++        chat_msgs history = {0};
++        chat_msg hsys = {0};
++        hsys.role = xstrdup("system");
++        hsys.content = xstrdup(test_dirty_text);
++        chat_msgs_push(&history, hsys);
++        chat_msg huser = {0};
++        huser.role = xstrdup("user");
++        huser.content = xstrdup(test_dirty_text);
++        chat_msgs_push(&history, huser);
++        chat_msg asst = {0};
++        asst.role = xstrdup("assistant");
++        asst.content = xstrdup(content);
++        chat_msgs_push(&history, asst);
++        chat_msg next = {0};
++        next.role = xstrdup("user");
++        next.content = xstrdup("next <｜User｜>");
++        chat_msgs_push(&history, next);
++        char *future = render_chat_prompt_text_for_syntax(
++            syntax, &history, NULL, NULL, DS4_THINK_HIGH);
++        if (strncmp(future, visible, strlen(visible))) {
++            fprintf(stderr, "syntax %zu thinking visible:\n  visible: %s\n  future : %s\n", si,
++                    visible + strlen(prompt_text), future + strlen(prompt_text));
++        }
++        TEST_ASSERT(!strncmp(future, visible, strlen(visible)));
++        TEST_ASSERT(test_count_esc(visible) > test_count_esc(prompt_text));
++        free(future);
++        chat_msgs_free(&history);
++        free(visible);
++        request_free(&r);
++        free(prompt_text);
++        chat_msgs_free(&prefix);
++    }
++}
++
++/* The live tool tail carries the same bytes the full render would produce for
++ * those messages, so it must end the full prompt, markers included. */
++static void test_live_tool_tail_is_suffix_of_full_render_with_markers(void) {
++    for (size_t si = 0; si < N_TEST_SYNTAXES; si++) {
++        const server_model_syntax syntax = test_syntaxes[si];
++        chat_msgs msgs = {0};
++        chat_msg user = {0};
++        user.role = xstrdup("user");
++        user.content = xstrdup("run it");
++        chat_msgs_push(&msgs, user);
++        chat_msg asst = {0};
++        asst.role = xstrdup("assistant");
++        asst.content = xstrdup("ok");
++        asst.reasoning = xstrdup("r");
++        test_fill_dirty_calls(&asst.calls, "bash", "{\"command\":\"ls\"}");
++        chat_msgs_push(&msgs, asst);
++        chat_msg tool = {0};
++        tool.role = xstrdup("tool");
++        tool.content = xstrdup(test_dirty_text);
++        chat_msgs_push(&msgs, tool);
++        chat_msg asst2 = {0};
++        asst2.role = xstrdup("assistant");
++        asst2.content = xstrdup("more <think> <｜Assistant｜> <|assistant|> x");
++        asst2.reasoning = xstrdup("why <｜User｜> <think>");
++        test_fill_dirty_calls(&asst2.calls, "bash", "{\"command\":\"pwd <｜User｜>\"}");
++        chat_msgs_push(&msgs, asst2);
++        chat_msg tool2 = {0};
++        tool2.role = xstrdup("tool");
++        tool2.content = xstrdup("out </think> <｜User｜>");
++        chat_msgs_push(&msgs, tool2);
++        chat_msg user2 = {0};
++        user2.role = xstrdup("user");
++        user2.content = xstrdup(test_dirty_text);
++        chat_msgs_push(&msgs, user2);
++
++        char *full = render_chat_prompt_text_for_syntax(
++            syntax, &msgs, NULL, NULL, DS4_THINK_HIGH);
++        char *tail = render_live_tool_tail_for_syntax(
++            syntax, &msgs, 2, NULL, DS4_THINK_HIGH);
++        /* drop the turn-closing bytes the live session still owes */
++        const char *body = tail;
++        const char *closers[] = {"<｜end▁of▁sentence｜>", "<|im_end|>\n"};
++        for (size_t i = 0; i < 2; i++)
++            if (!strncmp(body, closers[i], strlen(closers[i]))) { body += strlen(closers[i]); break; }
++        const size_t blen = strlen(body), flen = strlen(full);
++        if (blen > flen || strcmp(full + flen - blen, body)) {
++            fprintf(stderr, "syntax %zu live tail:\n  tail: %s\n  full: %s\n", si, body,
++                    flen > blen ? full + flen - blen : full);
++        }
++        TEST_ASSERT(blen <= flen && !strcmp(full + flen - blen, body));
++        TEST_ASSERT(test_count_esc(body) >= 6);
++        free(full);
++        free(tail);
++        chat_msgs_free(&msgs);
++    }
++}
++
++/* Error suffixes embed the system prompt region and error detail as tool
++ * output: markers in them are escaped exactly once and the real turn markers
++ * stay bare. */
++static void test_invalid_tool_error_suffix_escapes_markers(void) {
++    chat_msgs msgs = {0};
++    chat_msg sys = {0};
++    sys.role = xstrdup("system");
++    sys.content = xstrdup("rule <think> <｜Assistant｜> <｜User｜> ｜DSML｜ end");
++    chat_msgs_push(&msgs, sys);
++    chat_msg user = {0};
++    user.role = xstrdup("user");
++    user.content = xstrdup("Hi");
++    chat_msgs_push(&msgs, user);
++    request r;
++    request_init(&r, REQ_CHAT, 128);
++    r.think_mode = DS4_THINK_HIGH;
++    r.prompt_text = render_chat_prompt_text_for_syntax(
++        SERVER_MODEL_SYNTAX_DEEPSEEK, &msgs, NULL, NULL, DS4_THINK_HIGH);
++    thinking_state st = {.inside = true};
++    const char *detail = "bad <｜User｜> <think> ｜DSML｜ near";
++
++    char *suffix = build_invalid_dsml_tool_error_suffix(&r, &st, detail);
++    /* the system text went in escaped once, not twice and not bare */
++    TEST_ASSERT(strstr(suffix, "rule " TEST_ESC "<think> " TEST_ESC "<｜Assistant｜> " TEST_ESC
++                               "<｜User｜> " TEST_ESC "｜DSML｜ end") != NULL);
++    TEST_ASSERT(strstr(suffix, "bad " TEST_ESC "<｜User｜> " TEST_ESC "<think> " TEST_ESC
++                               "｜DSML｜ near") != NULL);
++    TEST_ASSERT(strstr(suffix, TEST_ESC TEST_ESC) == NULL);
++    /* the template's own markers: one of each, bare */
++    TEST_ASSERT(test_count_markers(suffix, "<｜User｜>", false) == 1);
++    TEST_ASSERT(test_count_markers(suffix, "<｜Assistant｜>", false) == 1);
++    TEST_ASSERT(test_count_markers(suffix, "<｜end▁of▁sentence｜>", false) == 1);
++    TEST_ASSERT(test_count_markers(suffix, "<think>", false) == 1);
++    TEST_ASSERT(test_count_markers(suffix, "</think>", false) == 1);
++    TEST_ASSERT(test_count_markers(suffix, "｜DSML｜", false) == 0);
++    free(suffix);
++    free(r.prompt_text);
++    r.prompt_text = NULL;
++
++    r.model_syntax = SERVER_MODEL_SYNTAX_GLM;
++    suffix = build_invalid_tool_call_error_suffix(&r, &st, detail);
++    TEST_ASSERT(strstr(suffix, "bad " TEST_ESC "<｜User｜> " TEST_ESC "<think> " TEST_ESC
++                               "｜DSML｜ near") != NULL);
++    TEST_ASSERT(test_count_markers(suffix, "<｜User｜>", false) == 0);
++    TEST_ASSERT(test_count_markers(suffix, "<think>", false) == 1);
++    TEST_ASSERT(test_count_markers(suffix, "</think>", false) == 1);
++    free(suffix);
++
++    r.model_syntax = SERVER_MODEL_SYNTAX_QWEN;
++    suffix = build_invalid_tool_call_error_suffix(&r, &st, detail);
++    TEST_ASSERT(strstr(suffix, "bad " TEST_ESC "<｜User｜> " TEST_ESC "<think> " TEST_ESC
++                               "｜DSML｜ near") != NULL);
++    TEST_ASSERT(test_count_markers(suffix, "<｜User｜>", false) == 0);
++    TEST_ASSERT(test_count_markers(suffix, "<think>", false) == 1); /* generation prompt */
++    free(suffix);
++    request_free(&r);
++    chat_msgs_free(&msgs);
++}
++
++/* The debug line the kvstore emits for a lookup miss is dropped unless
++ * DS4_SERVER_KV_DEBUG is set; every other kv log line is always printed. */
++static char *test_capture_stderr(void (*fn)(void)) {
++    char path[] = "/tmp/ds4-stderr-XXXXXX";
++    int fd = mkstemp(path);
++    TEST_ASSERT(fd >= 0);
++    fflush(stderr);
++    int saved = dup(2);
++    dup2(fd, 2);
++    fn();
++    fflush(stderr);
++    dup2(saved, 2);
++    close(saved);
++    char *out = xmalloc(4096);
++    ssize_t n = pread(fd, out, 4095, 0);
++    out[n > 0 ? n : 0] = 0;
++    close(fd);
++    unlink(path);
++    return out;
++}
++
++static void test_log_debug_line(void) {
++    kv_cache_log_cb(NULL, DS4_KVSTORE_LOG_DEBUG, "zz-debug-line");
++}
++
++static void test_log_normal_line(void) {
++    kv_cache_log_cb(NULL, DS4_KVSTORE_LOG_KVCACHE, "zz-kvcache-line");
++    kv_cache_log_cb(NULL, DS4_KVSTORE_LOG_DEFAULT, "zz-default-line");
++    kv_cache_log_cb(NULL, DS4_KVSTORE_LOG_WARNING, "zz-warning-line");
++}
++
++static void test_kv_debug_log_filter(void) {
++    char *saved = getenv("DS4_SERVER_KV_DEBUG") ? xstrdup(getenv("DS4_SERVER_KV_DEBUG")) : NULL;
++    unsetenv("DS4_SERVER_KV_DEBUG");
++    char *out = test_capture_stderr(test_log_debug_line);
++    TEST_ASSERT(strstr(out, "zz-debug-line") == NULL);
++    free(out);
++    out = test_capture_stderr(test_log_normal_line);
++    TEST_ASSERT(strstr(out, "zz-kvcache-line") && strstr(out, "zz-default-line") &&
++                strstr(out, "zz-warning-line"));
++    free(out);
++    setenv("DS4_SERVER_KV_DEBUG", "1", 1);
++    out = test_capture_stderr(test_log_debug_line);
++    TEST_ASSERT(strstr(out, "zz-debug-line") != NULL);
++    free(out);
++    if (saved) setenv("DS4_SERVER_KV_DEBUG", saved, 1);
++    else unsetenv("DS4_SERVER_KV_DEBUG");
++    free(saved);
++}
++
++/* Server prompts through a real tokenizer (synthetic vocabularies, every
++ * family): content markers never become special tokens, the token-derived text
++ * is the prompt itself, and a cold-snapshot key built from tokens is found by
++ * the server's byte-prefix lookup. */
++static void test_server_prompts_tokenize_and_key_with_vocab(void) {
++    static const char *families[] = {"deepseek4", "deepseek41", "glm", "qwen4"};
++    static const char *cut_markers[] = {"<｜Assistant｜>", "<｜Assistant｜>", "<|assistant|>", "<|im_start|>"};
++    for (size_t si = 0; si < N_TEST_SYNTAXES; si++) {
++        char *path = vocab_fixture_write(families[si]);
++        TEST_ASSERT(path != NULL);
++        if (!path) continue;
++        ds4_engine *e = NULL;
++        TEST_ASSERT(ds4_engine_open_vocab_only(&e, path, families[si]) == 0);
++        if (!e) { free(path); continue; }
++
++        char *prompts[2];
++        ds4_tokens tokens[2] = {{0}, {0}};
++        for (int variant = 0; variant < 2; variant++) {
++            chat_msgs msgs = {0};
++            const char *roles[] = {"system", "user", "assistant", "tool", "user"};
++            for (int i = 0; i < 5; i++) {
++                chat_msg msg = {0};
++                msg.role = xstrdup(roles[i]);
++                msg.content = variant ? test_defang(test_dirty_text) : xstrdup(test_dirty_text);
++                if (i == 2) msg.reasoning = variant ? test_defang("why <think>") : xstrdup("why <think>");
++                chat_msgs_push(&msgs, msg);
++            }
++            prompts[variant] = render_chat_prompt_text_for_syntax(
++                test_syntaxes[si], &msgs, NULL, NULL, DS4_THINK_HIGH);
++            ds4_tokenize_rendered_chat(e, prompts[variant], &tokens[variant]);
++            chat_msgs_free(&msgs);
++        }
++        /* same number of tokens spent on template markers either way: none of
++         * the content markers turned into turn-boundary tokens */
++        int specials[2] = {0, 0};
++        for (int variant = 0; variant < 2; variant++)
++            for (int i = 0; i < tokens[variant].len; i++) specials[variant] += tokens[variant].v[i] >= 256;
++        TEST_ASSERT(specials[0] == specials[1]);
++        TEST_ASSERT(specials[0] > 0);
++
++        size_t key_len = 0;
++        char *all_text = ds4_kvstore_render_tokens_text(e, &tokens[0], &key_len);
++        TEST_ASSERT(key_len == strlen(prompts[0]) && !memcmp(all_text, prompts[0], key_len));
++        free(all_text);
++
++        /* cold snapshot up to the last assistant marker: lookup finds it */
++        ds4_tokens one = {0};
++        ds4_tokenize_rendered_chat(e, cut_markers[si], &one);
++        TEST_ASSERT(one.len == 1);
++        int cut = -1;
++        for (int i = 0; i < tokens[0].len; i++) if (one.len == 1 && tokens[0].v[i] == one.v[0]) cut = i;
++        TEST_ASSERT(cut > 0);
++        ds4_tokens prefix = {0};
++        for (int i = 0; i < cut; i++) ds4_tokens_push(&prefix, tokens[0].v[i]);
++        char *key = ds4_kvstore_render_tokens_text(e, &prefix, &key_len);
++        TEST_ASSERT(key_len < strlen(prompts[0]) && !memcmp(key, prompts[0], key_len));
++
++        char tmpl[] = "/tmp/ds4-kv-vocab-key.XXXXXX";
++        char *dir = mkdtemp(tmpl);
++        TEST_ASSERT(dir != NULL);
++        if (dir) {
++            test_kv_text_stub_file_model(dir, key, (uint8_t)ds4_engine_model_id(e),
++                                         KV_REASON_COLD, 512, 0);
++            kv_disk_cache kc = {0};
++            kc.enabled = true;
++            kc.dir = xstrdup(dir);
++            kc.opt = kv_cache_default_options();
++            int idx = ds4_kvstore_find_text_prefix(&kc, prompts[0], ds4_engine_model_id(e), 2, 32768);
++            TEST_ASSERT(idx >= 0 && kc.entry[idx].text_bytes == key_len);
++            kv_cache_close(&kc);
++            char sha[41], name[44];
++            sha1_bytes_hex(key, strlen(key), sha);
++            snprintf(name, sizeof(name), "%.40s.kv", sha);
++            char *file = path_join(dir, name);
++            unlink(file);
++            free(file);
++            rmdir(dir);
++        }
++        free(key);
++        ds4_tokens_free(&prefix);
++        ds4_tokens_free(&one);
++        for (int v = 0; v < 2; v++) {
++            free(prompts[v]);
++            ds4_tokens_free(&tokens[v]);
++        }
++        ds4_engine_close_vocab_only(e);
++        unlink(path);
++        free(path);
++    }
++}
++
+ static void test_dsml_prompt_escapes_tool_supplied_text(void) {
+     tool_calls calls = {0};
+     tool_call tc = {0};
+@@ -21428,9 +22315,13 @@ static void test_dsml_prompt_escapes_tool_supplied_text(void) {
+ 
+     buf b = {0};
+     append_dsml_tool_calls_text(&b, &calls, false);
+-    TEST_ASSERT(strstr(b.ptr, "echo 2>&1 && echo </｜DSML｜tool_calls>") != NULL);
++    char *plain = test_unescaped(b.ptr);
++    TEST_ASSERT(strstr(plain, "echo 2>&1 && echo </｜DSML｜tool_calls>") != NULL);
+     TEST_ASSERT(strstr(b.ptr, "2&gt;&amp;1") == NULL);
+     TEST_ASSERT(strstr(b.ptr, "&amp;&amp;") == NULL);
++    /* the marker inside the argument must not reach the tokenizer as one */
++    TEST_ASSERT(strstr(b.ptr, "echo </｜DSML｜tool_calls>") == NULL);
++    free(plain);
+     buf_free(&b);
+     tool_calls_free(&calls);
+ 
+@@ -21441,8 +22332,10 @@ static void test_dsml_prompt_escapes_tool_supplied_text(void) {
+     tool_calls_push(&calls, tc);
+ 
+     append_dsml_tool_calls_text(&b, &calls, false);
+-    TEST_ASSERT(strstr(b.ptr, "echo &lt;/｜DSML｜parameter>") != NULL);
+-    TEST_ASSERT(strstr(b.ptr, "echo </｜DSML｜parameter>") == NULL);
++    plain = test_unescaped(b.ptr);
++    TEST_ASSERT(strstr(plain, "echo &lt;/｜DSML｜parameter>") != NULL);
++    TEST_ASSERT(strstr(plain, "echo </｜DSML｜parameter>") == NULL);
++    free(plain);
+     buf_free(&b);
+     tool_calls_free(&calls);
+ 
+@@ -21455,8 +22348,10 @@ static void test_dsml_prompt_escapes_tool_supplied_text(void) {
+     TEST_ASSERT(prompt != NULL);
+     TEST_ASSERT(strstr(prompt, "console.log('<<< < > >>>');") != NULL);
+     TEST_ASSERT(strstr(prompt, "console.log('&lt;") == NULL);
+-    TEST_ASSERT(strstr(prompt, "&lt;/tool_result>\n<｜DSML｜tool_calls>not a real tool call") != NULL);
+-    TEST_ASSERT(strstr(prompt, "<tool_result>console.log('<<< < > >>>');\n</tool_result>\n") == NULL);
++    plain = test_unescaped(prompt);
++    TEST_ASSERT(strstr(plain, "&lt;/tool_result>\n<｜DSML｜tool_calls>not a real tool call") != NULL);
++    TEST_ASSERT(strstr(plain, "<tool_result>console.log('<<< < > >>>');\n</tool_result>\n") == NULL);
++    free(plain);
+     free(prompt);
+     chat_msgs_free(&msgs);
+ }
+@@ -23615,9 +24510,11 @@ static void test_deepseek41_server_tools(void) {
+     buf raw = {0};
+     buf_puts(&raw, "Plan.</think>");
+     append_dsml_tool_calls_text(&raw, &original, true);
++    char *raw_plain = test_unescaped(raw.ptr); /* parse it as sampled text */
+     char *content = NULL, *reasoning = NULL;
+     TEST_ASSERT(parse_generated_message_ex_for_syntax(SERVER_MODEL_SYNTAX_DEEPSEEK41,
+-                raw.ptr, true, &content, &reasoning, &parsed));
++                raw_plain, true, &content, &reasoning, &parsed));
++    free(raw_plain);
+     TEST_ASSERT(parsed.len == 1 && content && !content[0]);
+     TEST_ASSERT(reasoning && !strcmp(reasoning, "Plan."));
+     if (parsed.len == 1) {
+@@ -23859,6 +24756,15 @@ static void ds4_server_unit_tests_run(void) {
+     test_responses_inline_image_content();
+     test_tool_separator_whitespace_is_not_content();
+     test_dsml_prompt_escapes_tool_supplied_text();
++    test_chat_markers_in_content_are_escaped();
++    test_chat_content_helpers();
++    test_chat_markers_in_tool_calls_are_escaped();
++    test_chat_assistant_think_tag_content_stays_raw();
++    test_checkpoint_suffixes_equal_next_render_with_markers();
++    test_live_tool_tail_is_suffix_of_full_render_with_markers();
++    test_invalid_tool_error_suffix_escapes_markers();
++    test_kv_debug_log_filter();
++    test_server_prompts_tokenize_and_key_with_vocab();
+     test_stop_list_parses_all_sequences();
+     test_stop_list_streaming_holds_and_trims_stop_text();
+     test_json_skip_has_nesting_limit();
+diff --git a/tests/ds4_agent_test.c b/tests/ds4_agent_test.c
+index 8a697439c8befc4364211af9183c3ab0bf99c3a6..c13c7d24f05e3f1b44ced4400edfdaa125eac59a 100644
+--- a/tests/ds4_agent_test.c
++++ b/tests/ds4_agent_test.c
+@@ -1,6 +1,7 @@
+ #define DS4_AGENT_TEST
+ #define DS4_AGENT_TEST_NO_MAIN
+ #include "../ds4_agent.c"
++#include "vocab_fixture.h"
+ #include <sys/resource.h>
+ #if defined(__APPLE__) || defined(__linux__)
+ #include <sys/xattr.h>
+@@ -1220,6 +1221,98 @@ static int test_full_context_save(const char *model) {
+     return agent_test_failures ? 1 : 0;
+ }
+ 
++/* Markers in user text (-sys, hints) stay plain tokens; the trusted tool prompt
++ * and its reminder keep their control tokens.  Uses synthetic vocabularies, so
++ * no model file is needed. */
++static int test_token_id_of(ds4_engine *e, const char *marker) {
++    ds4_tokens t = {0};
++    ds4_tokenize_rendered_chat(e, marker, &t);
++    int id = t.len == 1 ? t.v[0] : -1;
++    ds4_tokens_free(&t);
++    return id;
++}
++
++static int test_count_token(const ds4_tokens *t, int from, int id) {
++    int n = 0;
++    for (int i = from; i < t->len; i++) n += t->v[i] == id;
++    return n;
++}
++
++static bool test_tail_equals(const ds4_tokens *t, const ds4_tokens *tail) {
++    return t->len >= tail->len &&
++           !memcmp(t->v + t->len - tail->len, tail->v, (size_t)tail->len * sizeof(int));
++}
++
++static void test_agent_system_prompt_markers(void) {
++    static const char *families[] = {"glm", "deepseek41", "deepseek4", "qwen4"};
++    const char *extra = "extra <|user|> <｜User｜> <think> ｜DSML｜ <tool_call>";
++    const char *sys_text = "rule <|user|> <｜User｜> <think> ｜DSML｜ <tool_call>";
++    for (size_t i = 0; i < sizeof(families) / sizeof(families[0]); i++) {
++        const char *family = families[i];
++        const bool glm = !strcmp(family, "glm");
++        const bool qwen = !strcmp(family, "qwen4");
++        char *path = vocab_fixture_write(family);
++        AGENT_TEST_ASSERT(path != NULL);
++        if (!path) continue;
++        ds4_engine *e = NULL;
++        AGENT_TEST_ASSERT(ds4_engine_open_vocab_only(&e, path, family) == 0);
++        if (!e) { free(path); continue; }
++        const int control = glm ? test_token_id_of(e, "<tool_call>") :
++                            qwen ? -1 : test_token_id_of(e, "｜DSML｜");
++        const int system_marker = glm ? test_token_id_of(e, "<|system|>") :
++                                  !strcmp(family, "deepseek41") ? test_token_id_of(e, "<｜System｜>") : -1;
++
++        /* system prompt: built-in tool text, then the user's extra text */
++        ds4_tokens t = {0}, plain = {0};
++        agent_append_system_prompt(e, &t, extra, false);
++        char *extra_text = xmalloc(strlen(extra) + 3);
++        snprintf(extra_text, strlen(extra) + 3, "\n\n%s", extra);
++        ds4_tokenize_text(e, extra_text, &plain);
++        if (!qwen) AGENT_TEST_ASSERT(test_tail_equals(&t, &plain)); /* Qwen closes the turn after it */
++        if (system_marker >= 0) AGENT_TEST_ASSERT(t.v[0] == system_marker);
++        if (!qwen) {
++            const int tool_text_end = t.len - plain.len;
++            AGENT_TEST_ASSERT(test_count_token(&t, 0, control) > 0);
++            AGENT_TEST_ASSERT(test_count_token(&t, tool_text_end, control) == 0);
++        }
++        if (glm) {
++            AGENT_TEST_ASSERT(test_count_token(&t, 0, test_token_id_of(e, "<arg_key>")) > 0);
++            AGENT_TEST_ASSERT(test_count_token(&t, 0, test_token_id_of(e, "<|user|>")) == 0);
++        }
++        ds4_tokens_free(&t);
++        ds4_tokens_free(&plain);
++        free(extra_text);
++
++        /* the periodic reminder: control tokens, then -sys text as plain tokens */
++        agent_config cfg = {.non_interactive = true};
++        cfg.gen.system = sys_text;
++        agent_worker w = {.cfg = &cfg, .engine = e, .wake_fd = {-1, -1}};
++        pthread_mutex_init(&w.mu, NULL);
++        for (int n = 0; n < AGENT_SYSTEM_PROMPT_REMINDER_TOKENS + 10; n++) ds4_tokens_push(&w.transcript, 65);
++        w.last_system_prompt_reminder_at = 1;
++        const int base = w.transcript.len;
++        agent_worker_maybe_append_system_prompt_reminder(&w);
++        AGENT_TEST_ASSERT(w.transcript.len > base);
++        ds4_tokenize_text(e, sys_text, &plain);
++        if (!qwen) {
++            AGENT_TEST_ASSERT(test_count_token(&w.transcript, base, control) > 0);
++            AGENT_TEST_ASSERT(test_count_token(&w.transcript, w.transcript.len - plain.len, control) == 0);
++            AGENT_TEST_ASSERT(test_tail_equals(&w.transcript, &plain));
++        }
++        if (glm) {
++            AGENT_TEST_ASSERT(w.transcript.v[base] == system_marker);
++            AGENT_TEST_ASSERT(w.transcript.v[w.transcript.len - plain.len - 1] == system_marker);
++        }
++        AGENT_TEST_ASSERT(w.last_system_prompt_reminder_at == w.transcript.len);
++        ds4_tokens_free(&plain);
++        ds4_tokens_free(&w.transcript);
++        pthread_mutex_destroy(&w.mu);
++        ds4_engine_close_vocab_only(e);
++        unlink(path);
++        free(path);
++    }
++}
++
+ int main(int argc, char **argv) {
+     if (argc == 3 && !strcmp(argv[1], "--full-context-save")) return test_full_context_save(argv[2]);
+     if (argc == 3 && !strcmp(argv[1], "--think-fixture")) return test_v41_thinking(argv[2]);
+@@ -1256,6 +1349,7 @@ int main(int argc, char **argv) {
+     test_unicode_output_and_footer();
+     test_footer_only_updates();
+     test_tool_contracts();
++    test_agent_system_prompt_markers();
+     if (agent_test_failures) {
+         fprintf(stderr, "ds4-agent tests: %d failure(s)\n",
+                 agent_test_failures);
+diff --git a/tests/test_chat_markers.c b/tests/test_chat_markers.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..59d284c060f38c72613b2a2a7eca73f3066cc693
+--- /dev/null
++++ b/tests/test_chat_markers.c
+@@ -0,0 +1,529 @@
++/* CPU-only tests for chat marker strings inside message content.
++ *
++ * ds4.c is included so the tokenizer can be driven with a synthetic GGUF
++ * vocabulary (byte tokens plus one family's chat markers); no model file and
++ * no GPU backend is involved (DS4_NO_GPU).  The same assertions run for every
++ * model family that uses the rendered-chat tokenizer, and, when GGUF paths are
++ * given, against the real vocabularies:
++ *
++ *   DS4_TEST_CHAT_MARKER_MODELS="glm.gguf deepseek.gguf"
++ *
++ * Real vocabularies are opened with model_open(), which only maps the file. */
++#ifndef DS4_NO_GPU
++#define DS4_NO_GPU
++#endif
++#include "../ds4.c"
++#include "../ds4_kvstore.h"
++#include "vocab_fixture.h"
++#include <assert.h>
++
++#define CHECK(cond) do { \
++    if (!(cond)) { \
++        fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #cond); \
++        exit(1); \
++    } \
++} while (0)
++
++/* Every marker string ds4 knows, used as message content whatever the family. */
++static const char *all_markers[] = {
++    "<｜begin▁of▁sentence｜>", "<｜end▁of▁sentence｜>", "[gMASK]", "<sop>", "<|system|>",
++    "<｜System｜>", "<｜User｜>", "<｜Assistant｜>", "<|user|>", "<|assistant|>",
++    "<|observation|>", "<think>", "</think>", "<tool_call>", "</tool_call>",
++    "<tool_response>", "</tool_response>", "<arg_key>", "</arg_key>", "<arg_value>",
++    "</arg_value>", "｜DSML｜", "<|im_start|>", "<|im_end|>", "<|endoftext|>",
++};
++#define N_MARKERS (sizeof(all_markers) / sizeof(all_markers[0]))
++
++static bool has_marker_token(const ds4_vocab *v, const token_vec *t) {
++    chat_marker markers[CHAT_MARKER_COUNT];
++    chat_markers(v, markers);
++    for (int i = 0; i < t->len; i++) {
++        for (size_t m = 0; m < CHAT_MARKER_COUNT; m++) {
++            if (markers[m].token >= 0 && markers[m].token == t->v[i]) return true;
++        }
++    }
++    return false;
++}
++
++static bool same_tokens(const token_vec *a, const token_vec *b) {
++    if (a->len != b->len) return false;
++    return !a->len || !memcmp(a->v, b->v, (size_t)a->len * sizeof(a->v[0]));
++}
++
++static void tokenize_rendered(ds4_engine *e, const char *text, token_vec *out) {
++    memset(out, 0, sizeof(*out));
++    ds4_tokenize_rendered_chat(e, text, out);
++}
++
++static void tokenize_plain(ds4_engine *e, const char *text, token_vec *out) {
++    memset(out, 0, sizeof(*out));
++    ds4_tokenize_text(e, text, out);
++}
++
++static char *escaped(const char *text) {
++    return ds4_chat_escape_markers(text, strlen(text), NULL);
++}
++
++static char *concat3(const char *a, const char *b, const char *c) {
++    char *out = malloc(strlen(a) + strlen(b) + strlen(c) + 1);
++    CHECK(out);
++    sprintf(out, "%s%s%s", a, b, c);
++    return out;
++}
++
++static void check_family(ds4_engine *e, const char *label, const char *const *template_markers) {
++    /* raw rendered text keeps turning markers into special tokens */
++    int specials = 0;
++    for (size_t m = 0; m < N_MARKERS; m++) {
++        token_vec t;
++        tokenize_rendered(e, all_markers[m], &t);
++        if (t.len == 1 && t.v[0] >= 256) specials++;
++        token_vec_free(&t);
++    }
++    CHECK(specials >= 5);
++
++    for (size_t m = 0; m < N_MARKERS; m++) {
++        char *content = concat3("see ", all_markers[m], " and more");
++        char *esc = escaped(content);
++        CHECK(strcmp(esc, content) != 0);
++
++        /* escaped content tokenizes exactly like plain text: no special token */
++        token_vec got, plain;
++        tokenize_rendered(e, esc, &got);
++        tokenize_plain(e, content, &plain);
++        if (!same_tokens(&got, &plain) || has_marker_token(&e->vocab, &got)) {
++            fprintf(stderr, "%s: marker %s in content is not plain text\n", label, all_markers[m]);
++            exit(1);
++        }
++        token_vec_free(&got);
++        token_vec_free(&plain);
++
++        /* ... while the template's own markers around it stay special */
++        if (template_markers[0]) {
++            char *rendered = concat3(template_markers[0], esc, template_markers[1]);
++            char *bare = concat3(template_markers[0], "", template_markers[1]);
++            token_vec head, tail, whole, all_plain;
++            tokenize_rendered(e, template_markers[0], &head);
++            tokenize_rendered(e, template_markers[1], &tail);
++            tokenize_rendered(e, rendered, &whole);
++            tokenize_plain(e, content, &all_plain);
++            CHECK(head.len == 1 && tail.len == 1);
++            CHECK(whole.len == head.len + all_plain.len + tail.len);
++            CHECK(whole.v[0] == head.v[0] && whole.v[whole.len - 1] == tail.v[0]);
++            CHECK(!memcmp(whole.v + 1, all_plain.v, (size_t)all_plain.len * sizeof(int)));
++
++            /* token-derived text equals the rendered text, byte for byte */
++            size_t n = 0;
++            char *back = ds4_tokens_render_chat_text(e, &whole, &n);
++            if (n != strlen(rendered) || memcmp(back, rendered, n)) {
++                fprintf(stderr, "%s: render of marker %s does not round trip\n",
++                        label, all_markers[m]);
++                exit(1);
++            }
++            free(back);
++            token_vec_free(&head);
++            token_vec_free(&tail);
++            token_vec_free(&whole);
++            token_vec_free(&all_plain);
++            free(rendered);
++            free(bare);
++        }
++        free(esc);
++        free(content);
++    }
++
++    /* the same marker text with and without escape must key differently */
++    char *a = escaped("x <think> y");
++    CHECK(strcmp(a, "x <think> y") != 0);
++    free(a);
++
++    /* a literal escape byte survives, and a stray one stays in raw text */
++    token_vec t1, t2;
++    char *lit = escaped("a\x01" "b\x01<think>");
++    tokenize_rendered(e, lit, &t1);
++    tokenize_plain(e, "a\x01" "b\x01<think>", &t2);
++    CHECK(same_tokens(&t1, &t2));
++    token_vec_free(&t1);
++    token_vec_free(&t2);
++    free(lit);
++    tokenize_rendered(e, "a\x01" "b", &t1);
++    tokenize_plain(e, "a\x01" "b", &t2);
++    CHECK(same_tokens(&t1, &t2));
++    token_vec_free(&t1);
++    token_vec_free(&t2);
++
++    /* a marker cut in half at the end of a token run is not an escape target */
++    tokenize_rendered(e, "x <|use", &t1);
++    tokenize_plain(e, "x <|use", &t2);
++    CHECK(same_tokens(&t1, &t2));
++    token_vec_free(&t1);
++    token_vec_free(&t2);
++}
++
++/* ---- helpers behind the escape: marker table, matcher, escaper, renderer ---- */
++
++static int marker_token(ds4_engine *e, const char *marker) {
++    token_vec t;
++    tokenize_rendered(e, marker, &t);
++    int id = t.len == 1 ? t.v[0] : -1;
++    token_vec_free(&t);
++    return id;
++}
++
++static void check_escape_exact(const char *in, size_t len, const char *want) {
++    size_t n = 0;
++    char *got = ds4_chat_escape_markers(in, len, &n);
++    if (n != strlen(want) || strcmp(got, want)) {
++        fprintf(stderr, "escape of \"%.*s\" gave \"%s\", want \"%s\"\n", (int)len, in, got, want);
++        exit(1);
++    }
++    free(got);
++}
++
++static void check_helpers(ds4_engine *e, const char *family) {
++    const ds4_vocab *v = &e->vocab;
++    const bool ds41 = !strcmp(family, "deepseek41");
++
++    /* the marker table: complete and vocab independent with a NULL vocab ... */
++    chat_marker all[CHAT_MARKER_COUNT];
++    chat_markers(NULL, all);
++    for (size_t i = 0; i < CHAT_MARKER_COUNT; i++) CHECK(all[i].text && all[i].token == 0);
++    for (size_t m = 0; m < N_MARKERS; m++) {
++        bool found = false;
++        for (size_t i = 0; i < CHAT_MARKER_COUNT; i++) found |= !strcmp(all[i].text, all_markers[m]);
++        CHECK(found);
++    }
++    /* ... and mapped onto the vocabulary's ids otherwise */
++    const struct { const char *text; int id; } want[] = {
++        {"<｜begin▁of▁sentence｜>", v->bos_id}, {"<｜end▁of▁sentence｜>", v->eos_id},
++        {"[gMASK]", v->bos_id}, {"<sop>", v->sop_id}, {"<|system|>", v->system_id},
++        {"<｜User｜>", v->user_id}, {"<｜Assistant｜>", v->assistant_id},
++        {"<|user|>", v->user_id}, {"<|assistant|>", v->assistant_id},
++        {"<|observation|>", v->observation_id}, {"<think>", v->think_start_id},
++        {"</think>", v->think_end_id}, {"<tool_call>", v->tool_call_start_id},
++        {"</tool_call>", v->tool_call_end_id}, {"<tool_response>", v->tool_response_start_id},
++        {"</tool_response>", v->tool_response_end_id}, {"<arg_key>", v->arg_key_start_id},
++        {"</arg_key>", v->arg_key_end_id}, {"<arg_value>", v->arg_value_start_id},
++        {"</arg_value>", v->arg_value_end_id}, {"｜DSML｜", v->dsml_id},
++        {"<|im_start|>", v->im_start_id}, {"<|im_end|>", v->im_end_id},
++        {"<|endoftext|>", v->endoftext_id},
++        {"<｜System｜>", ds41 ? v->system_id : -1},
++    };
++    chat_marker mapped[CHAT_MARKER_COUNT];
++    chat_markers(v, mapped);
++    for (size_t w = 0; w < sizeof(want) / sizeof(want[0]); w++) {
++        bool found = false;
++        for (size_t i = 0; i < CHAT_MARKER_COUNT; i++) {
++            if (strcmp(mapped[i].text, want[w].text)) continue;
++            found = true;
++            if (mapped[i].token != want[w].id) {
++                fprintf(stderr, "%s: marker %s maps to %d, want %d\n", family, want[w].text,
++                        mapped[i].token, want[w].id);
++                exit(1);
++            }
++        }
++        CHECK(found);
++    }
++
++    /* chat_marker_len_at: every marker, whatever bytes follow; nothing else */
++    for (size_t m = 0; m < N_MARKERS; m++) {
++        char text[128];
++        snprintf(text, sizeof(text), "%s and more", all_markers[m]);
++        CHECK(chat_marker_len_at(text) == strlen(all_markers[m]));
++        CHECK(chat_marker_len_at(all_markers[m]) == strlen(all_markers[m]));
++    }
++    CHECK(chat_marker_len_at("｜DSML｜x") == strlen("｜DSML｜")); /* first byte 0xEF */
++    CHECK(chat_marker_len_at("[gMASK]") == 7);                  /* first byte '[' */
++    CHECK(chat_marker_len_at("abc") == 0 && chat_marker_len_at("") == 0);
++    CHECK(chat_marker_len_at("<x>") == 0 && chat_marker_len_at("<think") == 0);
++    CHECK(chat_marker_len_at("[gMASK") == 0 && chat_marker_len_at("｜DSML") == 0);
++    CHECK(chat_marker_len_at("｜X｜") == 0 && chat_marker_len_at("ï") == 0);
++
++    /* ds4_chat_escape_markers */
++    check_escape_exact("", 0, "");
++    check_escape_exact("abc", 3, "abc");
++    check_escape_exact("a<think>b", 9, "a\x01<think>b");
++    check_escape_exact("<think><think>", 14, "\x01<think>\x01<think>");
++    check_escape_exact("<<|user|>", 9, "<\x01<|user|>");
++    check_escape_exact("\x01", 1, "\x01\x01");
++    check_escape_exact("\x01<think>", 8, "\x01\x01\x01<think>");
++    check_escape_exact("｜DSML｜x", strlen("｜DSML｜x"), "\x01｜DSML｜x");
++    check_escape_exact("x[gMASK]", 8, "x\x01[gMASK]");
++    check_escape_exact("<think>abc", 4, "<thi");      /* len cuts a marker short */
++    check_escape_exact("<think>abc", 7, "\x01<think>");
++    for (size_t m = 0; m < N_MARKERS; m++) {
++        char want_text[128];
++        snprintf(want_text, sizeof(want_text), "%c%s", DS4_CHAT_ESCAPE, all_markers[m]);
++        check_escape_exact(all_markers[m], strlen(all_markers[m]), want_text);
++    }
++
++    /* ds4_tokens_render_chat_text: specials bare, plain runs escaped as a whole */
++    {
++        token_vec a, b, c, all = {0};
++        const int eos = v->eos_id;
++        tokenize_plain(e, "x <|us", &a);
++        tokenize_plain(e, "er|> y <think>", &b);
++        for (int i = 0; i < a.len; i++) token_vec_push(&all, a.v[i]);
++        for (int i = 0; i < b.len; i++) token_vec_push(&all, b.v[i]);
++        size_t n = 0;
++        char *got = ds4_tokens_render_chat_text(e, &all, &n);
++        /* the marker spans two token runs here, both plain: escaped once */
++        CHECK(n == strlen(got) && !strcmp(got, "x \x01<|user|> y \x01<think>"));
++        free(got);
++
++        token_vec mixed = {0};
++        tokenize_plain(e, "p<|us", &c);
++        for (int i = 0; i < c.len; i++) token_vec_push(&mixed, c.v[i]);
++        token_vec_push(&mixed, eos);
++        token_vec_free(&c);
++        tokenize_plain(e, "er|>", &c);
++        for (int i = 0; i < c.len; i++) token_vec_push(&mixed, c.v[i]);
++        got = ds4_tokens_render_chat_text(e, &mixed, &n);
++        char want_text[128];
++        size_t el = 0;
++        char *eos_text = ds4_token_text(e, eos, &el);
++        /* a special token ends the run: the half marker before it is not a marker */
++        snprintf(want_text, sizeof(want_text), "p<|us%ser|>", eos_text);
++        CHECK(!strcmp(got, want_text));
++        free(got);
++        free(eos_text);
++        token_vec_free(&mixed);
++        token_vec_free(&c);
++
++        /* the eos token renders bare even when it is not a table marker (GLM) */
++        token_vec one = {0};
++        token_vec_push(&one, eos);
++        got = ds4_tokens_render_chat_text(e, &one, &n);
++        CHECK(n > 0 && got[0] != DS4_CHAT_ESCAPE);
++        free(got);
++        token_vec_free(&one);
++        if (!strcmp(family, "glm")) {
++            tokenize_plain(e, "<|endoftext|>", &c);
++            CHECK(c.len > 1); /* plain text: bytes, not the eos token */
++            got = ds4_tokens_render_chat_text(e, &c, &n);
++            CHECK(!strcmp(got, "\x01<|endoftext|>"));
++            free(got);
++            token_vec_free(&c);
++        }
++        token_vec_free(&a);
++        token_vec_free(&b);
++        token_vec_free(&all);
++        got = ds4_tokens_render_chat_text(e, NULL, &n);
++        CHECK(n == 0 && got[0] == 0);
++        free(got);
++    }
++
++    /* ds4_chat_append_message: GLM system text is plain, not special tokens */
++    if (!strcmp(family, "glm") || !strcmp(family, "deepseek4")) {
++        const char *content = "x <|user|> <｜User｜> <think> [gMASK]";
++        ds4_tokens t = {0}, plain;
++        ds4_chat_append_message(e, &t, "system", content);
++        tokenize_plain(e, content, &plain);
++        int first = 0;
++        if (!strcmp(family, "glm")) {
++            CHECK(t.len == plain.len + 1 && t.v[0] == marker_token(e, "<|system|>"));
++            first = 1;
++        }
++        CHECK(t.len - first == plain.len);
++        CHECK(!memcmp(t.v + first, plain.v, (size_t)plain.len * sizeof(int)));
++        CHECK(!has_marker_token(v, &(token_vec){t.v + first, t.len - first, t.cap}));
++        ds4_tokens_free(&t);
++        ds4_tokens_free(&plain);
++    }
++}
++
++/* ---- disk cache keys: token-derived text against a server-shaped prompt ---- */
++
++typedef struct {
++    int types[8];
++    char text[8][256];
++    int n;
++} log_capture;
++
++static void capture_log(void *ud, ds4_kvstore_log_type type, const char *msg) {
++    log_capture *c = ud;
++    if (c->n >= 8) return;
++    c->types[c->n] = (int)type;
++    snprintf(c->text[c->n], sizeof(c->text[0]), "%s", msg);
++    c->n++;
++}
++
++static void write_kv_stub(ds4_engine *e, const char *dir, const char *text, uint32_t tokens) {
++    char sha[41];
++    ds4_kvstore_sha1_bytes_hex(text, strlen(text), sha);
++    char path[512];
++    snprintf(path, sizeof(path), "%s/%.40s.kv", dir, sha);
++    FILE *fp = fopen(path, "wb");
++    CHECK(fp);
++    uint8_t h[DS4_KVSTORE_FIXED_HEADER], text_len[4];
++    ds4_kvstore_fill_header(h, (uint8_t)ds4_engine_model_id(e), 2, DS4_KVSTORE_REASON_COLD,
++                            0, tokens, 0, 32768, 100, 100, 0);
++    ds4_kvstore_le_put32(text_len, (uint32_t)strlen(text));
++    CHECK(fwrite(h, 1, sizeof(h), fp) == sizeof(h));
++    CHECK(fwrite(text_len, 1, 4, fp) == 4);
++    CHECK(fwrite(text, 1, strlen(text), fp) == strlen(text));
++    CHECK(fclose(fp) == 0);
++}
++
++static void remove_kv_dir(const char *dir) {
++    char cmd[600];
++    snprintf(cmd, sizeof(cmd), "rm -rf '%s'", dir);
++    CHECK(system(cmd) == 0);
++}
++
++static void check_kvstore(ds4_engine *e, const char *family) {
++    const char *pre, *post, *cut_marker;
++    if (!strcmp(family, "glm")) {
++        pre = "[gMASK]<sop><|user|>"; post = "<|assistant|><think>"; cut_marker = "<|assistant|>";
++    } else if (!strncmp(family, "deepseek", 8)) {
++        pre = "<｜begin▁of▁sentence｜><｜User｜>"; post = "<｜Assistant｜><think>";
++        cut_marker = "<｜Assistant｜>";
++    } else {
++        pre = "<|im_start|>user\n"; post = "<|im_end|>\n<|im_start|>assistant\n<think>\n";
++        cut_marker = "<|im_end|>";
++    }
++    const char *dirty = "see <｜User｜> <|user|> <think> \x01 <tool_call> ｜DSML｜ end";
++    char *esc = escaped(dirty);
++    char *prompt = concat3(pre, esc, post);
++    free(esc);
++
++    /* the server's prompt, tokenized */
++    token_vec tokens;
++    tokenize_rendered(e, prompt, &tokens);
++    int cut_id = marker_token(e, cut_marker), cut = -1;
++    for (int i = 0; i < tokens.len; i++) if (tokens.v[i] == cut_id) cut = i;
++    CHECK(cut > 0);
++    ds4_tokens prefix = {0};
++    for (int i = 0; i < cut; i++) ds4_tokens_push(&prefix, tokens.v[i]);
++
++    /* the key a cold snapshot gets: text from tokens == prefix of the prompt */
++    size_t key_len = 0;
++    char *key = ds4_kvstore_render_tokens_text(e, &prefix, &key_len);
++    CHECK(key_len > 0 && key_len < strlen(prompt) && !memcmp(key, prompt, key_len));
++    /* the old key: tokens as bare text, which the prompt no longer starts with */
++    size_t old_len = 0;
++    char *old_key = malloc(key_len * 2 + 16);
++    for (int i = 0; i < prefix.len; i++) {
++        size_t n = 0;
++        char *piece = ds4_token_text(e, prefix.v[i], &n);
++        memcpy(old_key + old_len, piece, n);
++        old_len += n;
++        free(piece);
++    }
++    old_key[old_len] = 0;
++    CHECK(strcmp(old_key, key) != 0 && memcmp(old_key, prompt, old_len) != 0);
++
++    char tmpl_a[] = "/tmp/ds4-chat-markers-kv-XXXXXX", tmpl_b[] = "/tmp/ds4-chat-markers-kv-XXXXXX";
++    char *dir_a = mkdtemp(tmpl_a), *dir_b = mkdtemp(tmpl_b);
++    CHECK(dir_a && dir_b);
++    write_kv_stub(e, dir_a, key, 512);
++    write_kv_stub(e, dir_b, old_key, 512);
++
++    log_capture log_a = {0}, log_b = {0};
++    ds4_kvstore kc_a = {0}, kc_b = {0};
++    ds4_kvstore_options opt = ds4_kvstore_default_options();
++    CHECK(ds4_kvstore_open(&kc_a, dir_a, 64, false, opt, "test", capture_log, &log_a));
++    CHECK(ds4_kvstore_open(&kc_b, dir_b, 64, false, opt, "test", capture_log, &log_b));
++    const int model_id = ds4_engine_model_id(e);
++
++    /* a server prompt extending the cached text hits, whatever follows it */
++    char *longer = concat3(prompt, " and a different question", "");
++    int idx = ds4_kvstore_find_text_prefix(&kc_a, longer, model_id, 2, 32768);
++    CHECK(idx >= 0 && kc_a.entry[idx].text_bytes == key_len);
++    /* a snapshot keyed the old way (bare marker text) no longer matches */
++    CHECK(ds4_kvstore_find_text_prefix(&kc_b, longer, model_id, 2, 32768) < 0);
++
++    /* the lookup miss is reported at debug level; give the engine the weights
++     * try_load_text wants to see and a session shell with a context size */
++    ds4_tensor gate = {0};
++    gate.type = DS4_TENSOR_Q4_K;
++    e->weights.layer[0].ffn_gate_exps = &gate;
++    ds4_session *session = calloc(1, sizeof(*session));
++    CHECK(session);
++    session->ctx_size = 32768;
++    ds4_tokens effective = {0};
++    ds4_kvstore_load_result lr;
++    CHECK(ds4_kvstore_try_load_text(&kc_b, e, session, longer, &effective, &lr, NULL, false) == 0);
++    int misses = 0;
++    for (int i = 0; i < log_b.n; i++) {
++        if (!strstr(log_b.text[i], "lookup miss")) continue;
++        misses++;
++        CHECK(log_b.types[i] == DS4_KVSTORE_LOG_DEBUG);
++        char want_bytes[64];
++        snprintf(want_bytes, sizeof(want_bytes), "prompt_bytes=%zu", strlen(longer));
++        CHECK(strstr(log_b.text[i], want_bytes) != NULL);
++        CHECK(strstr(log_b.text[i], "entries=1") != NULL);
++    }
++    CHECK(misses == 1);
++    e->weights.layer[0].ffn_gate_exps = NULL;
++    free(session);
++    ds4_tokens_free(&effective);
++
++    ds4_kvstore_close(&kc_a);
++    ds4_kvstore_close(&kc_b);
++    remove_kv_dir(dir_a);
++    remove_kv_dir(dir_b);
++    free(longer);
++    free(old_key);
++    free(key);
++    free(prompt);
++    ds4_tokens_free(&prefix);
++    token_vec_free(&tokens);
++}
++
++static void test_synthetic(const char *label, const char *family,
++                           const char *const *template_markers) {
++    char *path = vocab_fixture_write(family);
++    CHECK(path);
++    ds4_engine *e = NULL;
++    CHECK(ds4_engine_open_vocab_only(&e, path, family) == 0);
++    check_family(e, label, template_markers);
++    check_helpers(e, family);
++    check_kvstore(e, family);
++    ds4_engine_close_vocab_only(e);
++    unlink(path);
++    free(path);
++    printf("%s: marker strings in content are plain text, template markers stay special\n", label);
++}
++
++/* Real vocabularies: the synthetic one has no merges, the real one does. */
++static void test_model_file(const char *path) {
++    ds4_model model;
++    model_open(&model, path, false, false);
++    config_validate_model(&model);
++    ds4_engine *e = calloc(1, sizeof(*e));
++    CHECK(e);
++    vocab_load(&e->vocab, &model);
++    const char *glm_turn[] = {"<|user|>", "<|assistant|>"};
++    const char *ds_turn[] = {"<｜User｜>", "<｜Assistant｜>"};
++    const char *qwen_turn[] = {"<|im_start|>", "<|im_end|>"};
++    const char *const *turn = DS4_MODEL_FAMILY == DS4_MODEL_FAMILY_GLM_DSA ? glm_turn :
++                              ds4_model_is_qwen4() ? qwen_turn : ds_turn;
++    check_family(e, path, turn);
++    vocab_free(&e->vocab);
++    free(e);
++    model_close(&model);
++    printf("%s: OK\n", path);
++}
++
++int main(void) {
++    const char *glm_turn[] = {"<|user|>", "<|assistant|>"};
++    const char *ds_turn[] = {"<｜User｜>", "<｜Assistant｜>"};
++    const char *qwen_turn[] = {"<|im_start|>", "<|im_end|>"};
++    test_synthetic("DeepSeek V4", "deepseek4", ds_turn);
++    test_synthetic("DeepSeek V4.1", "deepseek41", ds_turn);
++    test_synthetic("GLM", "glm", glm_turn);
++    test_synthetic("Qwen", "qwen4", qwen_turn);
++
++    const char *models = getenv("DS4_TEST_CHAT_MARKER_MODELS");
++    if (models && models[0]) {
++        char *list = strdup(models);
++        for (char *save = NULL, *tok = strtok_r(list, " ", &save); tok; tok = strtok_r(NULL, " ", &save))
++            test_model_file(tok);
++        free(list);
++    } else {
++        puts("real vocabularies: skipped (set DS4_TEST_CHAT_MARKER_MODELS to GGUF paths)");
++    }
++    puts("chat markers: OK");
++    return 0;
++}
+diff --git a/tests/vocab_fixture.h b/tests/vocab_fixture.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..e2f3f9461af2b03faa4fc949eaa0f0cee9c91740
+--- /dev/null
++++ b/tests/vocab_fixture.h
+@@ -0,0 +1,86 @@
++/* Synthetic tokenizer-only GGUF for tests: 256 byte-level tokens (ids 0..255),
++ * then one model family's chat markers, and no merges.  Open it with
++ * ds4_engine_open_vocab_only(): no weights, no backend, no model file.
++ *
++ * Families are named as ds4_engine_open_vocab_only() names them:
++ * "deepseek4", "deepseek41", "glm", "qwen4". */
++#ifndef DS4_TEST_VOCAB_FIXTURE_H
++#define DS4_TEST_VOCAB_FIXTURE_H
++
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++static const char *vocab_fixture_markers(const char *family) {
++    /* NUL separated, double NUL terminated */
++    if (!strcmp(family, "deepseek4"))
++        return "<｜begin▁of▁sentence｜>\0<｜end▁of▁sentence｜>\0<｜User｜>\0<｜Assistant｜>\0"
++               "<think>\0</think>\0｜DSML｜\0";
++    if (!strcmp(family, "deepseek41"))
++        return "<｜begin▁of▁sentence｜>\0<｜end▁of▁sentence｜>\0<｜System｜>\0<｜User｜>\0"
++               "<｜Assistant｜>\0<think>\0</think>\0｜DSML｜\0";
++    if (!strcmp(family, "glm"))
++        return "[gMASK]\0<|endoftext|>\0<sop>\0<|system|>\0<|user|>\0<|assistant|>\0"
++               "<|observation|>\0<think>\0</think>\0<tool_call>\0</tool_call>\0"
++               "<tool_response>\0</tool_response>\0<arg_key>\0</arg_key>\0"
++               "<arg_value>\0</arg_value>\0";
++    return "<|im_start|>\0<|im_end|>\0<|endoftext|>\0<think>\0</think>\0<tool_call>\0"
++           "</tool_call>\0<tool_response>\0</tool_response>\0";
++}
++
++static void vf_u32(FILE *f, uint32_t n) { fwrite(&n, 4, 1, f); }
++static void vf_u64(FILE *f, uint64_t n) { fwrite(&n, 8, 1, f); }
++static void vf_str(FILE *f, const char *s, size_t n) { vf_u64(f, n); fwrite(s, n, 1, f); }
++
++/* GPT-2 byte-to-unicode: printable bytes map to themselves, the others to
++ * U+0100 upward in byte order. */
++static size_t vf_byte_token(int b, char out[4]) {
++    uint32_t cp = (uint32_t)b;
++    if (!((b >= 33 && b <= 126) || (b >= 161 && b <= 172) || b >= 174)) {
++        uint32_t n = 0;
++        for (int x = 0; x < b; x++)
++            if (!((x >= 33 && x <= 126) || (x >= 161 && x <= 172) || x >= 174)) n++;
++        cp = 256 + n;
++    }
++    if (cp < 0x80) { out[0] = (char)cp; return 1; }
++    out[0] = (char)(0xc0 | (cp >> 6));
++    out[1] = (char)(0x80 | (cp & 0x3f));
++    return 2;
++}
++
++/* Writes the fixture to a fresh temp file and returns its path (caller frees),
++ * or NULL. */
++static char *vocab_fixture_write(const char *family) {
++    const char *markers = vocab_fixture_markers(family);
++    int n_markers = 0;
++    for (const char *p = markers; *p; p += strlen(p) + 1) n_markers++;
++    char *path = strdup("/tmp/ds4-vocab-fixture-XXXXXX");
++    int fd = mkstemp(path);
++    if (fd < 0) { free(path); return NULL; }
++    close(fd);
++    FILE *f = fopen(path, "wb");
++    if (!f) { free(path); return NULL; }
++    const int glm = !strcmp(family, "glm");
++    fwrite("GGUF", 4, 1, f);
++    vf_u32(f, 3);
++    vf_u64(f, 0);
++    vf_u64(f, glm ? 4 : 2);
++    vf_str(f, "tokenizer.ggml.tokens", 21); vf_u32(f, 9); vf_u32(f, 8);
++    vf_u64(f, 256 + (uint64_t)n_markers);
++    for (int b = 0; b < 256; b++) {
++        char tok[4];
++        vf_str(f, tok, vf_byte_token(b, tok));
++    }
++    for (const char *p = markers; *p; p += strlen(p) + 1) vf_str(f, p, strlen(p));
++    vf_str(f, "tokenizer.ggml.merges", 21); vf_u32(f, 9); vf_u32(f, 8); vf_u64(f, 0);
++    if (glm) { /* [gMASK] is the first marker, <|endoftext|> the second */
++        vf_str(f, "tokenizer.ggml.bos_token_id", 27); vf_u32(f, 4); vf_u32(f, 256);
++        vf_str(f, "tokenizer.ggml.eos_token_id", 27); vf_u32(f, 4); vf_u32(f, 257);
++    }
++    fclose(f);
++    return path;
++}
++
++#endif

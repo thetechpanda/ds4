@@ -1,0 +1,3823 @@
+diff --git a/.gitignore b/.gitignore
+index c9a61dc60add810f29551b40b9981c160aa7088c..9b60c3adcf274cf7da00b34082a800b4343c7993 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -28,6 +28,8 @@
+ /tests/test_metal_tp_spec
+ /tests/test_metal_tp_cancel
+ /tests/test_metal_moe_prefill
++/tests/test_metal_q2_decode_exact
++/tests/test_metal_q8_decode_shape
+ /tests/test_metal_ssd_experts
+ /tests/test_metal_ssd_reuse
+ /tests/test_metal_command_memory
+@@ -93,6 +95,7 @@
+ /tests/test_deepseek4_vision_image
+ /tests/test_image_decode
+ /tests/test_deepseek41_metal
++/tests/test_fp8_kv_max
+ /tests/test_deepseek41_cuda
+ /tests/test_cuda_q8_rows
+ /tests/test_cuda_reductions
+diff --git a/Makefile b/Makefile
+index c70228d628df59256d6d94f5b7c946bddb385b8b..64abbfbf3dccffdc0ea97bb95d36d20479341c5b 100644
+--- a/Makefile
++++ b/Makefile
+@@ -198,6 +198,20 @@ tests/test_metal_moe_prefill: tests/test_metal_moe_prefill.o $(CORE_OBJS)
+ test-metal-moe-prefill: tests/test_metal_moe_prefill
+ 	./tests/test_metal_moe_prefill
+ 
++tests/test_metal_q2_decode_exact: tests/test_metal_q2_decode_exact.c ds4_gpu.h $(CORE_OBJS)
++	$(CC) $(CFLAGS) -fno-fast-math -I. -o $@ $< $(CORE_OBJS) $(METAL_LDLIBS)
++
++.PHONY: test-metal-q2-decode
++test-metal-q2-decode: tests/test_metal_q2_decode_exact
++	MTL_DEBUG_LAYER=1 ./tests/test_metal_q2_decode_exact
++
++tests/test_metal_q8_decode_shape: tests/test_metal_q8_decode_shape.c ds4_gpu.h $(CORE_OBJS)
++	$(CC) $(CFLAGS) -fno-fast-math -I. -o $@ $< $(CORE_OBJS) $(METAL_LDLIBS)
++
++.PHONY: test-metal-q8-decode-shape
++test-metal-q8-decode-shape: tests/test_metal_q8_decode_shape
++	MTL_DEBUG_LAYER=1 ./tests/test_metal_q8_decode_shape
++
+ tests/test_qwen4_moe_mm_specialize.o: tests/test_qwen4_moe_mm_specialize.c ds4_gpu.h
+ 	$(CC) $(CFLAGS) -fno-fast-math -I. -c -o $@ $<
+ 
+@@ -330,6 +344,13 @@ tests/test_deepseek41_metal: tests/test_deepseek41_metal.o $(CORE_OBJS)
+ test-deepseek41-metal: tests/test_deepseek41_metal
+ 	./tests/test_deepseek41_metal
+ 
++tests/test_fp8_kv_max: tests/test_fp8_kv_max.c ds4_gpu.h $(CORE_OBJS)
++	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -I. -o $@ $< $(CORE_OBJS) $(METAL_LDLIBS)
++
++.PHONY: test-fp8-kv-max
++test-fp8-kv-max: tests/test_fp8_kv_max
++	./tests/test_fp8_kv_max
++
+ tests/test_deepseek41_graph.o: tests/test_deepseek41_graph.c ds4.c ds4_gpu.h ds4_engram.h
+ 	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -Wno-unused-function -I. -c -o $@ $<
+ 
+@@ -1493,6 +1514,8 @@ tests/test_session_state_gpu.o: ds4_tool_text.h
+ 
+ clean:
+ 	rm -f tests/test_mmvq_cuda tests/test_mmvq_rocm
++	rm -f tests/test_metal_q2_decode_exact
++	rm -f tests/test_metal_q8_decode_shape
+ 	rm -f tests/test_qwen4_ngrams
+ 	rm -f tests/test_qwen4_memory tests/test_qwen4_ssd_experts
+ 	rm -f tests/test_chat_markers
+@@ -1505,6 +1528,7 @@ clean:
+ 	rm -f tests/test_metal_ssd_reuse
+ 	rm -f tests/test_metal_command_memory
+ 	rm -f tests/test_deepseek41_metal
++	rm -f tests/test_fp8_kv_max
+ 	rm -f tests/test_deepseek41_cuda
+ 	rm -f tests/test_cuda_q8_rows
+ 	rm -f tests/test_cuda_q8_pair
+diff --git a/docs/PREFIX-RECOVERY.md b/docs/PREFIX-RECOVERY.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..9287e64e94c3db5ecdca31ac6b36df4354ef4d1f
+--- /dev/null
++++ b/docs/PREFIX-RECOVERY.md
+@@ -0,0 +1,25 @@
++# Prefix recovery after history rewrites
++
++Clients may replace old image results with omission notices. This changes
++historical tokens and image identities, so the latest live checkpoint cannot
++serve as a prefix of the next request. DeepSeek compressor state cannot be
++rewound to an arbitrary common prefix by truncating the token list.
++
++The server automatically retains one text session snapshot per slot. For long
++text requests it saves the first 8,192 tokens. For image requests it saves up to
++8,192 tokens before the first image, provided at least 512 text tokens precede
++that image. The existing `--image-prefix-snapshot` option retains its larger
++chat-anchor snapshot behavior.
++
++Both slot routing and execution recognize this snapshot when its token prefix
++matches the incoming prompt and no incoming image starts inside that prefix.
++Restoration validates the loaded frontier and confirms it contains no vision
++state. A restore failure invalidates the session and falls back to normal
++prefill. Successful recovery reports `cache_source: prefix-snapshot` in traces
++and includes the restored tokens in cache-read usage.
++
++This avoids rebuilding the saved text prefix; changed history and the suffix
++still require prefill. It does not preserve the entire common prefix through
++earlier images. Snapshot storage consumes additional memory per slot and is
++unsupported for distributed sessions by the current snapshot API. A running
++server must be restarted with the rebuilt executable to use this behavior.
+diff --git a/docs/SERVER.md b/docs/SERVER.md
+index c38b83f752af7c4b0628b014c5c71b525b42c737..93041f64e4a5d6b752711777400788f3f336f6ff 100644
+--- a/docs/SERVER.md
++++ b/docs/SERVER.md
+@@ -101,7 +101,12 @@ Start with the matching language GGUF and `--vision FILE`; see
+ OpenAI chat and Responses accept inline PNG/JPEG data URIs. Anthropic accepts
+ base64 image sources. Remote URLs and server-side file paths are rejected.
+ Image blocks preserve their order in the request. The limit is 16 images and
+-a 64 MiB HTTP body.
++a 64 MiB HTTP body. Requests over that limit fail by default; agent loops
++that accumulate a screenshot per tool round can instead set the environment
++variable `DS4_VISION_KEEP_IMAGES=N` (1 <= N <= 1024) to opt into
++auto-reduction: the server keeps the last N images of the history and serves
++the request, replacing each dropped image sentinel in the transcript with a
++fixed text note.
+ 
+ ## Disk KV cache
+ 
+diff --git a/ds4.c b/ds4.c
+index 1f1501293571e36f4854bb4f054006f3ce930d6e..8bade7a152c7f791e1924f383021f20ed5aa1b1a 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -38187,6 +38187,25 @@ static bool metal_graph_prefill_layer_major(
+         glm_graph_env_present("DS4_ROCM_GRAPH_PREFILL_PROFILE",
+                               "DS4_METAL_GRAPH_PREFILL_PROFILE") ||
+         split_profile;
++#ifdef __APPLE__
++    /* A flush leaves the next command batch open. Limit retained work to two
++     * layers. Larger chunks did not benefit from overlapping submissions. */
++    const char *disable_layer_overlap = getenv("DS4_METAL_DISABLE_PREFILL_LAYER_OVERLAP");
++    const bool layer_overlap = callback_split && n_tokens <= 512 && !g->ssd_streaming &&
++        !profile && !throttle && !imatrix && !g->placement &&
++        g->tp_world <= 1 && !g->prefill_has_visual &&
++        (!disable_layer_overlap || strcmp(disable_layer_overlap, "0") == 0) &&
++        !glm_graph_env_present("DS4_ROCM_LAYER_STAGE_PROFILE",
++                               "DS4_METAL_LAYER_STAGE_PROFILE") &&
++        !glm_graph_env_present("DS4_ROCM_Q_STAGE_PROFILE",
++                               "DS4_METAL_Q_STAGE_PROFILE") &&
++        !glm_graph_env_present("DS4_ROCM_INDEXER_STAGE_PROFILE",
++                               "DS4_METAL_INDEXER_STAGE_PROFILE") &&
++        getenv("DS4_METAL_FLASH_ATTN_STAGE_PROFILE") == NULL &&
++        getenv("DS4_METAL_ATTN_OUT_STAGE_PROFILE") == NULL;
++#else
++    const bool layer_overlap = false;
++#endif
+     const double t0 = profile ? now_sec() : 0.0;
+     double encode_s = 0.0;
+     double execute_s = 0.0;
+@@ -38406,6 +38425,7 @@ static bool metal_graph_prefill_layer_major(
+         return false;
+     }
+ 
++    uint32_t completed_layers = 0;
+     for (uint32_t il = 0; ok && il < DS4_N_LAYER; il++) {
+         double layer_elapsed = 0.0;
+         const bool layer_selected_addr =
+@@ -38608,7 +38628,9 @@ static bool metal_graph_prefill_layer_major(
+                     (t_ffn_done - t_ffn_encoded) * 1000.0);
+         } else {
+             const double t_chunk0 = (profile || throttle) ? now_sec() : 0.0;
+-            ok = ds4_gpu_begin_commands() != 0;
++            ok = layer_overlap && (il & 1u) ?
++                ds4_gpu_commands_active() != 0 :
++                ds4_gpu_begin_commands() != 0;
+             if (ok) ok = metal_graph_encode_layer_batch(g,
+                                                         model,
+                                                         &weights->layer[il],
+@@ -38635,7 +38657,11 @@ static bool metal_graph_prefill_layer_major(
+             }
+ #endif
+             const double t_encoded = (profile || throttle) ? now_sec() : 0.0;
+-            if (ok) ok = ds4_gpu_end_commands() != 0;
++            if (ok) {
++                ok = layer_overlap && (il & 1u) == 0 && il + 1 < DS4_N_LAYER ?
++                    ds4_gpu_flush_commands() != 0 :
++                    ds4_gpu_end_commands() != 0;
++            }
+             const double t_done = (profile || throttle) ? now_sec() : 0.0;
+ #ifdef DS4_ROCM_BUILD
+             if (ok) {
+@@ -38706,16 +38732,21 @@ static bool metal_graph_prefill_layer_major(
+             }
+             return false;
+         }
+-        graph_power_note_prefill_layer(g, il, layer_elapsed);
+-        gpu_graph_report_prefill_display_progress(display_progress,
+-                                                  display_progress_ud,
+-                                                  start,
+-                                                  n_tokens,
+-                                                  il + 1,
+-                                                  prompt->len);
+-        if (show_progress) {
+-            fprintf(stderr, "ds4: gpu prefill layer %u/%u\r", il + 1, (uint32_t)DS4_N_LAYER);
+-            fflush(stderr);
++        if (!layer_overlap || (il & 1u) || il + 1 == DS4_N_LAYER) {
++            for (uint32_t done = completed_layers; done <= il; done++) {
++                graph_power_note_prefill_layer(g, done, layer_elapsed);
++                gpu_graph_report_prefill_display_progress(display_progress,
++                                                          display_progress_ud,
++                                                          start,
++                                                          n_tokens,
++                                                          done + 1,
++                                                          prompt->len);
++                if (show_progress) {
++                    fprintf(stderr, "ds4: gpu prefill layer %u/%u\r", done + 1, (uint32_t)DS4_N_LAYER);
++                    fflush(stderr);
++                }
++            }
++            completed_layers = il + 1;
+         }
+     }
+     if (!ok) {
+@@ -45168,6 +45199,10 @@ int ds4_token_assistant(ds4_engine *e) {
+     return e->vocab.assistant_id;
+ }
+ 
++int ds4_token_im_start(ds4_engine *e) {
++    return e->vocab.im_start_id;
++}
++
+ static inline void argmax_f32_unrolled8_range(
+         const float *logits,
+         uint32_t     begin,
+diff --git a/ds4.h b/ds4.h
+index d739b71a53ef8eb6f810d55af331f46cab6721d9..8c1590bd7a38022276a62330ef4e4297798ca1c5 100644
+--- a/ds4.h
++++ b/ds4.h
+@@ -410,6 +410,7 @@ bool ds4_token_is_stop_for_think_mode(ds4_engine *e,
+                                       ds4_think_mode mode);
+ int ds4_token_user(ds4_engine *e);
+ int ds4_token_assistant(ds4_engine *e);
++int ds4_token_im_start(ds4_engine *e); /* -1 unless ChatML (Qwen) */
+ 
+ /* Tensor-parallel binding: allocates the GPU gate slab, registers it with
+  * the transport and arms the per-layer gate machinery.  Call once, after
+diff --git a/ds4_help.c b/ds4_help.c
+index a29c1f6a7a6f84269bf49902727f2bdd42016f32..f11f653cb82462c886a3a82102f74a731732619a 100644
+--- a/ds4_help.c
++++ b/ds4_help.c
+@@ -375,6 +375,7 @@ static void print_kv_cache(FILE *fp, const help_colors *c) {
+     opt(fp, c, "--kv-cache-boundary-trim-tokens N", "Trim tail tokens for cold boundary saves. Default: 32");
+     opt(fp, c, "--kv-cache-boundary-align-tokens N", "Align cold boundary saves to this multiple. Default: 2048");
+     opt(fp, c, "--kv-cache-reject-different-quant", "Reject checkpoints written with different routed-expert quantization.");
++    opt(fp, c, "--image-prefix-snapshot", "Keep an in-memory snapshot of the text before the last user message of image requests.");
+     opt(fp, c, "--disable-exact-dsml-tool-replay", "Disable exact sampled DSML tool replay map.");
+     opt(fp, c, "--tool-memory-max-ids N", "Exact tool-call IDs kept in RAM. Default: 100000");
+     fputc('\n', fp);
+diff --git a/ds4_image.c b/ds4_image.c
+index c3ed3300cc554e3d3372f169ba3ab6faa588148c..a5837e463ad7704755ec5d7f9b5d663bdb30e8e9 100644
+--- a/ds4_image.c
++++ b/ds4_image.c
+@@ -388,7 +388,62 @@ static double ds4_cubic(double x, double a) {
+     return 0.0;
+ }
+ 
+-static void ds4_resize_rgb_bicubic(
++/* A tap weight depends only on the output coordinate and on which source
++ * sample it lands on, never on the pixel being accumulated, so ds4_cubic()
++ * was evaluated once per contributing pixel for a value that repeats across
++ * every output row and column. One weight row per output sample removes the
++ * repeated evaluation while keeping the accumulation identical, term by term
++ * and in the same order, so the filtered image is unchanged bit for bit. */
++typedef struct {
++    int    *first;    /* First source sample feeding each output sample. */
++    int    *count;    /* Taps per output sample, after edge clamping. */
++    double *weight;   /* max_taps weights per output sample. */
++    int     max_taps;
++} ds4_resize_taps;
++
++static void ds4_resize_taps_free(ds4_resize_taps *taps) {
++    free(taps->first);
++    free(taps->count);
++    free(taps->weight);
++    memset(taps, 0, sizeof(*taps));
++}
++
++static int ds4_resize_taps_build(
++        ds4_resize_taps *taps,
++        uint32_t src_n,
++        uint32_t dst_n) {
++    memset(taps, 0, sizeof(*taps));
++    double scale = (double)src_n / dst_n;
++    double filter = scale >= 1.0 ? 1.0 / scale : 1.0;
++    double support = scale >= 1.0 ? 2.0 * scale : 2.0;
++
++    /* A clamped window never spans more than floor(2*support)+1 samples. */
++    taps->max_taps = (int)(2.0 * support) + 2;
++    taps->first = malloc((size_t)dst_n * sizeof(*taps->first));
++    taps->count = malloc((size_t)dst_n * sizeof(*taps->count));
++    taps->weight = malloc((size_t)dst_n * taps->max_taps * sizeof(*taps->weight));
++    if (!taps->first || !taps->count || !taps->weight) {
++        ds4_resize_taps_free(taps);
++        return 0;
++    }
++    for (uint32_t d = 0; d < dst_n; d++) {
++        double center = scale * ((double)d + 0.5);
++        int i0 = (int)(center - support + 0.5);
++        int i1 = (int)(center + support + 0.5);
++        if (i0 < 0) i0 = 0;
++        if (i1 > (int)src_n) i1 = (int)src_n;
++        double *weight = taps->weight + (size_t)d * taps->max_taps;
++        for (int i = i0; i < i1; i++) {
++            weight[i - i0] = ds4_cubic(((double)i + 0.5 - center) * filter, -0.5);
++        }
++        taps->first[d] = i0;
++        taps->count[d] = i1 - i0;
++    }
++    return 1;
++}
++
++/* Returns 0 only when the tap tables cannot be allocated. */
++static int ds4_resize_rgb_bicubic(
+         const uint8_t *src,
+         uint32_t src_width,
+         uint32_t src_height,
+@@ -396,36 +451,28 @@ static void ds4_resize_rgb_bicubic(
+         uint32_t dst_width,
+         uint32_t dst_height,
+         uint32_t dst_stride) {
+-    double scale_x = (double)src_width / dst_width;
+-    double scale_y = (double)src_height / dst_height;
+-    double filter_x = scale_x >= 1.0 ? 1.0 / scale_x : 1.0;
+-    double filter_y = scale_y >= 1.0 ? 1.0 / scale_y : 1.0;
+-    double support_x = scale_x >= 1.0 ? 2.0 * scale_x : 2.0;
+-    double support_y = scale_y >= 1.0 ? 2.0 * scale_y : 2.0;
++    ds4_resize_taps xtaps, ytaps;
++    if (!ds4_resize_taps_build(&xtaps, src_width, dst_width)) return 0;
++    if (!ds4_resize_taps_build(&ytaps, src_height, dst_height)) {
++        ds4_resize_taps_free(&xtaps);
++        return 0;
++    }
+ 
+     for (uint32_t dy = 0; dy < dst_height; dy++) {
+-        double center_y = scale_y * ((double)dy + 0.5);
+-        int y0 = (int)(center_y - support_y + 0.5);
+-        int y1 = (int)(center_y + support_y + 0.5);
+-        if (y0 < 0) y0 = 0;
+-        if (y1 > (int)src_height) y1 = (int)src_height;
++        const double *weight_y = ytaps.weight + (size_t)dy * ytaps.max_taps;
++        int y0 = ytaps.first[dy], taps_y = ytaps.count[dy];
+         for (uint32_t dx = 0; dx < dst_width; dx++) {
+-            double center_x = scale_x * ((double)dx + 0.5);
+-            int x0 = (int)(center_x - support_x + 0.5);
+-            int x1 = (int)(center_x + support_x + 0.5);
+-            if (x0 < 0) x0 = 0;
+-            if (x1 > (int)src_width) x1 = (int)src_width;
++            const double *weight_x = xtaps.weight + (size_t)dx * xtaps.max_taps;
++            int x0 = xtaps.first[dx], taps_x = xtaps.count[dx];
+             double sum[3] = {0, 0, 0};
+             double weight_sum = 0;
+-            for (int iy = y0; iy < y1; iy++) {
+-                double wy = ds4_cubic(((double)iy + 0.5 - center_y) * filter_y,
+-                                      -0.5);
+-                for (int ix = x0; ix < x1; ix++) {
+-                    double wx = ds4_cubic(((double)ix + 0.5 - center_x) * filter_x,
+-                                          -0.5);
+-                    double weight = wx * wy;
+-                    const uint8_t *pixel = src +
+-                        ((size_t)iy * src_width + (uint32_t)ix) * 3;
++            for (int ky = 0; ky < taps_y; ky++) {
++                double wy = weight_y[ky];
++                const uint8_t *row =
++                    src + ((size_t)(y0 + ky) * src_width + (uint32_t)x0) * 3;
++                for (int kx = 0; kx < taps_x; kx++) {
++                    double weight = weight_x[kx] * wy;
++                    const uint8_t *pixel = row + (size_t)kx * 3;
+                     sum[0] += pixel[0] * weight;
+                     sum[1] += pixel[1] * weight;
+                     sum[2] += pixel[2] * weight;
+@@ -441,6 +488,10 @@ static void ds4_resize_rgb_bicubic(
+             }
+         }
+     }
++
++    ds4_resize_taps_free(&xtaps);
++    ds4_resize_taps_free(&ytaps);
++    return 1;
+ }
+ 
+ int ds4_image_preprocess_glm53(
+@@ -495,9 +546,12 @@ int ds4_image_preprocess_glm53(
+                 dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2];
+             }
+         }
+-    } else {
+-        ds4_resize_rgb_bicubic(image->rgb, image->width, image->height,
+-                               canvas, content_width, content_height, target_width);
++    } else if (!ds4_resize_rgb_bicubic(image->rgb, image->width, image->height,
++                                       canvas, content_width, content_height,
++                                       target_width)) {
++        free(canvas);
++        ds4_image_error(error, error_cap, "unable to resize image");
++        return 0;
+     }
+ 
+     for (uint32_t y = 0; y < target_height; y++) {
+@@ -819,8 +873,13 @@ static int ds4_image_preprocess_deepseek(
+     }
+ 
+     float *resized = canvas + ((size_t)offset_y * best_width + offset_x) * 3u;
+-    ds4_resize_rgb_bicubic(image->rgb, image->width, image->height,
+-                           resized, content_width, content_height, best_width);
++    if (!ds4_resize_rgb_bicubic(image->rgb, image->width, image->height,
++                                resized, content_width, content_height,
++                                best_width)) {
++        free(canvas);
++        ds4_image_error(error, error_cap, "unable to resize image");
++        return 0;
++    }
+     for (size_t i = 0; i < canvas_values; i++) {
+         canvas[i] = canvas[i] / 127.5f - 1.0f;
+     }
+diff --git a/ds4_metal.m b/ds4_metal.m
+index a8e19122f106a1c8915480e863b16a629d216d97..6a20a6c1c041d4ee666e9974676ff0c3349c43fe 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -2651,6 +2651,14 @@ void ds4_gpu_release_zero_prefix_prefill_mask_cache(void) {
+     return pipeline;
+ }
+ 
++/* Dispatch-time switch for the fused FP8 max schedule; absent means the
++ * original tree, allowing same-engine bitwise and throughput comparisons. */
++static id<MTLComputePipelineState> ds4_gpu_get_fp8_kv_max_pipeline(void) {
++    return ds4_gpu_get_pipeline(getenv("DS4_METAL_FP8_KV_SIMD_MAX") ?
++        "kernel_dsv4_qkv_rms_norm_kv_rope_fp8_store_f32_simd_max" :
++        "kernel_dsv4_qkv_rms_norm_kv_rope_fp8_store_f32");
++}
++
+ static int ds4_gpu_disable_hot_pipeline_statics(void) {
+     static int initialized;
+     static int disabled;
+@@ -19800,6 +19808,27 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
+             id<MTLComputePipelineState> pipeline =
+                 ds4_gpu_get_mul_mv_pipeline(mv_dispatch.function_name, mv_dispatch.nsg);
+             if (!pipeline) return 0;
++            /* One-token GLM KDA Q8 output: no batch/TP offsets or row tails.
++             * Preserve the generic pipeline if any contract or lookup fails. */
++            if (getenv("DS4_METAL_DISABLE_M5_GLM53_KDA_Q8_SHAPE") == NULL &&
++                ds4_gpu_device_is_m5_apple_silicon() &&
++                !g_ssd_streaming_mode && !g_tp_thread_running && !g_quality_mode &&
++                g_tp_split_world == 1 && g_tp_split_rank == 0 &&
++                in_dim == 8192 && out_dim == 4096 && row_bytes == 8704 &&
++                mv_dispatch.nsg == 4 && mv_dispatch.nr0 == 2 && mv_dispatch.smem == 256 &&
++                mv_args.ne00 == 8192 && mv_args.ne10 == 8192 &&
++                mv_args.ne01 == 4096 && mv_args.ne0 == 4096 &&
++                mv_args.ne02 == 1 && mv_args.ne11 == 1 && mv_args.ne12 == 1 &&
++                mv_args.ne1 == 1 && mv_args.nr0 == 2 &&
++                mv_args.nb00 == 34 && mv_args.nb01 == 8704 &&
++                mv_args.nb02 == 35651584 && mv_args.nb03 == 35651584 &&
++                mv_args.nb10 == 4 && mv_args.nb11 == 32768 &&
++                mv_args.nb12 == 32768 && mv_args.nb13 == 32768 &&
++                mv_args.r2 == 1 && mv_args.r3 == 1) {
++                id<MTLComputePipelineState> tuned = ds4_gpu_get_mul_mv_pipeline(
++                    "kernel_mul_mv_q8_0_glm53_kda_output_f32", 4);
++                if (tuned) pipeline = tuned;
++            }
+ 
+             id<MTLComputeCommandEncoder> enc = ds4_gpu_compute_encoder(cb);
+             [enc setComputePipelineState:pipeline];
+@@ -23005,7 +23034,7 @@ int ds4_gpu_kv_norm_task_flush(void) {
+     id<MTLCommandBuffer> cb = ds4_gpu_command_buffer(&owned);
+     if (!cb) return 0;
+     id<MTLComputePipelineState> pipeline =
+-        ds4_gpu_get_pipeline("kernel_dsv4_qkv_rms_norm_kv_rope_fp8_store_f32");
++        ds4_gpu_get_fp8_kv_max_pipeline();
+     if (!pipeline) return 0;
+     id<MTLComputeCommandEncoder> enc = ds4_gpu_compute_encoder(cb);
+     [enc setComputePipelineState:pipeline];
+@@ -23032,7 +23061,7 @@ int ds4_gpu_kv_norm_task_flush(void) {
+ int ds4_gpu_kv_norm_task_begin_concurrent(void) {
+     if (!g_kv_task.pending || !g_batch_cb || g_batch_encoder_concurrent) return 0;
+     id<MTLComputePipelineState> pipeline =
+-        ds4_gpu_get_pipeline("kernel_dsv4_qkv_rms_norm_kv_rope_fp8_store_f32");
++        ds4_gpu_get_fp8_kv_max_pipeline();
+     if (!pipeline) return 0;
+     g_kv_task.pending = 0;
+     ds4_gpu_close_batch_encoder();
+@@ -23137,7 +23166,7 @@ int ds4_gpu_dsv4_qkv_rms_norm_kv_rope_fp8_store_tensor(
+         if (!kv_wbuf) return 0;
+ 
+         id<MTLComputePipelineState> pipeline =
+-            ds4_gpu_get_pipeline("kernel_dsv4_qkv_rms_norm_kv_rope_fp8_store_f32");
++            ds4_gpu_get_fp8_kv_max_pipeline();
+         if (!pipeline) return 0;
+ 
+         ds4_gpu_qkv_rms_norm_args args = {
+@@ -26342,7 +26371,8 @@ static int ds4_gpu_attention_output_q8_batch_impl(
+         const NSUInteger ids_bytes = (NSUInteger)n_tokens * (NSUInteger)n_groups * sizeof(int32_t);
+         id<MTLBuffer> group_ids_buffer = nil;
+         if (!use_direct_low && !use_mpp_low) {
+-            if (getenv("DS4_METAL_DISABLE_ATTN_OUT_IDS_CACHE") != NULL) {
++            if (getenv("DS4_METAL_DISABLE_ATTN_OUT_IDS_CACHE") != NULL ||
++                [g_pending_cbs count] != 0) {
+                 group_ids_buffer =
+                     ds4_gpu_new_transient_buffer(ids_bytes, "attention output group ids");
+                 if (!group_ids_buffer) {
+@@ -26769,7 +26799,8 @@ int ds4_gpu_attention_output_q4_K_batch_tensor(
+         const NSUInteger ids_bytes = (NSUInteger)n_tokens * (NSUInteger)n_groups * sizeof(int32_t);
+         id<MTLBuffer> group_ids_buffer = nil;
+         if (!use_mpp_low) {
+-            if (getenv("DS4_METAL_DISABLE_ATTN_OUT_IDS_CACHE") != NULL) {
++            if (getenv("DS4_METAL_DISABLE_ATTN_OUT_IDS_CACHE") != NULL ||
++                [g_pending_cbs count] != 0) {
+                 group_ids_buffer =
+                     ds4_gpu_new_transient_buffer(ids_bytes, "attention output Q4 group ids");
+             } else if (ds4_gpu_ensure_scratch_buffer(&g_attn_out_group_ids_buffer,
+@@ -40945,6 +40976,36 @@ static bool ds4_gpu_mxfp4_moe_decode_nsg1_enabled(uint32_t n_tokens) {
+            getenv("DS4_METAL_DISABLE_PRE_M5_MXFP4_MOE_DECODE_NSG1") == NULL;
+ }
+ 
++static inline bool ds4_gpu_m5_iq2_pair_shape_args_match(
++        const ds4_gpu_mul_mv_id_args *args,
++        uint32_t n_expert,
++        uint32_t n_total_expert) {
++    return args->ne00 == 4096 && args->ne10 == 4096 &&
++           args->ne01 == 2048 && args->ne0 == 2048 &&
++           args->ne02 == (int32_t)n_total_expert && args->nr0 == 4 &&
++           args->nei0 == (int32_t)n_expert && args->nei1 == 1 &&
++           args->ne11 == 1 && args->nbi1 == (uint64_t)n_expert * sizeof(int32_t) &&
++           args->nb00 == 66 && args->nb01 == 1056 &&
++           args->nb02 == 2162688 && args->nb11 == 16384 &&
++           args->tp_world == 1 && args->tp_rank == 0 &&
++           args->tp_expert_base == 0;
++}
++
++static inline bool ds4_gpu_m5_glm53_q2_down_shape_args_match(
++        const ds4_gpu_mul_mv_id_args *args) {
++    return args->ne00 == 2048 && args->ne10 == 2048 &&
++           args->ne01 == 4096 && args->ne0 == 4096 &&
++           args->ne02 == 288 && args->ne1 == 8 &&
++           args->nb00 == 84 && args->nb01 == 672 &&
++           args->nb02 == 2752512 && args->nb11 == 8192 &&
++           args->nb12 == 65536 && args->nb1 == 16384 &&
++           args->ne11 == 8 && args->ne12 == 1 &&
++           args->nei0 == 8 && args->nei1 == 1 &&
++           args->nbi1 == 32 && args->nr0 == 4 &&
++           args->tp_world == 1 && args->tp_rank == 0 &&
++           args->tp_expert_base == 0 && !args->tp_addend;
++}
++
+ int ds4_gpu_routed_moe_one_tensor(
+         ds4_gpu_tensor       *out,
+         ds4_gpu_tensor       *gate,
+@@ -41256,11 +41317,40 @@ int ds4_gpu_routed_moe_one_tensor(
+             expert_in_dim == 4096 && expert_mid_dim == 2048 &&
+             getenv("DS4_METAL_DISABLE_M5_IQ2_PAIR_PACK2") == NULL &&
+             ds4_gpu_device_is_m5_apple_silicon();
++        const bool m5_resident_decode_shape =
++            gate_type == DS4_METAL_TENSOR_IQ2_XXS &&
++            ds4_gpu_device_is_m5_apple_silicon() &&
++            !g_ssd_streaming_mode && !g_tp_thread_running &&
++            !g_quality_mode && !write_clamped_moe &&
++            g_tp_split_world == 1 && g_tp_split_rank == 0 &&
++            first_expert == 0 && n_bind_expert == n_total_expert &&
++            n_tokens == 1;
+         if (use_iq2_pair_pack2 &&
+             g_moe_mul_mv_id_iq2_xxs_pair_swiglu_pack2_pipeline) {
+             pair_swiglu_pipeline =
+                 g_moe_mul_mv_id_iq2_xxs_pair_swiglu_pack2_pipeline;
+             pair_swiglu_nsg = 4;
++            /* DS4_MOE_SHAPE_V4_FLASH: fixed IQ2 pack2 gate/up for six routes. */
++            if (getenv("DS4_METAL_DISABLE_M5_IQ2_PACK2_SHAPE") == NULL &&
++                m5_resident_decode_shape &&
++                gate_row_bytes == 1056 && gate_expert_bytes == 2162688 &&
++                ds4_gpu_m5_iq2_pair_shape_args_match(&gate_args, 6, 256)) {
++                id<MTLComputePipelineState> tuned = ds4_gpu_get_mul_mv_pipeline(
++                    "kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_v4_flash_f32", 2);
++                if (tuned) pair_swiglu_pipeline = tuned;
++            }
++        }
++        /* DS4_MOE_SHAPE_GLM53_FLASH: fixed IQ2 gate/up for eight routes. */
++        if (gate_type == DS4_METAL_TENSOR_IQ2_XXS &&
++            down_type == DS4_METAL_TENSOR_Q2_K &&
++            getenv("DS4_METAL_DISABLE_M5_IQ2_GLM53_SHAPE") == NULL &&
++            m5_resident_decode_shape && n_expert == 8 && n_total_expert == 288 &&
++            expert_in_dim == 4096 && expert_mid_dim == 2048 && out_dim == 4096 &&
++            gate_row_bytes == 1056 && gate_expert_bytes == 2162688 &&
++            ds4_gpu_m5_iq2_pair_shape_args_match(&gate_args, 8, 288)) {
++            id<MTLComputePipelineState> tuned = ds4_gpu_get_mul_mv_pipeline(
++                "kernel_mul_mv_id_iq2_xxs_pair_swiglu_glm53_flash_f32", 2);
++            if (tuned) pair_swiglu_pipeline = tuned;
+         }
+         const bool fuse_pair_swiglu =
+             !g_quality_mode &&
+@@ -41270,6 +41360,51 @@ int ds4_gpu_routed_moe_one_tensor(
+         id<MTLComputePipelineState> down_sum6_pipeline = nil;
+         if (down_type == DS4_METAL_TENSOR_Q2_K) {
+             down_sum6_pipeline = g_moe_mul_mv_id_q2_k_sum6_pipeline;
++            /* Q2 sum6 selects a fixed ds4_moe_decode_shape by down projection. */
++            if (ds4_gpu_device_is_m5_apple_silicon() &&
++                !g_ssd_streaming_mode && g_tp_split_world == 1 && !g_tp_thread_running &&
++                !g_quality_mode &&
++                n_tokens == 1 && n_expert == 6) {
++                const char *shape_kernel = NULL;
++                uint64_t shape_row_bytes = 0, shape_expert_bytes = 0;
++                if (expert_mid_dim == 2048 && out_dim == 4096) {
++                    /* DS4_MOE_SHAPE_V4_FLASH. */
++                    shape_kernel = "kernel_mul_mv_id_q2_K_sum6_static_f32";
++                    shape_row_bytes = 672;
++                    shape_expert_bytes = 2752512;
++                } else if (expert_mid_dim == 2304 && out_dim == 5120) {
++                    /* DS4_MOE_SHAPE_V41_FLASH. */
++                    shape_kernel = "kernel_mul_mv_id_q2_K_sum6_v41_flash_f32";
++                    shape_row_bytes = 756;
++                    shape_expert_bytes = 3870720;
++                } else if (expert_mid_dim == 3072 && out_dim == 7168) {
++                    /* DS4_MOE_SHAPE_V4_PRO. */
++                    shape_kernel = "kernel_mul_mv_id_q2_K_sum6_v4_pro_f32";
++                    shape_row_bytes = 1008;
++                    shape_expert_bytes = 7225344;
++                }
++                /* The shape key fixes projection bounds and strides, not the
++                 * quantization of adjacent tensors or the expert ID values. */
++                const bool use_static =
++                    shape_kernel != NULL &&
++                    getenv("DS4_METAL_DISABLE_M5_Q2_SUM6_TUNING") == NULL &&
++                    down_row_bytes == shape_row_bytes && down_expert_bytes == shape_expert_bytes &&
++                    down_args.ne00 == (int32_t)expert_mid_dim && down_args.ne10 == (int32_t)expert_mid_dim &&
++                    down_args.ne01 == (int32_t)out_dim && down_args.ne0 == (int32_t)out_dim &&
++                    down_args.nb01 == shape_row_bytes && down_args.nb02 == shape_expert_bytes &&
++                    down_args.nb11 == (uint64_t)expert_mid_dim * sizeof(float) && down_args.ne11 == 6 &&
++                    down_args.nei0 == 6 && down_args.nei1 == 1 &&
++                    down_args.ne12 == 1 && down_args.nr0 == 4 &&
++                    down_args.tp_world == 1 && down_args.tp_expert_base == 0 &&
++                    down_args.tp_rank == 0 && !down_args.tp_addend &&
++                    add_in == NULL && first_expert == 0 &&
++                    n_bind_expert == n_total_expert;
++                if (use_static) {
++                    id<MTLComputePipelineState> tuned = ds4_gpu_get_mul_mv_pipeline(
++                        shape_kernel, 2);
++                    if (tuned) down_sum6_pipeline = tuned;
++                }
++            }
+         } else if (down_type == DS4_METAL_TENSOR_Q4_K) {
+             down_sum6_pipeline = g_moe_mul_mv_id_q4_k_sum6_pipeline;
+         } else if (down_type == DS4_METAL_TENSOR_MXFP4) {
+@@ -41303,6 +41438,22 @@ int ds4_gpu_routed_moe_one_tensor(
+             (n_expert == 6 || (n_expert == 8 && g_tp_split_world == 2)) &&
+             n_tokens == 1 &&
+             down_sum6_pipeline != nil;
++        /* DS4_MOE_SHAPE_GLM53_FLASH: fixed eight-route per-expert Q2 down;
++         * the existing sum8 reduction remains a separate dispatch. */
++        if (!direct_down_sum && gate_type == DS4_METAL_TENSOR_IQ2_XXS &&
++            down_type == DS4_METAL_TENSOR_Q2_K &&
++            getenv("DS4_METAL_DISABLE_M5_GLM53_Q2_DOWN_SHAPE") == NULL &&
++            m5_resident_decode_shape &&
++            add_in == NULL &&
++            n_expert == 8 && n_total_expert == 288 &&
++            expert_in_dim == 4096 && expert_mid_dim == 2048 && out_dim == 4096 &&
++            down_row_bytes == 672 && down_expert_bytes == 2752512 &&
++            ds4_gpu_m5_glm53_q2_down_shape_args_match(&down_args) &&
++            down_nsg == 2 && !down_rows_per_group_is_nr0) {
++            id<MTLComputePipelineState> tuned = ds4_gpu_get_mul_mv_pipeline(
++                "kernel_mul_mv_id_q2_K_glm53_flash_f32", 2);
++            if (tuned) down_mv_pipeline = tuned;
++        }
+ 
+         if (g_parallel_q8_pending) {
+             /* A concurrent encoder invalidates every implicit dependency in
+diff --git a/ds4_server.c b/ds4_server.c
+index 330eb7d8c796fba365e21a079de54af2d2f5c1b2..6cf3a2c765b160e696570850bf492308307814b3 100644
+--- a/ds4_server.c
++++ b/ds4_server.c
+@@ -2168,7 +2168,8 @@ static bool parse_messages(const char **p, chat_msgs *msgs) {
+         (*p)++;
+         if (!msg.role) msg.role = xstrdup("user");
+         if (!msg.content) msg.content = xstrdup("");
+-        if (msg.images.len && strcmp(msg.role, "user")) goto fail;
++        if (msg.images.len && strcmp(msg.role, "user") &&
++            strcmp(msg.role, "tool") && strcmp(msg.role, "function")) goto fail;
+         chat_msgs_push(msgs, msg);
+         memset(&msg, 0, sizeof(msg));
+         json_ws(p);
+@@ -3765,6 +3766,75 @@ static DS4_SERVER_MAYBE_UNUSED char *render_chat_prompt_text(
+                                               tool_orders, think_mode);
+ }
+ 
++static void server_log(ds4_log_type type, const char *fmt, ...);
++
++/* Vision image budget.  Dropping older images is an intentionally lossy
++ * policy, so it is opt-in: by default requests with more than
++ * DS4_VISION_REJECT_LIMIT images are rejected.  Setting the environment
++ * variable DS4_VISION_KEEP_IMAGES=N (0 < N <= DS4_VISION_HARD_LIMIT) enables
++ * auto-reduction instead: the OLDEST images are dropped (the freshest views
++ * matter most to agent loops) and each dropped image sentinel in the rendered
++ * transcript is replaced by a fixed text note, so the model still sees an
++ * honest history and the prompt remains a deterministic cache key.  The
++ * retained set is always the last N in document order; a hard limit still
++ * fails absurd requests fast, before any work. */
++#define DS4_VISION_REJECT_LIMIT 16
++#define DS4_VISION_HARD_LIMIT 1024
++#define DS4_VISION_OMIT_NOTE "[oldest image omitted to fit the vision budget]"
++
++static size_t ds4_vision_keep_cached;   /* 0 = auto-reduce disabled */
++static pthread_once_t ds4_vision_keep_once = PTHREAD_ONCE_INIT;
++
++static void ds4_vision_keep_images_init(void) {
++    const char *env = getenv("DS4_VISION_KEEP_IMAGES");
++    if (!env || !env[0]) return;
++    char *end = NULL;
++    long v = strtol(env, &end, 10);
++    if (*end == '\0' && v >= 1 && v <= DS4_VISION_HARD_LIMIT) {
++        ds4_vision_keep_cached = (size_t)v;
++    } else {
++        server_log(DS4_LOG_WARNING,
++                   "ds4-server: ignoring invalid DS4_VISION_KEEP_IMAGES='%s' "
++                   "(valid range 1..%d); auto-reduce stays disabled",
++                   env, DS4_VISION_HARD_LIMIT);
++    }
++}
++
++/* Effective auto-reduce target, 0 when disabled. */
++static size_t ds4_vision_keep_images(void) {
++    pthread_once(&ds4_vision_keep_once, ds4_vision_keep_images_init);
++    return ds4_vision_keep_cached;
++}
++
++/* Rewrite r->prompt_text dropping the first `dropped` image sentinels.
++ * Returns false if a sentinel went missing during rendering. */
++static bool ds4_prompt_text_drop_oldest_images(request *r,
++                                                server_image_input **inputs,
++                                                size_t count, size_t dropped) {
++    const char *note = DS4_VISION_OMIT_NOTE;
++    const size_t note_len = strlen(note);
++    buf out = {0};
++    const char *cursor = r->prompt_text;
++    bool ok = true;
++    for (size_t i = 0; i < count; i++) {
++        const char *marker = strstr(cursor, inputs[i]->marker);
++        if (!marker) { ok = false; break; }
++        buf_append(&out, cursor, (size_t)(marker - cursor));
++        if (i < dropped) buf_append(&out, note, note_len);
++        else buf_append(&out, marker, strlen(inputs[i]->marker));
++        cursor = marker + strlen(inputs[i]->marker);
++    }
++    if (ok) {
++        buf_append(&out, cursor, strlen(cursor));
++        char *text = buf_take(&out);
++        free(r->prompt_text);
++        r->prompt_text = text;
++    } else {
++        buf_free(&out);
++    }
++    return ok;
++}
++
+ static bool request_tokenize_multimodal_prompt(ds4_engine *e, server *s,
+                                                request *r,
+                                                const chat_msgs *msgs,
+@@ -3775,8 +3845,19 @@ static bool request_tokenize_multimodal_prompt(ds4_engine *e, server *s,
+         ds4_tokenize_rendered_chat(e, r->prompt_text, &r->prompt);
+         return true;
+     }
+-    if (count > 16) {
+-        snprintf(err, errlen, "too many images; at most 16 are allowed");
++    const size_t keep = ds4_vision_keep_images();   /* 0 = reject, not reduce */
++    if (keep == 0) {
++        if (count > DS4_VISION_REJECT_LIMIT) {
++            snprintf(err, errlen,
++                     "too many images; at most %d are allowed "
++                     "(set DS4_VISION_KEEP_IMAGES=N to serve the request "
++                     "with the oldest images dropped instead)",
++                     DS4_VISION_REJECT_LIMIT);
++            return false;
++        }
++    } else if (count > DS4_VISION_HARD_LIMIT) {
++        snprintf(err, errlen, "too many images; at most %d are allowed",
++                 DS4_VISION_HARD_LIMIT);
+         return false;
+     }
+     if (!e || !s || !ds4_engine_has_vision(e)) {
+@@ -3793,6 +3874,25 @@ static bool request_tokenize_multimodal_prompt(ds4_engine *e, server *s,
+             inputs[next++] = &msgs->v[i].images.v[j];
+     }
+ 
++    server_image_input **inputs_base = inputs;
++    ds4_vision_embedding *embeddings_base = embeddings;
++    size_t total_images = count;
++    if (keep != 0 && count > keep) {
++        size_t dropped = count - keep;
++        if (!ds4_prompt_text_drop_oldest_images(r, inputs, count, dropped)) {
++            free(inputs_base);
++            free(embeddings_base);
++            snprintf(err, errlen, "image marker was lost while rendering the request");
++            return false;
++        }
++        inputs += dropped;
++        embeddings += dropped;
++        count -= dropped;
++        server_log(DS4_LOG_WARNING,
++                   "ds4-server: multimodal image budget: %zu images, kept last %zu, omitted %zu oldest",
++                   total_images, count, dropped);
++    }
++
+     bool ok = true;
+     server_inference_lock(s);
+     for (size_t i = 0; i < count; i++) {
+@@ -3832,8 +3932,8 @@ static bool request_tokenize_multimodal_prompt(ds4_engine *e, server *s,
+ done:
+     for (size_t i = 0; i < count; i++)
+         ds4_vision_embedding_free(&embeddings[i]);
+-    free(embeddings);
+-    free(inputs);
++    free(inputs_base);
++    free(embeddings_base);
+     if (!ok) {
+         ds4_tokens_free(&r->prompt);
+         for (size_t i = 0; i < r->image_count; i++)
+@@ -10174,6 +10274,12 @@ struct server_slot {
+     char *live_text;
+     size_t live_text_len;
+     int live_text_pos;              /* checkpoint.len at render time; 0 = stale */
++    /* Text prefix recovery snapshot, captured automatically up to 8K tokens
++     * before any image. --image-prefix-snapshot instead uses the full image
++     * chat anchor. Survives live history rewrites and participates in routing.
++     * image_prefix_tokens.len == 0 means no snapshot. */
++    ds4_session_snapshot image_prefix_snap;
++    ds4_tokens image_prefix_tokens;
+ 
+     job *assigned;
+     job *running;
+@@ -10303,6 +10409,7 @@ struct server {
+     tool_memory tool_mem;
+     server_image_cache image_cache; /* Protected by inference_mu. */
+     bool disable_exact_dsml_tool_replay;
++    bool image_prefix_snapshot;
+     bool enable_cors;
+     pthread_mutex_t tool_mu;
+     pthread_mutex_t kv_mu;
+@@ -11847,6 +11954,7 @@ typedef enum {
+     REUSE_MEMORY_TOKEN,
+     REUSE_THINKING_VISIBLE,
+     REUSE_MEMORY_TEXT,
++    REUSE_PREFIX_SNAPSHOT,
+ } slot_reuse_kind;
+ 
+ typedef struct {
+@@ -11856,8 +11964,36 @@ typedef struct {
+     int matched_ids;    /* tool-output tiers: number of bound call ids */
+ } slot_reuse;
+ 
++/* These snapshots contain text state only. Reject an image starting inside
++ * their prefix even when the placeholder token ids happen to match. */
++static int slot_snapshot_prefix(const server_slot *slot, const request *req) {
++    int n = slot->image_prefix_tokens.len;
++    if (n <= 0 || !slot->image_prefix_snap.len || req->prompt.len <= n ||
++        memcmp(slot->image_prefix_tokens.v, req->prompt.v,
++               (size_t)n * sizeof(req->prompt.v[0]))) return 0;
++    for (size_t i = 0; i < req->image_count; i++)
++        if (req->images[i].token_start < (uint32_t)n) return 0;
++    return n;
++}
++
++static slot_reuse slot_probe_live_locked(server *s, server_slot *slot,
++                                         const request *req);
++
+ static slot_reuse slot_probe_reuse_locked(server *s, server_slot *slot,
+                                           const request *req) {
++    slot_reuse pr = slot_probe_live_locked(s, slot, req);
++    if (pr.kind == REUSE_NONE && slot && req) {
++        int n = slot_snapshot_prefix(slot, req);
++        if (n > 0) {
++            pr.kind = REUSE_PREFIX_SNAPSHOT;
++            pr.reuse_tokens = n;
++        }
++    }
++    return pr;
++}
++
++static slot_reuse slot_probe_live_locked(server *s, server_slot *slot,
++                                         const request *req) {
+     slot_reuse pr = { REUSE_NONE, 0, 0, 0 };
+     if (!s || !slot || !slot->session || !req) return pr;
+     if (!ds4_session_checkpoint_valid(slot->session)) return pr;
+@@ -13251,7 +13387,7 @@ static char *build_qwen_tool_turn_visible_text(const request *r,
+                                                const char *content,
+                                                const tool_calls *calls) {
+     if (!r || !calls || calls->len == 0) return NULL;
+-    if (r->kind != REQ_CHAT || r->image_count != 0) return NULL;
++    if (r->kind != REQ_CHAT) return NULL;
+     if (r->api == API_RESPONSES || r->api == API_ANTHROPIC) return NULL;
+     if (r->model_syntax != SERVER_MODEL_SYNTAX_QWEN) return NULL;
+     if (!r->prompt_text || !r->prompt_text[0]) return NULL;
+@@ -13282,7 +13418,7 @@ static char *build_dsml_tool_turn_visible_text(const request *r,
+                                                const char *content,
+                                                const tool_calls *calls) {
+     if (!r || !calls || calls->len == 0) return NULL;
+-    if (r->kind != REQ_CHAT || r->image_count != 0) return NULL;
++    if (r->kind != REQ_CHAT) return NULL;
+     if (r->api == API_RESPONSES || r->api == API_ANTHROPIC) return NULL;
+     if (r->model_syntax == SERVER_MODEL_SYNTAX_QWEN) return NULL;
+     if (!r->prompt_text || !r->prompt_text[0]) return NULL;
+@@ -13365,6 +13501,10 @@ static bool remember_tool_turn_visible_checkpoint(server *s, server_slot *slot,
+                                                   bool inside_thinking,
+                                                   const char *content,
+                                                   const tool_calls *calls) {
++    /* Images are supported by the visible-key normalization, fingerprint
++     * gate and suffix rebasing shared with normal thinking continuations.
++     * Excluding them here loses the live frontier whenever clients omit
++     * reasoning from a tool turn, forcing a full multimodal prefill. */
+     char *visible = build_tool_turn_visible_text(&j->req, finish,
+                                                  inside_thinking, content, calls);
+     if (!visible) return false;
+@@ -13812,6 +13952,115 @@ static void *decode_worker_main(void *arg) {
+     return NULL;
+ }
+ 
++/* --image-prefix-snapshot.  Stateless image requests (one photo per request
++ * behind a long fixed system prompt) never reuse KV: the live gate refuses a
++ * slot whose image differs, the recurrent state cannot rewind to the text
++ * before the image, and disk checkpoints are disabled for multimodal
++ * requests.  Keep one in-memory snapshot per slot of the session at the chat
++ * anchor -- everything before the last user message, the same boundary the
++ * disk cache uses for cold text prompts -- and restore it when the next image
++ * request renders the identical prefix.  The snapshot is taken from a
++ * text-only sync, so it carries no image state. */
++/* Position of the snapshot boundary: the last message-start marker before
++ * the first image token, or 0 when there is none at or past min_tokens.
++ * With role tokens (DeepSeek) that is the last user marker, and the scan
++ * stops at the first assistant marker like the disk cache's chat anchor.
++ * ChatML (Qwen) has no dedicated role tokens: every message opens with
++ * <|im_start|>, so the boundary is the last one before the image. */
++static int image_prefix_anchor_pos(const ds4_tokens *prompt,
++                                   uint32_t first_image,
++                                   int user, int assistant, int im_start,
++                                   int min_tokens) {
++    if (!prompt) return 0;
++    int anchor = -1;
++    for (int i = 0; i < prompt->len && (uint32_t)i < first_image; i++) {
++        const int token = prompt->v[i];
++        if (user >= 0) {
++            if (token == assistant) break;
++            if (token == user) anchor = i;
++        } else if (im_start >= 0 && token == im_start) {
++            anchor = i;
++        }
++    }
++    if (anchor < min_tokens || anchor >= prompt->len) return 0;
++    return anchor;
++}
++
++static int image_prefix_anchor(server *s, const request *req) {
++    if (!s || !req || !req->image_count || !req->images) return 0;
++    uint32_t first_image = UINT32_MAX;
++    for (size_t i = 0; i < req->image_count; i++) {
++        if (req->images[i].token_start < first_image)
++            first_image = req->images[i].token_start;
++    }
++    const int min_tokens = s->kv.opt.min_tokens > 0 ? s->kv.opt.min_tokens : 512;
++    return image_prefix_anchor_pos(&req->prompt, first_image,
++                                   ds4_token_user(s->engine),
++                                   ds4_token_assistant(s->engine),
++                                   ds4_token_im_start(s->engine),
++                                   min_tokens);
++}
++
++static void image_prefix_drop(server_slot *slot) {
++    slot->image_prefix_tokens.len = 0;
++    slot->image_prefix_snap.len = 0;
++}
++
++static int image_prefix_try_restore(server *s, server_slot *slot,
++                                    const ds4_tokens *prompt, int anchor) {
++    if (anchor <= 0 || slot->image_prefix_tokens.len != anchor ||
++        slot->image_prefix_snap.len == 0 || prompt->len < anchor ||
++        memcmp(slot->image_prefix_tokens.v, prompt->v,
++               (size_t)anchor * sizeof(prompt->v[0])) != 0) return 0;
++    char err[160] = {0};
++    const double t0 = now_sec();
++    pthread_mutex_lock(&s->inference_mu);
++    ds4_session_invalidate(slot->session);
++    int rc = ds4_session_load_snapshot(slot->session, &slot->image_prefix_snap,
++                                       err, sizeof(err));
++    const int pos = rc == 0 ? ds4_session_pos(slot->session) : -1;
++    const bool ok = rc == 0 && pos == anchor &&
++                    !ds4_session_has_vision_state(slot->session);
++    if (!ok) ds4_session_invalidate(slot->session);
++    pthread_mutex_unlock(&s->inference_mu);
++    if (!ok) {
++        server_log(DS4_LOG_WARNING,
++                   "ds4-server: image prefix snapshot restore failed tokens=%d pos=%d: %s",
++                   anchor, pos, err[0] ? err : "state mismatch");
++        image_prefix_drop(slot);
++        return 0;
++    }
++    server_log(DS4_LOG_KVCACHE,
++               "ds4-server: image prefix snapshot restored tokens=%d load=%.1f ms",
++               anchor, (now_sec() - t0) * 1000.0);
++    return anchor;
++}
++
++static void image_prefix_save(server *s, server_slot *slot,
++                              const ds4_tokens *prompt, int anchor) {
++    char err[160] = {0};
++    const double t0 = now_sec();
++    pthread_mutex_lock(&s->inference_mu);
++    const bool ok = ds4_session_pos(slot->session) == anchor &&
++                    !ds4_session_has_vision_state(slot->session) &&
++                    ds4_session_save_snapshot(slot->session,
++                                              &slot->image_prefix_snap,
++                                              err, sizeof(err)) == 0;
++    pthread_mutex_unlock(&s->inference_mu);
++    if (!ok) {
++        server_log(DS4_LOG_WARNING,
++                   "ds4-server: image prefix snapshot not saved tokens=%d: %s",
++                   anchor, err[0] ? err : "session not at the anchor");
++        image_prefix_drop(slot);
++        return;
++    }
++    tokens_copy_prefix(&slot->image_prefix_tokens, prompt, anchor);
++    server_log(DS4_LOG_KVCACHE,
++               "ds4-server: image prefix snapshot saved tokens=%d size=%.2f MiB save=%.1f ms",
++               anchor, (double)slot->image_prefix_snap.len / (1024.0 * 1024.0),
++               (now_sec() - t0) * 1000.0);
++}
++
+ /* Execute one request on the worker-owned session.
+  *
+  * Clients resend full prompts as text.  The worker first tries the old exact
+@@ -13993,6 +14242,11 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+         cache_source = "memory-text";
+         prompt_for_sync = &effective_prompt;
+         break;
++    case REUSE_PREFIX_SNAPSHOT:
++        cached = image_prefix_try_restore(s, slot, &j->req.prompt,
++                                          reuse.reuse_tokens);
++        if (cached > 0) cache_source = "prefix-snapshot";
++        break;
+     case REUSE_NONE:
+     default:
+         cached = 0;
+@@ -14063,6 +14317,31 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+             }
+         }
+     }
++    int image_prefix_store_len = 0;
++    if (cached == 0) {
++        /* DeepSeek cannot roll back compressor state to an arbitrary common
++         * prefix. Keep a bounded, valid text frontier instead. Image requests
++         * stop before the first image; long text requests keep the first 8K.
++         * The explicit image option keeps its historical chat-anchor choice. */
++        int anchor = multimodal ? image_prefix_anchor(s, &j->req) :
++                     (j->req.prompt.len > 8192 ? 8192 : 0);
++        if (multimodal && !s->image_prefix_snapshot) {
++            uint32_t first = UINT32_MAX;
++            for (size_t i = 0; i < j->req.image_count; i++)
++                if (j->req.images[i].token_start < first)
++                    first = j->req.images[i].token_start;
++            anchor = first > 8192 ? 8192 : (int)first;
++            if (anchor < 512) anchor = 0;
++        }
++        const int restored = image_prefix_try_restore(s, slot, &j->req.prompt,
++                                                      anchor);
++        if (restored > 0) {
++            cached = restored;
++            cache_source = "image-prefix";
++        } else {
++            image_prefix_store_len = anchor;
++        }
++    }
+     const bool responses_reasoning_state_preserved =
+         cached > 0 &&
+         ((!strcmp(cache_source, "responses-visible") ||
+@@ -14149,7 +14428,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+     ds4_session_set_display_progress(slot->session, server_progress_cb, &progress);
+ 
+     int cold_store_len = 0;
+-    if (!multimodal && cached == 0 &&
++    if (!multimodal && cached == 0 && image_prefix_store_len == 0 &&
+         s->kv.enabled &&
+         prompt_for_sync->len >= s->kv.opt.min_tokens &&
+         s->kv.opt.cold_max_tokens > 0 &&
+@@ -14209,6 +14488,40 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+         ds4_tokens_free(&prefix);
+     }
+ 
++    if (image_prefix_store_len > 0 && cached == 0 &&
++        image_prefix_store_len < prompt_for_sync->len)
++    {
++        /* Prefill the stable text prefix on its own, snapshot
++         * it, then let the multimodal sync resume from that frontier.  Drop
++         * stale image state first so the text sync cannot mistake the old
++         * image-conditioned rows for a reusable prefix. */
++        pthread_mutex_lock(&s->inference_mu);
++        if (ds4_session_has_vision_state(slot->session))
++            ds4_session_invalidate(slot->session);
++        pthread_mutex_unlock(&s->inference_mu);
++        ds4_tokens prefix = {0};
++        tokens_copy_prefix(&prefix, prompt_for_sync, image_prefix_store_len);
++        const int prefix_rc = server_session_sync(s, slot, &prefix, err, sizeof(err));
++        if (prefix_rc != 0) {
++            ds4_tokens_free(&prefix);
++            ds4_tokens_free(&effective_prompt);
++            ds4_session_set_progress(slot->session, NULL, NULL);
++            ds4_session_set_display_progress(slot->session, NULL, NULL);
++            free(disk_cache_path);
++            image_prefix_drop(slot);
++            if (job_cancelled(j)) {
++                request_live_state_clear(s, slot);
++                trace_event(s, trace_id, "cancelled during prefill");
++                return;
++            }
++            trace_event(s, trace_id, "prefill failed: %s", err);
++            send_prefill_failure_response(s, j, &progress, ctx_span, req_flags, err);
++            return;
++        }
++        image_prefix_save(s, slot, &prefix, image_prefix_store_len);
++        ds4_tokens_free(&prefix);
++    }
++
+     int prompt_sync_rc = multimodal ?
+         server_session_sync_multimodal(s, slot, prompt_for_sync,
+                                        j->req.images, j->req.image_count,
+@@ -15975,6 +16288,7 @@ typedef struct {
+     kv_cache_options kv_cache;
+     bool kv_cache_reject_different_quant;
+     bool disable_exact_dsml_tool_replay;
++    bool image_prefix_snapshot;
+     int tool_memory_max_ids;
+     bool enable_cors;
+     int batched_sessions;
+@@ -16064,6 +16378,8 @@ static void server_close_resources(server *s) {
+         live_tool_state_free(&slot->anthropic_live);
+         visible_live_free(&slot->thinking_live);
+         free(slot->live_text);
++        ds4_session_snapshot_free(&slot->image_prefix_snap);
++        ds4_tokens_free(&slot->image_prefix_tokens);
+         if (slot->session) ds4_session_free(slot->session);
+     }
+     free(s->slot_threads);
+@@ -16241,6 +16557,8 @@ static server_config parse_options(int argc, char **argv) {
+             c.kv_cache_reject_different_quant = true;
+         } else if (!strcmp(arg, "--disable-exact-dsml-tool-replay")) {
+             c.disable_exact_dsml_tool_replay = true;
++        } else if (!strcmp(arg, "--image-prefix-snapshot")) {
++            c.image_prefix_snapshot = true;
+         } else if (!strcmp(arg, "--tool-memory-max-ids")) {
+             c.tool_memory_max_ids = parse_int_arg(need_arg(&i, argc, argv, arg), arg);
+         } else if (!strcmp(arg, "--quality")) {
+@@ -16493,6 +16811,7 @@ int main(int argc, char **argv) {
+     s.last_prefill_slot = slot_count - 1;
+     s.default_tokens = cfg.default_tokens;
+     s.disable_exact_dsml_tool_replay = cfg.disable_exact_dsml_tool_replay;
++    s.image_prefix_snapshot = cfg.image_prefix_snapshot;
+     s.tool_mem.max_entries = cfg.tool_memory_max_ids;
+     s.enable_cors = cfg.enable_cors;
+     s.slots = xmalloc((size_t)slot_count * sizeof(*s.slots));
+@@ -16821,6 +17140,26 @@ static void test_slot_probe_and_routing_scores(void) {
+     TEST_ASSERT(slot_probe_reuse_locked(&s, &tslot, &txt.req).kind ==
+                 REUSE_NONE);
+ 
++    /* Rewritten history can restore a saved prefix even with an invalid live
++     * frontier. Routing must recognize that work before choosing a victim. */
++    ds4_tokens_push(&tslot.image_prefix_tokens, 5);
++    ds4_tokens_push(&tslot.image_prefix_tokens, 6);
++    tslot.image_prefix_snap.len = 1;
++    pr = slot_probe_reuse_locked(&s, &tslot, &txt.req);
++    TEST_ASSERT(pr.kind == REUSE_PREFIX_SNAPSHOT && pr.reuse_tokens == 2);
++    TEST_ASSERT(job_slot_score(&s, &tslot, &txt, -1, now) == 2);
++    ds4_vision_span image = {.token_start = 1};
++    txt.req.images = &image;
++    txt.req.image_count = 1;
++    TEST_ASSERT(slot_snapshot_prefix(&tslot, &txt.req) == 0);
++    image.token_start = 2;
++    TEST_ASSERT(slot_snapshot_prefix(&tslot, &txt.req) == 2);
++    txt.req.prompt.v[1] = 999;
++    TEST_ASSERT(slot_snapshot_prefix(&tslot, &txt.req) == 0);
++    txt.req.images = NULL;
++    txt.req.image_count = 0;
++    ds4_tokens_free(&tslot.image_prefix_tokens);
++
+     ds4_session_free_test_checkpoint(tslot.session);
+     ds4_session_free_test_checkpoint(slots[0].session);
+     ds4_session_free_test_checkpoint(slots[1].session);
+@@ -19170,8 +19509,10 @@ static void test_qwen_tool_visible_checkpoint_boundary(void) {
+             TEST_ASSERT(build_qwen_tool_turn_visible_text(
+                 &r, "tool_calls", true, assistant.content, &assistant.calls) == NULL);
+             r.image_count = 1;
+-            TEST_ASSERT(build_qwen_tool_turn_visible_text(
+-                &r, "tool_calls", false, assistant.content, &assistant.calls) == NULL);
++            char *with_image = build_qwen_tool_turn_visible_text(
++                &r, "tool_calls", false, assistant.content, &assistant.calls);
++            TEST_ASSERT(with_image && visible && !strcmp(with_image, visible));
++            free(with_image);
+             r.image_count = 0;
+             r.api = API_RESPONSES;
+             TEST_ASSERT(build_qwen_tool_turn_visible_text(
+@@ -19204,6 +19545,81 @@ static void test_qwen_tool_visible_checkpoint_boundary(void) {
+     }
+ }
+ 
++/* A tool turn with images must arm the same visible frontier as a text
++ * turn. Exercise the builder -> remember -> routing path, not a manually
++ * populated visible checkpoint (which missed the image-count exclusion). */
++static void test_multimodal_tool_visible_checkpoint(void) {
++    const server_model_syntax syntaxes[] = {
++        SERVER_MODEL_SYNTAX_QWEN, SERVER_MODEL_SYNTAX_DEEPSEEK,
++        SERVER_MODEL_SYNTAX_DEEPSEEK41, SERVER_MODEL_SYNTAX_GLM,
++    };
++    for (size_t si = 0; si < sizeof(syntaxes) / sizeof(*syntaxes); si++) {
++        server s = {0};
++        pthread_mutex_init(&s.tool_mu, NULL);
++        server_slot slot = {0};
++        int tokens[] = {1, 2, 3, 4, 5, 6};
++        slot.session = ds4_session_new_test_checkpoint(tokens, 6);
++        ds4_vision_span image = {.token_start = 1,
++            .embedding = {.token_count = 2, .fingerprint = {7}}};
++        ds4_session_set_test_images(slot.session, &image, 1);
++        char markers[1][SERVER_IMAGE_MARKER_BYTES] = {"<image_A>"};
++        request r = {.kind = REQ_CHAT, .api = API_OPENAI,
++            .model_syntax = syntaxes[si], .think_mode = DS4_THINK_HIGH,
++            .image_count = 1, .images = &image, .image_markers = markers};
++        chat_msgs msgs = {0};
++        chat_msg user = {.role = xstrdup("user"),
++                         .content = xstrdup("inspect <image_A>")};
++        chat_msgs_push(&msgs, user);
++        r.prompt_text = render_chat_prompt_text_for_syntax(
++            r.model_syntax, &msgs, NULL, NULL, r.think_mode);
++        chat_msg assistant = {.role = xstrdup("assistant"), .content = xstrdup("")};
++        tool_call call = {.name = xstrdup("bash"), .arguments = xstrdup("{}")};
++        tool_calls_push(&assistant.calls, call);
++        assistant.calls.raw_tool_text = xstrdup(
++            r.model_syntax == SERVER_MODEL_SYNTAX_QWEN
++                ? "\n\n<tool_call>\n<function=bash>\n</function>\n</tool_call>"
++                : r.model_syntax == SERVER_MODEL_SYNTAX_GLM
++                ? "\n<tool_call>bash\n<arg_key>cmd</arg_key><arg_value>ls</arg_value>\n</tool_call>"
++                : "\n\n<｜DSML｜tool_calls>\n<｜DSML｜invoke name=\"bash\">\n</｜DSML｜invoke>\n</｜DSML｜tool_calls>");
++        char *visible = build_tool_turn_visible_text(
++            &r, "tool_calls", false, "", &assistant.calls);
++        TEST_ASSERT(visible != NULL);
++        thinking_live_remember(&s, &slot, visible, &r);
++        TEST_ASSERT(slot.thinking_live.valid);
++        chat_msgs_push(&msgs, assistant);
++        chat_msg result = {.role = xstrdup("tool"), .content = xstrdup("ok")};
++        chat_msgs_push(&msgs, result);
++        /* The next request receives a fresh marker nonce but the same image.
++         * Hidden reasoning in the live tokens is absent from this replay. */
++        free(msgs.v[0].content);
++        msgs.v[0].content = xstrdup("inspect <image_B>");
++        strcpy(markers[0], "<image_B>");
++        job next = {0};
++        next.req = r;
++        next.req.prompt_text = render_chat_prompt_text_for_syntax(
++            r.model_syntax, &msgs, NULL, NULL, r.think_mode);
++        ds4_tokens_push(&next.req.prompt, 999);
++        slot_reuse reuse = slot_probe_reuse_locked(&s, &slot, &next.req);
++        TEST_ASSERT(reuse.kind == REUSE_THINKING_VISIBLE);
++        TEST_ASSERT(reuse.reuse_tokens == 6);
++        TEST_ASSERT(job_slot_score(&s, &slot, &next, -1, 100) == 6);
++        /* Equal marker text must never authenticate different pixels. */
++        image.embedding.fingerprint[0]++;
++        TEST_ASSERT(slot_probe_reuse_locked(&s, &slot, &next.req).kind == REUSE_NONE);
++        image.embedding.fingerprint[0]--;
++        next.req.image_count = 0;
++        TEST_ASSERT(slot_probe_reuse_locked(&s, &slot, &next.req).kind == REUSE_NONE);
++        free(next.req.prompt_text);
++        ds4_tokens_free(&next.req.prompt);
++        free(visible);
++        free(r.prompt_text);
++        chat_msgs_free(&msgs);
++        visible_live_free(&slot.thinking_live);
++        ds4_session_free_test_checkpoint(slot.session);
++        pthread_mutex_destroy(&s.tool_mu);
++    }
++}
++
+ static void test_render_qwen_tool_round_trip(void) {
+     chat_msgs msgs = {0};
+     chat_msg user = {0};
+@@ -23114,6 +23530,72 @@ static void test_kv_cache_chat_anchor_ignores_multiturn_tail(void) {
+     ds4_tokens_free(&prompt);
+ }
+ 
++static void test_image_prefix_anchor_chatml_uses_last_im_start_before_image(void) {
++    const int im_start = 9003;
++    ds4_tokens prompt = {0};
++    ds4_tokens_push(&prompt, im_start); /* system */
++    ds4_tokens_push(&prompt, 1);
++    ds4_tokens_push(&prompt, 2);
++    ds4_tokens_push(&prompt, 3);
++    ds4_tokens_push(&prompt, im_start); /* user message holding the image */
++    ds4_tokens_push(&prompt, 4);
++    ds4_tokens_push(&prompt, 5);        /* first image token */
++    ds4_tokens_push(&prompt, 6);
++    ds4_tokens_push(&prompt, im_start); /* after the image: not a boundary */
++    ds4_tokens_push(&prompt, 7);
++    TEST_ASSERT(image_prefix_anchor_pos(&prompt, 6, -1, -1, im_start, 4) == 4);
++    TEST_ASSERT(image_prefix_anchor_pos(&prompt, 6, -1, -1, im_start, 5) == 0);
++    /* An image inside the system message leaves no prefix to snapshot. */
++    TEST_ASSERT(image_prefix_anchor_pos(&prompt, 4, -1, -1, im_start, 0) == 0);
++    /* The boundary is the marker itself, so an image right after it works. */
++    TEST_ASSERT(image_prefix_anchor_pos(&prompt, 5, -1, -1, im_start, 1) == 4);
++    ds4_tokens_free(&prompt);
++}
++
++static void test_image_prefix_anchor_role_tokens_use_last_user(void) {
++    const int user = 9001;
++    const int assistant = 9002;
++    const int im_start = 9003;
++    ds4_tokens prompt = {0};
++    ds4_tokens_push(&prompt, 1);         /* BOS / system */
++    ds4_tokens_push(&prompt, 2);
++    ds4_tokens_push(&prompt, user);      /* scaffolding user item */
++    ds4_tokens_push(&prompt, 3);
++    ds4_tokens_push(&prompt, im_start);  /* ignored when role tokens exist */
++    ds4_tokens_push(&prompt, user);      /* message holding the image */
++    ds4_tokens_push(&prompt, 4);
++    ds4_tokens_push(&prompt, 5);         /* first image token */
++    ds4_tokens_push(&prompt, assistant);
++    TEST_ASSERT(image_prefix_anchor_pos(&prompt, 7, user, assistant, im_start, 2) == 5);
++    TEST_ASSERT(image_prefix_anchor_pos(&prompt, 7, user, assistant, -1, 2) == 5);
++
++    /* The scan stops at the first assistant marker, as the disk cache does. */
++    ds4_tokens multi = {0};
++    ds4_tokens_push(&multi, 1);
++    ds4_tokens_push(&multi, 2);
++    ds4_tokens_push(&multi, user);       /* first task */
++    ds4_tokens_push(&multi, 3);
++    ds4_tokens_push(&multi, assistant);
++    ds4_tokens_push(&multi, 4);
++    ds4_tokens_push(&multi, user);       /* later turn with the image */
++    ds4_tokens_push(&multi, 5);
++    TEST_ASSERT(image_prefix_anchor_pos(&multi, 7, user, assistant, -1, 2) == 2);
++    TEST_ASSERT(image_prefix_anchor_pos(&multi, 7, user, assistant, -1, 3) == 0);
++
++    ds4_tokens_free(&prompt);
++    ds4_tokens_free(&multi);
++}
++
++static void test_image_prefix_anchor_without_marker_is_zero(void) {
++    ds4_tokens prompt = {0};
++    for (int i = 1; i <= 8; i++) ds4_tokens_push(&prompt, i);
++    TEST_ASSERT(image_prefix_anchor_pos(&prompt, 6, 9001, 9002, 9003, 0) == 0);
++    TEST_ASSERT(image_prefix_anchor_pos(&prompt, 6, -1, -1, 9003, 0) == 0);
++    TEST_ASSERT(image_prefix_anchor_pos(&prompt, 6, -1, -1, -1, 0) == 0);
++    TEST_ASSERT(image_prefix_anchor_pos(NULL, 6, -1, -1, 9003, 0) == 0);
++    ds4_tokens_free(&prompt);
++}
++
+ static void test_kv_cache_continued_uses_aligned_frontiers(void) {
+     kv_disk_cache kc = {0};
+     kc.enabled = true;
+@@ -24068,8 +24550,10 @@ static void test_dsml_tool_visible_checkpoint_boundary(void) {
+             TEST_ASSERT(build_tool_turn_visible_text(
+                 &r, "tool_calls", true, assistant.content, &assistant.calls) == NULL);
+             r.image_count = 1;
+-            TEST_ASSERT(build_tool_turn_visible_text(
+-                &r, "tool_calls", false, assistant.content, &assistant.calls) == NULL);
++            char *with_image = build_tool_turn_visible_text(
++                &r, "tool_calls", false, assistant.content, &assistant.calls);
++            TEST_ASSERT(with_image && visible && !strcmp(with_image, visible));
++            free(with_image);
+             r.image_count = 0;
+             r.api = API_RESPONSES;
+             TEST_ASSERT(build_tool_turn_visible_text(
+@@ -24105,6 +24589,63 @@ static void test_dsml_tool_visible_checkpoint_boundary(void) {
+     }
+ }
+ 
++static void test_prompt_text_drop_oldest_images(void) {
++    server_image_input imgs[3];
++    memset(imgs, 0, sizeof(imgs));
++    snprintf(imgs[0].marker, sizeof(imgs[0].marker),
++             "\x1e" "DS4_IMAGE_aaaaaaaaaaaaaaaaaaaaaaaa" "\x1f");
++    snprintf(imgs[1].marker, sizeof(imgs[1].marker),
++             "\x1e" "DS4_IMAGE_bbbbbbbbbbbbbbbbbbbbbbbb" "\x1f");
++    snprintf(imgs[2].marker, sizeof(imgs[2].marker),
++             "\x1e" "DS4_IMAGE_cccccccccccccccccccccccc" "\x1f");
++    server_image_input *list[3] = { &imgs[0], &imgs[1], &imgs[2] };
++
++    request r;
++    request_init(&r, REQ_CHAT, 128);
++    buf t = {0};
++    buf_puts(&t, "pre");
++    buf_puts(&t, imgs[0].marker);
++    buf_puts(&t, "mid");
++    buf_puts(&t, imgs[1].marker);
++    buf_puts(&t, "end");
++    buf_puts(&t, imgs[2].marker);
++    buf_puts(&t, "!");
++    r.prompt_text = buf_take(&t);
++
++    TEST_ASSERT(ds4_prompt_text_drop_oldest_images(&r, list, 3, 1));
++    char want[256];
++    snprintf(want, sizeof(want), "pre%s", DS4_VISION_OMIT_NOTE);
++    size_t wl = strlen(want);
++    TEST_ASSERT(strlen(r.prompt_text) > wl);
++    TEST_ASSERT(!memcmp(r.prompt_text, want, wl));
++    /* Markers 2 and 3 survive verbatim. */
++    TEST_ASSERT(strstr(r.prompt_text, imgs[1].marker) != NULL);
++    TEST_ASSERT(strstr(r.prompt_text, imgs[2].marker) != NULL);
++    /* Marker 1 is gone. */
++    TEST_ASSERT(strstr(r.prompt_text, imgs[0].marker) == NULL);
++
++    /* Dropping all: every sentinel replaced, surrounding text intact. */
++    free(r.prompt_text);
++    buf t2 = {0};
++    buf_puts(&t2, "A");
++    buf_puts(&t2, imgs[0].marker);
++    buf_puts(&t2, "B");
++    r.prompt_text = buf_take(&t2);
++    server_image_input *one[1] = { &imgs[0] };
++    TEST_ASSERT(ds4_prompt_text_drop_oldest_images(&r, one, 1, 1));
++    TEST_ASSERT(strstr(r.prompt_text, "A") && strstr(r.prompt_text, "B"));
++    TEST_ASSERT(!strstr(r.prompt_text, imgs[0].marker));
++
++    /* Lost marker is reported, not silently misrendered. */
++    free(r.prompt_text);
++    r.prompt_text = xstrdup("nothing here");
++    TEST_ASSERT(!ds4_prompt_text_drop_oldest_images(&r, one, 1, 1));
++
++    free(r.prompt_text);
++    r.prompt_text = NULL;
++    request_free(&r);
++}
++
+ static void test_thinking_canonical_empty_content(void) {
+     /* Edge case: model thinks but produces empty content (e.g. tool-less
+      * thinking where answer is entirely in reasoning).  Canonical should
+@@ -24308,6 +24849,46 @@ static void test_openai_inline_image_content(void) {
+     buf_free(&json);
+ }
+ 
++static void test_openai_tool_role_image_content(void) {
++    /* #933: a tool-result message carrying an inline image (the normal shape
++     * for coding agents attaching a screenshot as a tool result) must parse,
++     * matching the OpenAI wire format DeepSeek's own template already wraps
++     * in a user turn. Assistant/system images stay rejected. */
++    const char *accepted_roles[] = {"tool", "function", "user"};
++    for (size_t i = 0; i < sizeof(accepted_roles) / sizeof(accepted_roles[0]); i++) {
++        buf json = {0};
++        buf_puts(&json, "[{\"role\":\"");
++        buf_puts(&json, accepted_roles[i]);
++        buf_puts(&json, "\",\"content\":[{\"type\":\"text\",\"text\":\"result: \"},"
++            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,");
++        buf_puts(&json, test_inline_png_base64);
++        buf_puts(&json, "\"}}]}]");
++        const char *p = json.ptr;
++        chat_msgs msgs = {0};
++        TEST_ASSERT(parse_messages(&p, &msgs));
++        TEST_ASSERT(msgs.len == 1);
++        TEST_ASSERT(msgs.v[0].images.len == 1);
++        chat_msgs_free(&msgs);
++        buf_free(&json);
++    }
++
++    const char *rejected_roles[] = {"assistant", "system"};
++    for (size_t i = 0; i < sizeof(rejected_roles) / sizeof(rejected_roles[0]); i++) {
++        buf json = {0};
++        buf_puts(&json, "[{\"role\":\"");
++        buf_puts(&json, rejected_roles[i]);
++        buf_puts(&json, "\",\"content\":[{\"type\":\"image_url\","
++            "\"image_url\":{\"url\":\"data:image/png;base64,");
++        buf_puts(&json, test_inline_png_base64);
++        buf_puts(&json, "\"}}]}]");
++        const char *p = json.ptr;
++        chat_msgs msgs = {0};
++        TEST_ASSERT(!parse_messages(&p, &msgs));
++        chat_msgs_free(&msgs);
++        buf_free(&json);
++    }
++}
++
+ static void test_http_image_paths_and_urls_are_rejected(void) {
+     const char *cases[] = {
+         "[{\"role\":\"user\",\"content\":[{\"type\":\"image_url\","
+@@ -24718,6 +25299,7 @@ static void ds4_server_unit_tests_run(void) {
+     test_render_qwen_chat_prompt_text();
+     test_render_qwen_tool_round_trip();
+     test_qwen_tool_visible_checkpoint_boundary();
++    test_multimodal_tool_visible_checkpoint();
+     test_qwen_decode_tracker_markers();
+     test_parse_qwen_tool_call_message();
+     test_qwen_literal_tool_end_in_argument();
+@@ -24807,11 +25389,13 @@ static void ds4_server_unit_tests_run(void) {
+     test_thinking_checkpoint_canonical_matches_future_prompt();
+     test_thinking_visible_text_deepseek_tool_context();
+     test_dsml_tool_visible_checkpoint_boundary();
++    test_prompt_text_drop_oldest_images();
+     test_thinking_canonical_empty_content();
+     test_thinking_canonical_multi_turn();
+     test_thinking_canonical_with_tools_preserves_reasoning();
+     test_thinking_canonical_non_thinking_mode_noop();
+     test_openai_inline_image_content();
++    test_openai_tool_role_image_content();
+     test_http_image_paths_and_urls_are_rejected();
+     test_anthropic_inline_image_content();
+     test_responses_inline_image_content();
+@@ -24852,6 +25436,9 @@ static void ds4_server_unit_tests_run(void) {
+     test_kv_cache_store_len_uses_configured_boundary();
+     test_kv_cache_chat_anchor_uses_last_user_before_assistant();
+     test_kv_cache_chat_anchor_ignores_multiturn_tail();
++    test_image_prefix_anchor_chatml_uses_last_im_start_before_image();
++    test_image_prefix_anchor_role_tokens_use_last_user();
++    test_image_prefix_anchor_without_marker_is_zero();
+     test_kv_cache_continued_uses_aligned_frontiers();
+     test_kv_cache_cold_store_suppresses_duplicate_continued_boundary();
+     test_kv_cache_file_size_must_fit_budget();
+diff --git a/gguf-tools/QWEN38_GGUF_NOTES.md b/gguf-tools/QWEN38_GGUF_NOTES.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..58ec14064b0467f8443fdbc7d75391e8a7804c99
+--- /dev/null
++++ b/gguf-tools/QWEN38_GGUF_NOTES.md
+@@ -0,0 +1,33 @@
++# Qwen3.8 GGUF assembly notes
++
++This directory contains helper scripts used while assembling local Qwen3.8
++Flash Next GGUF files for DS4.
++
++## Native BF16 tensors
++
++`qwen4_native_ngrams.py` repacks a quantized qwen4exp GGUF while preserving
++selected tensors from the original Hugging Face safetensors checkpoint. In
++addition to the native BF16 PLE n-gram table, it now copies:
++
++- `token_embd.weight` from `model.language_model.embed_tokens.weight`
++- `output.weight` from `lm_head.weight`
++
++Those tensors are kept in BF16 because the runtime uses them as high-quality
++lookup/projection tables around the quantized body of the model. Reusing the
++original payloads avoids quality loss from an already-quantized template and
++makes the generated GGUF self-contained: the token embedding, output head, and
++PLE n-gram table all come from the same immutable source revision.
++
++The script validates source offsets and payload sizes, writes the tensors with
++GGUF alignment, records SHA-256 hashes for every copied payload, rereads the
++finished file header, and emits a JSON manifest beside the output file.
++
++## Joining split GGUF files
++
++`join_gguf.py` is a local streaming join helper for llama.cpp-style multipart
++GGUF files. It copies metadata from the first part, removes split-specific keys,
++then streams tensor payloads from all parts into a single GGUF without loading
++the full model into memory.
++
++This is useful when downstream DS4 tools expect a single model file but the
++available quantized artifact was published as several GGUF shards.
+diff --git a/gguf-tools/join_gguf.py b/gguf-tools/join_gguf.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..8201f668b4e87f90242c1c2c8595cba10f35a36b
+--- /dev/null
++++ b/gguf-tools/join_gguf.py
+@@ -0,0 +1,127 @@
++#!/usr/bin/env python3
++"""Join a llama.cpp multi-part GGUF into a single-file GGUF.
++
++Reads all parts with gguf.GGUFReader, then writes one GGUF with the metadata
++from part 0 (split keys dropped) and all tensors' data concatenated. Tensor
++offsets are 0-based relative to the aligned data section, matching the
++writer's write_ti_data_to_file layout. Data is streamed via numpy memmap
++slices (no full 120 GB RAM copy).
++"""
++import sys, os, struct
++sys.path.insert(0, os.path.abspath('/Volumes/Repositories/ds4_vanilla/gguf-workspace/llama.cpp/gguf-py'))
++import gguf
++
++GGUF_MAGIC = 0x46554747  # "GGUF"
++GGUF_VERSION = 3
++ALIGN = 32
++
++def pad(x, n=ALIGN):
++    return ((x + n - 1) // n) * n
++
++def enc_string(s):
++    b = s.encode('utf-8') if isinstance(s, str) else s
++    return struct.pack('<Q', len(b)) + b
++
++def enc_value(vt, sub, val):
++    if vt == gguf.GGUFValueType.STRING:
++        return enc_string(val)
++    if vt == gguf.GGUFValueType.BOOL:
++        return struct.pack('<?', bool(val))
++    if vt == gguf.GGUFValueType.UINT8:
++        return struct.pack('<B', int(val))
++    if vt == gguf.GGUFValueType.INT8:
++        return struct.pack('<b', int(val))
++    if vt == gguf.GGUFValueType.UINT16:
++        return struct.pack('<H', int(val))
++    if vt == gguf.GGUFValueType.INT16:
++        return struct.pack('<h', int(val))
++    if vt == gguf.GGUFValueType.UINT32:
++        return struct.pack('<I', int(val))
++    if vt == gguf.GGUFValueType.INT32:
++        return struct.pack('<i', int(val))
++    if vt == gguf.GGUFValueType.FLOAT32:
++        return struct.pack('<f', float(val))
++    if vt == gguf.GGUFValueType.UINT64:
++        return struct.pack('<Q', int(val))
++    if vt == gguf.GGUFValueType.INT64:
++        return struct.pack('<q', int(val))
++    if vt == gguf.GGUFValueType.FLOAT64:
++        return struct.pack('<d', float(val))
++    if vt == gguf.GGUFValueType.ARRAY:
++        items = [enc_value(sub, None, i) for i in val]
++        return struct.pack('<I', int(sub)) + struct.pack('<Q', len(items)) + b''.join(items)
++    raise ValueError(f'unsupported kv type {vt}')
++
++def main():
++    base = '/Volumes/nfs-disk-share/ai_models/dwarfstart4/gguf/Swift-1.5-Qwen3.8-Flash-Next-Q4_K_M-{}-of-00003.gguf'
++    parts = ['00001', '00002', '00003']
++    out = '/Volumes/Repositories/ds4_vanilla/gguf/Swift-1.5-Qwen3.8-Flash-Next-Q4_K_M.gguf'
++    if os.path.exists(out):
++        sys.exit(f'output exists: {out}')
++
++    readers = [gguf.GGUFReader(base.format(p)) for p in parts]
++    r0 = readers[0]
++
++    # Build kv (from part 0, drop split keys and reader-synthetic GGUF.* fields).
++    kv = bytearray()
++    for key, field in r0.fields.items():
++        if 'split' in key.lower() or key.startswith('GGUF.'):
++            continue
++        vt = field.types[0]
++        val = field.contents()
++        if vt == gguf.GGUFValueType.ARRAY:
++            sub = field.types[1] if len(field.types) > 1 else None
++            if sub is None:
++                sub = gguf.GGUFValueType.get_type(val[0])
++            body = enc_value(vt, sub, val)
++        else:
++            body = enc_value(vt, None, val)
++        kv += enc_string(key) + struct.pack('<I', int(vt)) + body
++    kv_size = len(kv)
++
++    # Collect all tensors: name, type, dims (file order), n_bytes, data (memmap slice).
++    tensors = []
++    for r in readers:
++        for t in r.tensors:
++            dims = tuple(int(d) for d in t.shape)
++            data = r.data[t.data_offset:t.data_offset + t.n_bytes]
++            tensors.append((t.name, int(t.tensor_type), dims, t.n_bytes, data))
++    n_tensors = len(tensors)
++
++    # Build tensor info with 0-based offsets.  The GGUF tensor-info record is
++    # name, n_dims, dims (uint64), type, offset - no nbytes (reader computes it).
++    ti = bytearray()
++    off = 0
++    for name, dtype, dims, nbytes, _ in tensors:
++        ti += enc_string(name)
++        ti += struct.pack('<I', len(dims))
++        for d in dims:
++            ti += struct.pack('<Q', d)
++        ti += struct.pack('<I', dtype)
++        ti += struct.pack('<Q', off)
++        off += pad(nbytes)
++    ti_size = len(ti)
++
++    data_start = pad(24 + kv_size + ti_size)
++
++    kv_count = sum(1 for k in r0.fields if 'split' not in k.lower() and not k.startswith('GGUF.'))
++
++    with open(out, 'wb') as f:
++        f.write(struct.pack('<I', GGUF_MAGIC))
++        f.write(struct.pack('<I', GGUF_VERSION))
++        f.write(struct.pack('<Q', n_tensors))
++        f.write(struct.pack('<Q', kv_count))
++        f.write(bytes(kv))
++        f.write(bytes(ti))
++        # pad to data_start
++        cur = f.tell()
++        f.write(bytes(data_start - cur))
++        # write data
++        for name, dtype, dims, nbytes, data in tensors:
++            data.tofile(f)
++            f.write(bytes(pad(nbytes) - nbytes))
++        f.flush()
++    print(f'wrote {out}: {n_tensors} tensors, kv {kv_size}, ti {ti_size}, data_start {data_start}')
++
++if __name__ == '__main__':
++    main()
+diff --git a/gguf-tools/qwen4_native_ngrams.py b/gguf-tools/qwen4_native_ngrams.py
+index f178b97e5ec8c2075dbb420177ade0f7a2501313..afedf4be8be841b51f4d092ae93659bd19964d75 100644
+--- a/gguf-tools/qwen4_native_ngrams.py
++++ b/gguf-tools/qwen4_native_ngrams.py
+@@ -14,9 +14,14 @@ import struct
+ from qwen4_pack_to_qwen4exp import Reader, kv_bytes, w_str
+ 
+ NGRAM = 'per_layer_token_embd.weight'
++TOKEN = 'token_embd.weight'
++OUTPUT = 'output.weight'
+ SOURCE_PREFIX = 'model.language_model.layers.1.ple.ple_embedding.'
++TOKEN_SOURCE = 'model.language_model.embed_tokens.weight'
++OUTPUT_SOURCE = 'lm_head.weight'
+ BLOCKS = {0: (1, 4), 1: (1, 2), 2: (32, 18), 3: (32, 20),
+-          8: (32, 34), 10: (256, 84), 12: (256, 144), 16: (256, 66),
++          6: (32, 22), 8: (32, 34), 10: (256, 84), 12: (256, 144),
++          13: (256, 176), 14: (256, 210), 16: (256, 66),
+           27: (1, 8), 30: (1, 2), 39: (32, 17)}
+ 
+ 
+@@ -142,6 +147,60 @@ def copy_hash(src, dst, size):
+     return digest.hexdigest()
+ 
+ 
++def token_layout(source):
++    """Read the original BF16 token embedding from the checkpoint dir."""
++    index = json.loads((source/'model.safetensors.index.json').read_text())['weight_map']
++    if TOKEN_SOURCE not in index:
++        raise ValueError('Token embedding not found in source checkpoint')
++    filename = index[TOKEN_SOURCE]
++    path = source / filename
++    if Path(filename).name != filename:
++        raise ValueError('Source shard must be a filename')
++    with path.open('rb') as fp:
++        raw = fp.read(8)
++        if len(raw) != 8:
++            raise ValueError('Truncated safetensors header')
++        header_size, = struct.unpack('<Q', raw)
++        header = json.loads(fp.read(header_size))
++    tensor = header[TOKEN_SOURCE]
++    if tensor['dtype'] != 'BF16' or len(tensor['shape']) != 2:
++        raise ValueError('Expected original BF16 token embedding')
++    start, end = [int(x) for x in tensor['data_offsets']]
++    if not 0 <= start < end <= path.stat().st_size - 8 - header_size:
++        raise ValueError('Invalid token embedding offsets')
++    size = end - start
++    if size != math.prod(tensor['shape']) * 2:
++        raise ValueError('Incorrect BF16 token embedding payload size')
++    return TOKEN_SOURCE, path, 8 + header_size + start, size, tensor['shape']
++
++
++def output_layout(source):
++    """Read the original BF16 output projection from the checkpoint dir."""
++    index = json.loads((source/'model.safetensors.index.json').read_text())['weight_map']
++    if OUTPUT_SOURCE not in index:
++        raise ValueError('Output projection not found in source checkpoint')
++    filename = index[OUTPUT_SOURCE]
++    path = source / filename
++    if Path(filename).name != filename:
++        raise ValueError('Source shard must be a filename')
++    with path.open('rb') as fp:
++        raw = fp.read(8)
++        if len(raw) != 8:
++            raise ValueError('Truncated safetensors header')
++        header_size, = struct.unpack('<Q', raw)
++        header = json.loads(fp.read(header_size))
++    tensor = header[OUTPUT_SOURCE]
++    if tensor['dtype'] != 'BF16' or len(tensor['shape']) != 2:
++        raise ValueError('Expected original BF16 output projection')
++    start, end = [int(x) for x in tensor['data_offsets']]
++    if not 0 <= start < end <= path.stat().st_size - 8 - header_size:
++        raise ValueError('Invalid output projection offsets')
++    size = end - start
++    if size != math.prod(tensor['shape']) * 2:
++        raise ValueError('Incorrect BF16 output projection payload size')
++    return OUTPUT_SOURCE, path, 8 + header_size + start, size, tensor['shape']
++
++
+ def repack(template, source, output, revision):
+     if not re.fullmatch('[0-9a-f]{40}', revision):
+         raise ValueError('Source revision must be an immutable 40-character commit SHA')
+@@ -154,6 +213,10 @@ def repack(template, source, output, revision):
+             raise ValueError('Expected an active qwen4exp GGUF')
+         ngram_geometry(model)
+         shards, dims = source_layout(source, model)
++        token_name, token_path, token_off, token_size, token_src_shape = token_layout(source)
++        token_dims = [token_src_shape[1], token_src_shape[0]]  # GGUF stores [dims, vocab]
++        out_name, out_path, out_off, out_size, out_src_shape = output_layout(source)
++        out_dims = [out_src_shape[1], out_src_shape[0]]  # GGUF stores [dims, vocab]
+         if 'qwen4exp.ple.row_count' not in model.kv:
+             model.kv['qwen4exp.ple.row_count'] = dims[1]
+             model.kv_types['qwen4exp.ple.row_count'] = 10
+@@ -173,7 +236,7 @@ def repack(template, source, output, revision):
+         align = lambda n, a=alignment: (n + a - 1) // a * a
+         plan, offset = [], 0
+         for name, (kind, shape, old_offset) in model.tensors.items():
+-            if name == NGRAM:
++            if name == NGRAM or name == TOKEN or name == OUTPUT:
+                 continue
+             size = size_of(kind, shape)
+             if model.data_start + old_offset + size > template.stat().st_size:
+@@ -181,18 +244,24 @@ def repack(template, source, output, revision):
+             plan.append((name, kind, shape, offset, size, old_offset))
+             offset = align(offset + size)
+ 
+-        prefix = b'GGUF' + struct.pack('<IQQ', 3, len(plan)+1, len(metadata))
++        token_pos = align(offset)
++        out_pos = align(token_pos + token_size)
++
++        prefix = b'GGUF' + struct.pack('<IQQ', 3, len(plan)+3, len(metadata))
+         prefix += b''.join(kv_bytes(k, t, v) for k, (t, v) in metadata.items())
+ 
+         def header(ngram_offset):
+             data = bytearray(prefix)
+-            for name, kind, shape, pos in [(n, k, s, o) for n, k, s, o, _, _ in plan] + [(NGRAM, 30, dims, ngram_offset)]:
++            for name, kind, shape, pos in ([(n, k, s, o) for n, k, s, o, _, _ in plan] +
++                                           [(TOKEN, 30, token_dims, token_pos)] +
++                                           [(OUTPUT, 30, out_dims, out_pos)] +
++                                           [(NGRAM, 30, dims, ngram_offset)]):
+                 data += w_str(name) + struct.pack('<I', len(shape))
+                 data += struct.pack('<'+'Q'*len(shape), *shape) + struct.pack('<IQ', kind, pos)
+             return data
+ 
+         data_start = align(len(header(0)))
+-        table_start = align(data_start + offset, max(65536, alignment))
++        table_start = align(data_start + out_pos + out_size, max(65536, alignment))
+         total = table_start + math.prod(dims) * 2
+         output.parent.mkdir(parents=True, exist_ok=True)
+         if shutil.disk_usage(output.parent).free < total + (16 << 30):
+@@ -205,6 +274,18 @@ def repack(template, source, output, revision):
+                 model.f.seek(model.data_start + old)
+                 digest = copy_hash(model.f, dst, size)
+                 records.append(dict(name=name, offset=data_start+pos, bytes=size, sha256=digest))
++            dst.seek(data_start + token_pos)
++            print('Copying original BF16', TOKEN, flush=True)
++            with token_path.open('rb') as src:
++                src.seek(token_off)
++                digest = copy_hash(src, dst, token_size)
++            records.append(dict(name=TOKEN, offset=data_start+token_pos, bytes=token_size, sha256=digest))
++            dst.seek(data_start + out_pos)
++            print('Copying original BF16', OUTPUT, flush=True)
++            with out_path.open('rb') as src:
++                src.seek(out_off)
++                digest = copy_hash(src, dst, out_size)
++            records.append(dict(name=OUTPUT, offset=data_start+out_pos, bytes=out_size, sha256=digest))
+             dst.seek(table_start)
+             for name, path, pos, size in shards:
+                 print('Copying original BF16', name, flush=True)
+@@ -225,6 +306,10 @@ def repack(template, source, output, revision):
+                     raise ValueError('Output payload verification failed: ' + rec['name'])
+         reread = Reader(str(pending))
+         try:
++            if reread.tensors[TOKEN] != (30, token_dims, token_pos):
++                raise ValueError('Incorrect output token header')
++            if reread.tensors[OUTPUT] != (30, out_dims, out_pos):
++                raise ValueError('Incorrect output projection header')
+             if reread.tensors[NGRAM] != (30, dims, table_start-data_start):
+                 raise ValueError('Incorrect output n-gram header')
+         finally:
+diff --git a/metal/dense.metal b/metal/dense.metal
+index 106ff3fcfb6600d20c8c7b5b5e11f202ce7989fd..e75b5426a1cd307ca7084ddf08b5902c62bc6b0a 100644
+--- a/metal/dense.metal
++++ b/metal/dense.metal
+@@ -157,7 +157,7 @@ static inline void helper_q8_mv_reduce_and_write(
+     }
+ }
+ 
+-template<short NR0, typename args_t>
++template<short NR0, typename args_t, bool GLM53_KDA_OUTPUT = false>
+ void kernel_mul_mv_q8_0_f32_impl(
+         args_t args,
+         device const char * src0,
+@@ -172,7 +172,7 @@ void kernel_mul_mv_q8_0_f32_impl(
+     constexpr short NW = N_SIMDWIDTH;
+     constexpr short NQ = 8;
+ 
+-    const int nb = args.ne00/QK8_0;
++    const int nb = (GLM53_KDA_OUTPUT ? 8192 : args.ne00)/QK8_0;
+ 
+     const int r0 = tgpig.x*NR0;
+     const int r1 = tgpig.y;
+@@ -181,13 +181,16 @@ void kernel_mul_mv_q8_0_f32_impl(
+     const uint i12 = im%args.ne12;
+     const uint i13 = im/args.ne12;
+ 
+-    const uint64_t offset1 = r1*args.nb11 + (i12)*args.nb12 + (i13)*args.nb13;
++    const uint64_t offset1 = GLM53_KDA_OUTPUT ? 0 :
++        r1*args.nb11 + (i12)*args.nb12 + (i13)*args.nb13;
+ 
+     device const float * y = (device const float *) (src1 + offset1);
+ 
+     device const block_q8_0 * ax[NR0];
+     FOR_UNROLL (short row = 0; row < NR0; ++row) {
+-        const uint64_t offset0 = (r0 + row)*args.nb01 + (i12/args.r2)*args.nb02 + (i13/args.r3)*args.nb03;
++        const uint64_t offset0 = GLM53_KDA_OUTPUT ?
++            (uint64_t)(r0 + row)*8704 :
++            (r0 + row)*args.nb01 + (i12/args.r2)*args.nb02 + (i13/args.r3)*args.nb03;
+ 
+         ax[row] = (device const block_q8_0 *) ((device char *) src0 + offset0);
+     }
+@@ -230,9 +233,12 @@ void kernel_mul_mv_q8_0_f32_impl(
+         yb += NSG*NQ*QK8_0;
+     }
+ 
+-    device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
++    device float * dst_f32 = (device float *) dst + (GLM53_KDA_OUTPUT ? 0 :
++        (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0);
+ 
+-    helper_q8_mv_reduce_and_write<NR0>(dst_f32, sumf, r0, args.ne01, tiisg, sgitg, shmem);
++    helper_q8_mv_reduce_and_write<NR0>(dst_f32, sumf, r0,
++                                       GLM53_KDA_OUTPUT ? 4096 : args.ne01,
++                                       tiisg, sgitg, shmem);
+ }
+ 
+ // Decode-time Q8_0 matrix-vector multiply. DS4 uses this for Q8_0 dense
+@@ -250,6 +256,21 @@ kernel void kernel_mul_mv_q8_0_f32(
+     kernel_mul_mv_q8_0_f32_impl<N_R0_Q8_0, constant ds4_metal_args_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
+ }
+ 
++// Same Q8 dot and reduction for the guarded one-token GLM 5.3 KDA output.
++[[host_name("kernel_mul_mv_q8_0_glm53_kda_output_f32")]]
++kernel void kernel_mul_mv_q8_0_glm53_kda_output_f32(
++        constant ds4_metal_args_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        threadgroup  char * shmem [[threadgroup(0)]],
++        uint3  tgpig[[threadgroup_position_in_grid]],
++        ushort tiisg[[thread_index_in_simdgroup]],
++        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
++    kernel_mul_mv_q8_0_f32_impl<N_R0_Q8_0, constant ds4_metal_args_mul_mv &, true>(
++        args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
++}
++
+ // Q8_0 matvec whose output is this rank's TP partial in its slab slot: same
+ // K walk and reduction tree as kernel_mul_mv_q8_0_f32_impl, plus the checked
+ // poll-gate flag published by the last-arriving threadgroup (see
+diff --git a/metal/moe.metal b/metal/moe.metal
+index ff8f255905a642064dc101ac76dc60f38fd85917..b4805427b4772c412847a7189ff978498bec5c57 100644
+--- a/metal/moe.metal
++++ b/metal/moe.metal
+@@ -3532,12 +3532,36 @@ void mmv_fn(
+     disp_fn(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
+ }
+ 
++// Shape identifies a projection contract, not a quantization type or a model
++// filename. Fixed cases require one token and a zero-based resident expert
++// blob, skip TP ownership, and (for sum6) omit the optional addend. Expert IDs,
++// route weights, and activation/clamp values remain dynamic.
++enum ds4_moe_decode_shape {
++    // Runtime bounds/strides, token offsets, TP ownership and optional addend.
++    DS4_MOE_SHAPE_GENERIC,
++    // Six-route Q2 sum6: K2048 -> 4096, row/expert 672/2752512 bytes,
++    // F32 mid stride 8192. IQ2 pack2 gate/up: K4096 -> 2048,
++    // row/expert 1056/2162688 bytes; gate/up broadcast the F32 input.
++    DS4_MOE_SHAPE_V4_FLASH,
++    // Six-route Q2 sum6: K2304 -> 5120, row/expert 756/3870720 bytes,
++    // F32 mid stride 9216.
++    DS4_MOE_SHAPE_V41_FLASH,
++    // Six-route Q2 sum6: K3072 -> 7168, row/expert 1008/7225344 bytes,
++    // F32 mid stride 12288.
++    DS4_MOE_SHAPE_V4_PRO,
++    // Eight-route IQ2 gate/up: K4096 -> 2048, row/expert 1056/2162688 bytes;
++    // input is broadcast. Grid z is the route slot (no token division).
++    // Per-expert Q2 down: K2048 -> 4096, row/expert 672/2752512 bytes,
++    // F32 mid stride 8192, one mid row per slot; sum8 remains separate.
++    DS4_MOE_SHAPE_GLM53_FLASH,
++};
++
+ typedef decltype(mmv_fn<kernel_mul_mv_q2_K_f32_impl<N_R0_Q2_K>>) mul_mv_id_disp_fn_t;
+ 
+ // Decode-time expert matvec. The ids tensor selects the routed expert for each
+ // slot, then this wrapper invokes the quantized row kernel for Q8_0, Q2_K, or
+ // IQ2_XXS weights without materializing per-expert dispatches on the CPU.
+-template<mul_mv_id_disp_fn_t disp_fn>
++template<mul_mv_id_disp_fn_t disp_fn, ds4_moe_decode_shape SHAPE = DS4_MOE_SHAPE_GENERIC>
+ kernel void kernel_mul_mv_id(
+         constant ds4_metal_args_mul_mv_id & args,
+         device const char * src0s,
+@@ -3551,53 +3575,56 @@ kernel void kernel_mul_mv_id(
+         ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+     (void)tiitg;
+ 
+-    const int iid1 = tgpig.z/args.nei0;
+-    const int idx  = tgpig.z%args.nei0;
++    const int iid1 = SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 0 : tgpig.z/args.nei0;
++    const int idx  = SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? tgpig.z : tgpig.z%args.nei0;
+ 
+     tgpig.z = 0;
+ 
+     const int32_t i02 = ((device const int32_t *) (ids + iid1*args.nbi1))[idx];
+ 
+-    const int64_t i11 = idx % args.ne11;
++    const int64_t i11 = SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? idx : idx % args.ne11;
+     const int64_t i12 = iid1;
+ 
+     const int64_t i1 = idx;
+     const int64_t i2 = i12;
+ 
+-    device char * dst_cur = dst + (i1*args.ne0 + i2*args.ne1*args.ne0)*sizeof(float);
++    const int ne0 = SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 4096 : args.ne0;
++    const uint64_t nb02 = SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 2752512 : args.nb02;
++    device char * dst_cur = dst + (i1*ne0 + i2*args.ne1*ne0)*sizeof(float);
+ 
+-    if (!ds4_tp_owns_expert(i02, args.ne02, args.tp_rank, args.tp_world)) {
++    if (SHAPE == DS4_MOE_SHAPE_GENERIC &&
++        !ds4_tp_owns_expert(i02, args.ne02, args.tp_rank, args.tp_world)) {
+         /* Unowned expert under the TP split: zero this threadgroup's output
+          * rows so the downstream expert-sum stages stay unchanged. */
+         const short NSG = FC_mul_mv_nsg;
+         const int row0 = (tgpig.x * NSG + sgitg) * args.nr0;
+         device float *dst_f32 = (device float *)dst_cur;
+-        for (int r = 0; r < args.nr0 && row0 + r < args.ne0; r++) {
++        for (int r = 0; r < args.nr0 && row0 + r < ne0; r++) {
+             if (tiisg == 0) dst_f32[row0 + r] = 0.0f;
+         }
+         return;
+     }
+ 
+     device const char * src0_cur =
+-        src0s + (int64_t)(i02 - args.tp_expert_base)*args.nb02;
+-    device const char * src1_cur = src1  + i11*args.nb11 + i12*args.nb12;
++        src0s + (int64_t)(i02 - (SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 0 : args.tp_expert_base))*nb02;
++    device const char * src1_cur = src1  + i11*(SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 8192 : args.nb11) + i12*args.nb12;
+ 
+     ds4_metal_args_mul_mv args0 = {
+-        /*.ne00 =*/ args.ne00,
+-        /*.ne01 =*/ args.ne01,
++        /*.ne00 =*/ SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 2048 : args.ne00,
++        /*.ne01 =*/ SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 4096 : args.ne01,
+         /*.ne02 =*/ 1,
+         /*.nb00 =*/ args.nb00,
+-        /*.nb01 =*/ args.nb01,
+-        /*.nb02 =*/ args.nb02,
+-        /*.nb03 =*/ args.nb02,
+-        /*.ne10 =*/ args.ne10,
++        /*.nb01 =*/ SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 672 : args.nb01,
++        /*.nb02 =*/ nb02,
++        /*.nb03 =*/ nb02,
++        /*.ne10 =*/ SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 2048 : args.ne10,
+         /*.ne11 =*/ 1,
+         /*.ne12 =*/ 1,
+         /*.nb10 =*/ args.nb10,
+-        /*.nb11 =*/ args.nb11,
++        /*.nb11 =*/ SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 8192 : args.nb11,
+         /*.nb12 =*/ args.nb12,
+         /*.nb13 =*/ args.nb12,
+-        /*.ne0  =*/ args.ne0,
++        /*.ne0  =*/ ne0,
+         /*.ne1  =*/ 1,
+         /*.nr0  =*/ args.nr0,
+         /*.r2   =*/ 1,
+@@ -3622,6 +3649,7 @@ typedef decltype(kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q8_0_f32_impl<N_R0_Q8_0>>
+ // Host-visible decode MoE matvec variants for the DS4 quant formats.
+ template [[host_name("kernel_mul_mv_id_q8_0_f32")]]    kernel kernel_mul_mv_id_q8_0_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q8_0_f32_impl<N_R0_Q8_0>>>;
+ template [[host_name("kernel_mul_mv_id_q2_K_f32")]]    kernel kernel_mul_mv_id_q_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q2_K_f32_impl<N_R0_Q2_K>>>;
++template [[host_name("kernel_mul_mv_id_q2_K_glm53_flash_f32")]] kernel kernel_mul_mv_id_q_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q2_K_f32_impl<N_R0_Q2_K>>, DS4_MOE_SHAPE_GLM53_FLASH>;
+ template [[host_name("kernel_mul_mv_id_q4_K_f32")]]    kernel kernel_mul_mv_id_q_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q4_K_f32_impl<N_R0_Q4_K>>>;
+ template [[host_name("kernel_mul_mv_id_q8_K_f32")]]    kernel kernel_mul_mv_id_q_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q8_K_f32_impl<N_R0_Q8_K>>>;
+ template [[host_name("kernel_mul_mv_id_iq2_xxs_f32")]] kernel kernel_mul_mv_id_q_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_iq2_xxs_f32_impl<N_R0_IQ2_XXS>>>;
+@@ -3840,6 +3868,7 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_f32(
+ // routed activation dispatch and avoids rereading the gate/up rows before the
+ // down projection.  The host uses this only for the normal release path where
+ // diagnostics do not request clamped gate/up intermediates.
++template<ds4_moe_decode_shape SHAPE>
+ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32(
+         constant ds4_metal_args_mul_mv_id & args,
+         constant ds4_metal_dsv4_moe_swiglu_weight_args & act,
+@@ -3857,25 +3886,29 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32(
+         ushort tiisg[[thread_index_in_simdgroup]],
+         ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+     const short NSG = FC_mul_mv_nsg;
+-    const int iid1 = tgpig.z / args.nei0;
+-    const int idx  = tgpig.z % args.nei0;
++    const int iid1 = SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 0 : tgpig.z / args.nei0;
++    const int idx  = SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? tgpig.z : tgpig.z % args.nei0;
+ 
+     tgpig.z = 0;
+ 
+     const int32_t i02 = ((device const int32_t *) (ids + iid1 * args.nbi1))[idx];
+-    if (!ds4_tp_owns_expert(i02, args.ne02, args.tp_rank, args.tp_world)) return;
+-    const int i02b = i02 - args.tp_expert_base;
+-    const int64_t i11 = idx % args.ne11;
++    if (SHAPE == DS4_MOE_SHAPE_GENERIC &&
++        !ds4_tp_owns_expert(i02, args.ne02, args.tp_rank, args.tp_world)) return;
++    const int i02b = SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? i02 : i02 - args.tp_expert_base;
++    const int64_t i11 = SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 0 : idx % args.ne11;
+     const int64_t i12 = iid1;
+ 
+-    const int nb = args.ne00 / QK_K;
++    const int nb = (SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 4096 : args.ne00) / QK_K;
+     const int first_row = (tgpig.x * NSG + sgitg) * N_R0_IQ2_XXS;
+     const int nb32 = nb * (QK_K / 32);
++    const uint64_t nb01 = SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 1056 : args.nb01;
++    const uint64_t nb02 = SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 2162688 : args.nb02;
++    const int ne0 = SHAPE == DS4_MOE_SHAPE_GLM53_FLASH ? 2048 : args.ne0;
+ 
+     device const block_iq2_xxs *xg =
+-        (device const block_iq2_xxs *)(src0_gate + (int64_t)i02b * args.nb02 + (uint64_t)first_row * args.nb01);
++        (device const block_iq2_xxs *)(src0_gate + (int64_t)i02b * nb02 + (uint64_t)first_row * nb01);
+     device const block_iq2_xxs *xu =
+-        (device const block_iq2_xxs *)(src0_up + (int64_t)i02b * args.nb02 + (uint64_t)first_row * args.nb01);
++        (device const block_iq2_xxs *)(src0_up + (int64_t)i02b * nb02 + (uint64_t)first_row * nb01);
+     device const float *y =
+         (device const float *)(src1 + i11 * args.nb11 + i12 * args.nb12);
+ 
+@@ -3937,10 +3970,10 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32(
+             sumg[row] += dg * sg;
+             sumu[row] += du * su;
+ 
+-            dhg += args.nb01 / 2;
+-            dhu += args.nb01 / 2;
+-            qg  += args.nb01 / 2;
+-            qu  += args.nb01 / 2;
++            dhg += nb01 / 2;
++            dhu += nb01 / 2;
++            qg  += nb01 / 2;
++            qu  += nb01 / 2;
+         }
+ 
+         y4 += 32 * 32;
+@@ -3964,7 +3997,7 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32(
+         reduced_gate[row] = simd_sum(sumg[row]);
+         reduced_up[row] = simd_sum(sumu[row]);
+     }
+-    if (tiisg < N_R0_IQ2_XXS && first_row + tiisg < args.ne0) {
++    if (tiisg < N_R0_IQ2_XXS && first_row + tiisg < ne0) {
+         const uint out_row = first_row + tiisg;
+         const float gate = reduced_gate[tiisg] * 0.25f;
+         const float up = reduced_up[tiisg] * 0.25f;
+@@ -3983,6 +4016,11 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32(
+     (void)tiitg;
+ }
+ 
++typedef decltype(kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32<DS4_MOE_SHAPE_GENERIC>) iq2_pair_shape_t;
++template [[host_name("kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32")]] kernel iq2_pair_shape_t kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32<DS4_MOE_SHAPE_GENERIC>;
++template [[host_name("kernel_mul_mv_id_iq2_xxs_pair_swiglu_glm53_flash_f32")]] kernel iq2_pair_shape_t kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32<DS4_MOE_SHAPE_GLM53_FLASH>;
++
++template<ds4_moe_decode_shape SHAPE>
+ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_f32(
+         constant ds4_metal_args_mul_mv_id & args,
+         constant ds4_metal_dsv4_moe_swiglu_weight_args & act,
+@@ -4000,25 +4038,29 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_f32(
+         ushort tiisg[[thread_index_in_simdgroup]],
+         ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+     constexpr short NSG = 4;
+-    const int iid1 = tgpig.z / args.nei0;
+-    const int idx  = tgpig.z % args.nei0;
++    const int iid1 = SHAPE == DS4_MOE_SHAPE_V4_FLASH ? 0 : tgpig.z / args.nei0;
++    const int idx  = SHAPE == DS4_MOE_SHAPE_V4_FLASH ? tgpig.z : tgpig.z % args.nei0;
+ 
+     tgpig.z = 0;
+ 
+     const int32_t i02 = ((device const int32_t *) (ids + iid1 * args.nbi1))[idx];
+-    if (!ds4_tp_owns_expert(i02, args.ne02, args.tp_rank, args.tp_world)) return;
+-    const int i02b = i02 - args.tp_expert_base;
+-    const int64_t i11 = idx % args.ne11;
++    if (SHAPE == DS4_MOE_SHAPE_GENERIC &&
++        !ds4_tp_owns_expert(i02, args.ne02, args.tp_rank, args.tp_world)) return;
++    const int i02b = SHAPE == DS4_MOE_SHAPE_V4_FLASH ? i02 : i02 - args.tp_expert_base;
++    const int64_t i11 = SHAPE == DS4_MOE_SHAPE_V4_FLASH ? 0 : idx % args.ne11;
+     const int64_t i12 = iid1;
+ 
+-    const int nb = args.ne00 / QK_K;
++    const int nb = (SHAPE == DS4_MOE_SHAPE_V4_FLASH ? 4096 : args.ne00) / QK_K;
+     const int first_row = (tgpig.x * NSG + sgitg) * N_R0_IQ2_XXS;
+     const int nb32 = nb * (QK_K / 32);
++    const uint64_t nb01 = SHAPE == DS4_MOE_SHAPE_V4_FLASH ? 1056 : args.nb01;
++    const uint64_t nb02 = SHAPE == DS4_MOE_SHAPE_V4_FLASH ? 2162688 : args.nb02;
++    const int ne0 = SHAPE == DS4_MOE_SHAPE_V4_FLASH ? 2048 : args.ne0;
+ 
+     device const block_iq2_xxs *xg =
+-        (device const block_iq2_xxs *)(src0_gate + (int64_t)i02b * args.nb02 + (uint64_t)first_row * args.nb01);
++        (device const block_iq2_xxs *)(src0_gate + (int64_t)i02b * nb02 + (uint64_t)first_row * nb01);
+     device const block_iq2_xxs *xu =
+-        (device const block_iq2_xxs *)(src0_up + (int64_t)i02b * args.nb02 + (uint64_t)first_row * args.nb01);
++        (device const block_iq2_xxs *)(src0_up + (int64_t)i02b * nb02 + (uint64_t)first_row * nb01);
+     device const float *y =
+         (device const float *)(src1 + i11 * args.nb11 + i12 * args.nb12);
+ 
+@@ -4089,10 +4131,10 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_f32(
+             sumg[row] += dg * sg;
+             sumu[row] += du * su;
+ 
+-            dhg += args.nb01 / 2;
+-            dhu += args.nb01 / 2;
+-            qg  += args.nb01 / 2;
+-            qu  += args.nb01 / 2;
++            dhg += nb01 / 2;
++            dhu += nb01 / 2;
++            qg  += nb01 / 2;
++            qu  += nb01 / 2;
+         }
+ 
+         y4 += 32 * 32;
+@@ -4116,7 +4158,7 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_f32(
+         reduced_gate[row] = simd_sum(sumg[row]);
+         reduced_up[row] = simd_sum(sumu[row]);
+     }
+-    if (tiisg < N_R0_IQ2_XXS && first_row + tiisg < args.ne0) {
++    if (tiisg < N_R0_IQ2_XXS && first_row + tiisg < ne0) {
+         const uint out_row = first_row + tiisg;
+         const float gate = reduced_gate[tiisg] * 0.25f;
+         const float up = reduced_up[tiisg] * 0.25f;
+@@ -4135,6 +4177,10 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_f32(
+     (void)tiitg;
+ }
+ 
++typedef decltype(kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_f32<DS4_MOE_SHAPE_GENERIC>) iq2_pack2_shape_t;
++template [[host_name("kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_f32")]] kernel iq2_pack2_shape_t kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_f32<DS4_MOE_SHAPE_GENERIC>;
++template [[host_name("kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_v4_flash_f32")]] kernel iq2_pack2_shape_t kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_f32<DS4_MOE_SHAPE_V4_FLASH>;
++
+ 
+ kernel void kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32(
+         constant ds4_metal_args_mul_mv_id & args,
+@@ -6159,6 +6205,7 @@ kernel void kernel_mul_mv_id_iq2_xxs_sum6_f32(
+     (void)tgpig;
+ }
+ 
++template<ds4_moe_decode_shape SHAPE>
+ kernel void kernel_mul_mv_id_q2_K_sum6_f32(
+         constant ds4_metal_args_mul_mv_id & args,
+         device const char * src0s,
+@@ -6173,9 +6220,26 @@ kernel void kernel_mul_mv_id_q2_K_sum6_f32(
+         ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+     const short NSG = FC_mul_mv_nsg;
+     const short nr0 = N_R0_Q2_K;
+-    const int nb = args.ne00/QK_K;
++    // The host proves these bounds/strides; preserve the accumulation walk.
++    const int nb = (SHAPE == DS4_MOE_SHAPE_V4_FLASH ? 2048 :
++                    SHAPE == DS4_MOE_SHAPE_V41_FLASH ? 2304 :
++                    SHAPE == DS4_MOE_SHAPE_V4_PRO ? 3072 : args.ne00)/QK_K;
++    const int n_expert = SHAPE == DS4_MOE_SHAPE_GENERIC ? args.nei0 : 6;
++    const int ne0 = SHAPE == DS4_MOE_SHAPE_V4_FLASH ? 4096 :
++                    SHAPE == DS4_MOE_SHAPE_V41_FLASH ? 5120 :
++                    SHAPE == DS4_MOE_SHAPE_V4_PRO ? 7168 : args.ne0;
++    const uint64_t nb01 = SHAPE == DS4_MOE_SHAPE_V4_FLASH ? 672 :
++                          SHAPE == DS4_MOE_SHAPE_V41_FLASH ? 756 :
++                          SHAPE == DS4_MOE_SHAPE_V4_PRO ? 1008 : args.nb01;
++    const uint64_t nb02 = SHAPE == DS4_MOE_SHAPE_V4_FLASH ? 2752512 :
++                          SHAPE == DS4_MOE_SHAPE_V41_FLASH ? 3870720 :
++                          SHAPE == DS4_MOE_SHAPE_V4_PRO ? 7225344 : args.nb02;
++    const uint64_t nb11 = SHAPE == DS4_MOE_SHAPE_V4_FLASH ? 8192 :
++                          SHAPE == DS4_MOE_SHAPE_V41_FLASH ? 9216 :
++                          SHAPE == DS4_MOE_SHAPE_V4_PRO ? 12288 : args.nb11;
++    const int tp_expert_base = SHAPE == DS4_MOE_SHAPE_GENERIC ? args.tp_expert_base : 0;
+     const int first_row = (tgpig.x * NSG + sgitg) * nr0;
+-    const uint token = tgpig.y;
++    const uint token = SHAPE == DS4_MOE_SHAPE_GENERIC ? tgpig.y : 0;
+     device const int32_t *token_ids = (device const int32_t *)(ids + (uint64_t)token * args.nbi1);
+     device const char *token_src1 = src1 + (uint64_t)token * args.nb12;
+ 
+@@ -6187,11 +6251,12 @@ kernel void kernel_mul_mv_id_q2_K_sum6_f32(
+     const short ir = it%4;
+     const short is = (8*ir)/16;
+ 
+-    for (int expert_slot = 0; expert_slot < args.nei0; expert_slot++) {
++    for (int expert_slot = 0; expert_slot < n_expert; expert_slot++) {
+         const int32_t expert = token_ids[expert_slot];
+-        if (!ds4_tp_owns_expert(expert, args.ne02, args.tp_rank, args.tp_world)) continue;
+-        device const block_q2_K * x = (device const block_q2_K *)(src0s + (int64_t)(expert - args.tp_expert_base)*args.nb02 + first_row*args.nb01);
+-        device const float * y = (device const float *)(token_src1 + expert_slot*args.nb11);
++        if (SHAPE == DS4_MOE_SHAPE_GENERIC &&
++            !ds4_tp_owns_expert(expert, args.ne02, args.tp_rank, args.tp_world)) continue;
++        device const block_q2_K * x = (device const block_q2_K *)(src0s + (int64_t)(expert - tp_expert_base)*nb02 + first_row*nb01);
++        device const float * y = (device const float *)(token_src1 + expert_slot*nb11);
+         device const float * y4 = y + ix * QK_K + 128 * iq + 8 * ir;
+ 
+         for (int ib = ix; ib < nb; ib += 4) {
+@@ -6209,7 +6274,7 @@ kernel void kernel_mul_mv_id_q2_K_sum6_f32(
+             device const half     * dh = &x[ib].d;
+ 
+             for (short row = 0; row < nr0; row++) {
+-                if (first_row + row < args.ne0) {
++                if (first_row + row < ne0) {
+                     float4 acc1 = {0.f, 0.f, 0.f, 0.f};
+                     float4 acc2 = {0.f, 0.f, 0.f, 0.f};
+                     for (int i = 0; i < 8; i += 2) {
+@@ -6232,9 +6297,9 @@ kernel void kernel_mul_mv_id_q2_K_sum6_f32(
+                                          sumy[2] * (sc[4] & 0xF0) + sumy[3] * (sc[6] & 0xF0));
+                 }
+ 
+-                qs += args.nb01/2;
+-                sc += args.nb01;
+-                dh += args.nb01/2;
++                qs += nb01/2;
++                sc += nb01;
++                dh += nb01/2;
+             }
+ 
+             y4 += 4 * QK_K;
+@@ -6242,11 +6307,11 @@ kernel void kernel_mul_mv_id_q2_K_sum6_f32(
+     }
+ 
+     device float * dst_f32 = (device float *)(dst + (uint64_t)token * args.nb1);
+-    for (int row = 0; row < nr0 && first_row + row < args.ne0; row++) {
++    for (int row = 0; row < nr0 && first_row + row < ne0; row++) {
+         const float sum_all = simd_sum(sumf[row]);
+         if (tiisg == 0) {
+             float outv = sum_all;
+-            if (args.tp_addend) {
++            if (SHAPE == DS4_MOE_SHAPE_GENERIC && args.tp_addend) {
+                 outv += ((device const float *) add_in)[first_row + row];
+             }
+             dst_f32[first_row + row] = outv;
+@@ -6258,6 +6323,12 @@ kernel void kernel_mul_mv_id_q2_K_sum6_f32(
+     (void)tgpig;
+ }
+ 
++typedef decltype(kernel_mul_mv_id_q2_K_sum6_f32<DS4_MOE_SHAPE_GENERIC>) mul_mv_id_q2_K_sum6_t;
++template [[host_name("kernel_mul_mv_id_q2_K_sum6_f32")]] kernel mul_mv_id_q2_K_sum6_t kernel_mul_mv_id_q2_K_sum6_f32<DS4_MOE_SHAPE_GENERIC>;
++template [[host_name("kernel_mul_mv_id_q2_K_sum6_static_f32")]] kernel mul_mv_id_q2_K_sum6_t kernel_mul_mv_id_q2_K_sum6_f32<DS4_MOE_SHAPE_V4_FLASH>;
++template [[host_name("kernel_mul_mv_id_q2_K_sum6_v41_flash_f32")]] kernel mul_mv_id_q2_K_sum6_t kernel_mul_mv_id_q2_K_sum6_f32<DS4_MOE_SHAPE_V41_FLASH>;
++template [[host_name("kernel_mul_mv_id_q2_K_sum6_v4_pro_f32")]] kernel mul_mv_id_q2_K_sum6_t kernel_mul_mv_id_q2_K_sum6_f32<DS4_MOE_SHAPE_V4_PRO>;
++
+ kernel void kernel_mul_mv_slots6_q2_K_sum6_f32(
+         constant ds4_metal_args_mul_mv_id & args,
+         device const char * src00,
+diff --git a/metal/norm.metal b/metal/norm.metal
+index db7c57600842e5bdf3034cc00cf5a9e492fc447f..695acddf62bfdee1d24bd05198da8f3cc71de4ff 100644
+--- a/metal/norm.metal
++++ b/metal/norm.metal
+@@ -247,12 +247,11 @@ kernel void kernel_dsv4_qkv_rms_norm_f32_4(
+ // FP8/raw finalizer were three back-to-back dispatches on the same rows.
+ // The q threadgroup is byte-identical to kernel_dsv4_qkv_rms_norm_f32_4.
+ // The kv threadgroup continues with the shared affine-row RoPE helper (lane
+-// mapping preserved: r == lane on the first 64 lanes) and a verbatim copy of
+-// kernel_dsv4_kv_fp8_store_f32 with its work predicated to the first 64
+-// lanes (barriers stay uniform across the whole threadgroup).  Arithmetic,
+-// order and rounding are unchanged; gated and verified against
+-// full-vocabulary logits before promotion.
+-kernel void kernel_dsv4_qkv_rms_norm_kv_rope_fp8_store_f32(
++// mapping preserved: r == lane on the first 64 lanes) and the original FP8
++// finalizer tree. The optional SIMD max schedule changes only the reduction
++// and lane assignment; scale, quantization and round-trip stay identical.
++template <bool SIMD_MAX>
++kernel void kernel_dsv4_qkv_rms_norm_kv_rope_fp8_store_f32_impl(
+         constant ds4_metal_args_qkv_rms_norm & args,
+         constant ds4_metal_args_dsv4_rope_affine_pair & rope,
+         constant ds4_metal_args_dsv4_kv_fp8_store & store,
+@@ -318,7 +317,7 @@ kernel void kernel_dsv4_qkv_rms_norm_kv_rope_fp8_store_f32(
+         return;
+     }
+ 
+-    // KV RoPE tail in place, then the FP8/raw finalizer (verbatim bodies).
++    // KV RoPE tail in place, then the FP8/raw finalizer.
+     threadgroup_barrier(mem_flags::mem_device_and_threadgroup);
+ 
+     device char *kv_row = (device char *)(kv_dst + row * row_stride4);
+@@ -348,12 +347,42 @@ kernel void kernel_dsv4_qkv_rms_norm_kv_rope_fp8_store_f32(
+     device float *raw = raw_cache + (int64_t)store.raw_row * head_dim;
+     threadgroup float *scratch = shmem_f32 + 32;
+ 
++    if (SIMD_MAX) {
++        // A SIMD group owns one 64-value chunk; each lane owns two stores.
++        // The RoPE producer barrier above covers all groups before these loads.
++        for (int off = (int)sgitg * 64; off < n_nope; off += (int)ntg.x * 2) {
++            const int i0 = off + (int)tiisg;
++            const int i1 = i0 + 32;
++            const float v0 = i0 < n_nope ? kv[i0] : 0.0f;
++            const float v1 = i1 < n_nope ? kv[i1] : 0.0f;
++            const float amax = max(simd_max(max(abs(v0), abs(v1))), 1.0e-4f);
++            const float fp8_scale = exp2(ceil(log2(amax / 448.0f)));
++            if (i0 < n_nope) {
++                const float q = dsv4_e4m3fn_dequant(clamp(v0 / fp8_scale, -448.0f, 448.0f)) * fp8_scale;
++                kv[i0] = q;
++#ifdef DS4_METAL_KV_RAW_F32
++                raw[i0] = q;
++#else
++                raw[i0] = (float)((half)q);
++#endif
++            }
++            if (i1 < n_nope) {
++                const float q = dsv4_e4m3fn_dequant(clamp(v1 / fp8_scale, -448.0f, 448.0f)) * fp8_scale;
++                kv[i1] = q;
++#ifdef DS4_METAL_KV_RAW_F32
++                raw[i1] = q;
++#else
++                raw[i1] = (float)((half)q);
++#endif
++            }
++        }
++    } else {
+     for (int off = 0; off < n_nope; off += 64) {
+         float v = 0.0f;
+         if (tid < 64u && off + (int)tid < n_nope) {
+             v = kv[off + tid];
+-            scratch[tid] = abs(v);
+         }
++        if (tid < 64u) scratch[tid] = abs(v);
+         threadgroup_barrier(mem_flags::mem_threadgroup);
+ 
+         for (uint stride = 32; stride > 0; stride >>= 1) {
+@@ -376,6 +405,7 @@ kernel void kernel_dsv4_qkv_rms_norm_kv_rope_fp8_store_f32(
+         }
+         threadgroup_barrier(mem_flags::mem_threadgroup);
+     }
++    }
+ 
+     if (tid < 64u) {
+         for (int i = n_nope + tid; i < head_dim; i += 64) {
+@@ -387,3 +417,14 @@ kernel void kernel_dsv4_qkv_rms_norm_kv_rope_fp8_store_f32(
+         }
+     }
+ }
++
++typedef decltype(kernel_dsv4_qkv_rms_norm_kv_rope_fp8_store_f32_impl<false>)
++        dsv4_qkv_rms_norm_kv_rope_fp8_store_t;
++
++template [[host_name("kernel_dsv4_qkv_rms_norm_kv_rope_fp8_store_f32")]]
++kernel dsv4_qkv_rms_norm_kv_rope_fp8_store_t
++kernel_dsv4_qkv_rms_norm_kv_rope_fp8_store_f32_impl<false>;
++
++template [[host_name("kernel_dsv4_qkv_rms_norm_kv_rope_fp8_store_f32_simd_max")]]
++kernel dsv4_qkv_rms_norm_kv_rope_fp8_store_t
++kernel_dsv4_qkv_rms_norm_kv_rope_fp8_store_f32_impl<true>;
+diff --git a/speed-bench/README.md b/speed-bench/README.md
+index 00b585eb1802514867dda817bd97d67bddf0c1fa..926293e4b04b7a94d93daeef362b55ea7f5cbfd9 100644
+--- a/speed-bench/README.md
++++ b/speed-bench/README.md
+@@ -44,6 +44,107 @@ row is bit-identical and, with `--include-selection`, both variants select the
+ same non-EOS token. Use `--candidate-env NAME` to measure a rollback control,
+ or `--help` to compare explicit split schedules.
+ 
++Repeat `--candidate-env NAME` (up to eight distinct names) to compare several
++decode changes enabled versus all of them disabled in one paired run; the
++candidate sets every named variable to `1`. These are dispatch-time controls,
++not options cached when the engine opens. An unused name provides an A/A control.
++Repeat measurements with `--reverse-order` as well. This inverts the initial
++variant order and session pairing, so periodic compressor work is not always
++measured with the same variant first.
++
++The M5 resident Q2 sum6 decode specialization fixes selected projection
++dimensions and strides while preserving the original two-SIMDgroup
++threadgroups and floating point accumulation order. Unmatched shapes, SSD
++streaming, TP, quality mode and non-M5 devices retain the generic selection.
++To compare against its rollback:
++
++```
++make test-metal-q2-decode metal-decode-schedule-bench
++./speed-bench/metal_decode_schedule_bench -m ds4flash.gguf \
++  --prompt-file speed-bench/promessi_sposi.txt --prefix-tokens 2048 --ctx 4096 \
++  --warmup 32 --tokens 768 --control-first 4 --control-second 0 \
++  --candidate-env DS4_METAL_DISABLE_M5_Q2_SUM6_TUNING --include-selection
++# Repeat with --reverse-order. Control is specialized; candidate is generic.
++```
++
++On M5 Max 128 GB, macOS 26.6.2 high power mode, Flash Q2 with Q8 attention,
++shared and output weights, this comparison measured +0.17% and +0.22% decode
++throughput in opposite orders. All logits and selected tokens matched exactly;
++the gain is small, not a several-percent end-to-end improvement.
++
++The model-free test compares all consumed mid/output values bitwise, with
++poisoned outputs, guards, repeated/edge expert IDs, and tail/addend fallback
++cases. Its `--reference-only` mode keeps rollback enabled and prints an output
++checksum for cross-source comparisons.
++
++The resident M5 decode shape templates now cover three six-route Q2_K down
++projections (V4 Flash, V4.1 Flash and V4 PRO), the V4 Flash IQ2_XXS pack2
++gate/up pair, and the eight-route GLM 5.3 Flash IQ2_XXS pair and per-expert
++Q2_K down projection. Shape and tensor
++quantization are checked separately. Each template retains a generic fallback;
++SSD streaming, TP, batched decode and unmatched strides do not use these fixed
++routes. Qwen's ten-route MoE has a separate implementation.
++
++```sh
++make test-metal-q2-decode
++MTL_DEBUG_LAYER=1 ./tests/test_metal_q2_decode_exact --full-experts
++MTL_DEBUG_LAYER=1 ./tests/test_metal_q2_decode_exact --profile v41
++MTL_DEBUG_LAYER=1 ./tests/test_metal_q2_decode_exact --profile pro
++MTL_DEBUG_LAYER=1 ./tests/test_metal_q2_decode_exact --profile glm53
++```
++
++The full-expert case compares the Flash IQ2 and Q2 changes independently. The
++V4.1/PRO cases use synthetic eight-expert tensors with the real projection
++dimensions; GLM uses eight selected IDs from 288 synthetic experts. Only V4
++Flash and GLM 5.3 Flash have local model-backed throughput measurements. To
++compare the new IQ2 choices with a same-engine logit-exact rollback, pass
++`--candidate-env DS4_METAL_DISABLE_M5_IQ2_PACK2_SHAPE` for V4 Flash or
++`--candidate-env DS4_METAL_DISABLE_M5_IQ2_GLM53_SHAPE` for GLM 5.3 Flash to
++`metal_decode_schedule_bench`, then repeat with `--reverse-order`. The Q2
++rollback above still applies to the three six-route Q2 shapes. The GLM
++eight-route per-expert Q2 down kernel has its own independent rollback,
++`DS4_METAL_DISABLE_M5_GLM53_Q2_DOWN_SHAPE`, because it preserves eight
++separate down rows and the following sum8, rather than using sum6.
++
++On M5 Max 128 GB in high-power mode, 768-step V4 Flash decode A/B measured
++about 0.58-0.66% higher throughput with the shaped IQ2 pair in opposite
++orders; 512-step GLM 5.3 Flash measured about 0.62-0.65%. Both comparisons
++checked full-vocabulary logits and selected tokens exactly. Isolated Q2
++dispatch timings improved for V4.1/PRO shapes, but without local model weights
++there is no V4.1/PRO end-to-end claim. A synthetic isolated Flash IQ2 test
++regressed despite its real-model improvement; cache and concurrent-shared-FFN
++conditions matter, so do not infer throughput from isolated timings alone.
++With GLM's IQ2 shape held enabled, 512-step GLM decode gained 0.39-0.47%
++from its separate per-expert Q2 down shape; all compared outputs were exact.
++
++The GLM 5.3 KDA-output dense Q8_0 shape is separate from the MoE enum: it
++fixes K8192, output4096 and the 8704-byte row stride without changing Q8 dot
++or reduction order. `DS4_METAL_DISABLE_M5_GLM53_KDA_Q8_SHAPE` restores the
++generic dense kernel; mismatched shapes, TP, SSD and quality mode also use it.
++`make test-metal-q8-decode-shape` checks bit-exact output and nearby fallbacks.
++On M5 Max, the retested direct kernel saved 2.0-2.6% of GPU span for hot
++weights and 1.2-1.3% for 16 rotating matrices. Its individually toggled GLM
++model decode benefit was about 0.04-0.08%, smaller than the A/A bias in some
++short runs. This is a reproducible isolated improvement with a small model
++contribution, not a confidently measured standalone throughput gain.
++
++Combined 512-step GLM and 768-step Flash resident Q2 decode tests on the M5
++Max (128 GiB, high-power mode) use one engine, alternating session/order and
++the same 4/0 split schedule for both variants. Control has all listed shapes
++enabled; candidate rolls back all listed shapes. Every full-vocabulary logit
++row and selected token is bit-exact. Prefill is shared and untimed.
++
++| Model / rolled-back shapes | Normal control/candidate t/s | Reversed control/candidate t/s | Combined shaped benefit |
++| --- | ---: | ---: | ---: |
++| V4 Flash: IQ2 pack2 + Q2 sum6 | 43.3406 / 42.9706 | 41.0412 / 40.6088 | 0.86% / 1.06% |
++| GLM 5.3 Flash: IQ2 pair + Q2 down + KDA Q8 | 31.3639 / 30.9077 | 31.2736 / 30.8494 | 1.48% / 1.38% |
++
++Contemporaneous A/A controls showed apparent shaped-over-generic offsets of
+++0.23%/-0.05% for Flash and +0.01%/-0.15% for GLM in the same order pair.
++Results are per-model and cannot be combined across models or generalized to
++other contexts. The GLM KDA Q8 result was reconstructed and retested after its
++earlier variant was removed; these numbers refer to the current implementation.
++
+ To compare the default pre-M5 ratio-4 compressor pack/transpose fusion with the
+ legacy decode path, including token selection, use:
+ 
+@@ -54,6 +155,19 @@ legacy decode path, including token selection, use:
+   --tokens 1024
+ ```
+ 
++To compare the optional SIMD-group FP8 KV max reduction in the fused decode
++norm/RoPE/store finalizer against its original tree on one Metal engine, run
++`make test-fp8-kv-max` and then:
++
++```
++./speed-bench/metal_decode_schedule_bench -m /path/to/flash-0731.gguf \
++  --candidate-env DS4_METAL_FP8_KV_SIMD_MAX --include-selection --tokens 512
++```
++
++The standalone 64-thread FP8 finalizers are not affected. Setting
++`DS4_METAL_FP8_KV_SIMD_MAX=1` for a normal model run selects the SIMD schedule;
++without it the original tree remains the default.
++
+ ### Metal prefill variant A/B
+ 
+ Build the balanced prefill comparison. To compare the default resident pre-M5
+@@ -83,7 +197,10 @@ use `--help` to override them.
+ 
+ Numeric runtime tuning controls can use `--candidate-value TEXT` (default `1`), and
+ `--prefill-chunk N` selects the same chunk size for both variants (default
+-4096). The control unsets the named variable. Use only controls read at
++4096). For GLM, pass `--prefill-chunk 0` to let the model choose its own chunk
++size; GLM rejects an explicit chunk size. `--interleave` requires a nonzero
++chunk size, so use the default ABBA/BAAB mode for GLM. The control unsets the
++named variable. Use only controls read at
+ dispatch time: this harness keeps one engine alive and cannot compare settings
+ cached during initialization.
+ 
+diff --git a/speed-bench/metal_decode_schedule_bench.c b/speed-bench/metal_decode_schedule_bench.c
+index 5866b49db4e6ce72743be59a1078e58e7c1848c5..15c374129bc3564ab0b02949b29b8a42ade6299d 100644
+--- a/speed-bench/metal_decode_schedule_bench.c
++++ b/speed-bench/metal_decode_schedule_bench.c
+@@ -14,6 +14,7 @@
+ 
+ enum {
+     VARIANT_COUNT = 2,
++    MAX_CANDIDATE_ENVS = 8,
+     DEFAULT_PREFIX_TOKENS = 2048,
+     DEFAULT_CTX = 4096,
+     DEFAULT_WARMUP = 16,
+@@ -28,12 +29,14 @@ typedef struct {
+ typedef struct {
+     const char *model_path;
+     const char *prompt_path;
+-    const char *candidate_env;
++    const char *candidate_envs[MAX_CANDIDATE_ENVS];
++    int n_candidate_envs;
+     int prefix_tokens;
+     int ctx;
+     int warmup;
+     int measured;
+     bool include_selection;
++    bool reverse_order;
+     decode_schedule control;
+     decode_schedule candidate;
+ } bench_config;
+@@ -52,7 +55,8 @@ static void usage(FILE *fp, const char *argv0) {
+             "  --control-second N     control second split (default: 32)\n"
+             "  --candidate-first N    candidate first split (default: 1; control with --candidate-env)\n"
+             "  --candidate-second N   candidate second split (default: 32; control with --candidate-env)\n"
+-            "  --candidate-env NAME   unset NAME for control, set NAME=1 for candidate\n"
++            "  --candidate-env NAME   unset NAME for control, set NAME=1 for candidate; repeatable (max 8)\n"
++            "  --reverse-order        invert variant order/pairing to check token-parity bias\n"
+             "  --include-selection    include one non-EOS argmax in each timed step\n",
+             argv0);
+ }
+@@ -86,7 +90,6 @@ static bench_config parse_options(int argc, char **argv) {
+     bench_config cfg = {
+         .model_path = "ds4flash.gguf",
+         .prompt_path = "ds4.c",
+-        .candidate_env = NULL,
+         .prefix_tokens = DEFAULT_PREFIX_TOKENS,
+         .ctx = DEFAULT_CTX,
+         .warmup = DEFAULT_WARMUP,
+@@ -108,9 +111,22 @@ static bench_config parse_options(int argc, char **argv) {
+         } else if (!strcmp(arg, "--prompt-file")) {
+             cfg.prompt_path = need_arg(&i, argc, argv, arg);
+         } else if (!strcmp(arg, "--candidate-env")) {
+-            cfg.candidate_env = need_arg(&i, argc, argv, arg);
++            const char *name = need_arg(&i, argc, argv, arg);
++            if (!*name || strchr(name, '=') || cfg.n_candidate_envs == MAX_CANDIDATE_ENVS) {
++                fprintf(stderr, "metal-decode-schedule-bench: invalid or excess --candidate-env: %s\n", name);
++                exit(2);
++            }
++            for (int j = 0; j < cfg.n_candidate_envs; j++) {
++                if (strcmp(name, cfg.candidate_envs[j]) == 0) {
++                    fprintf(stderr, "metal-decode-schedule-bench: duplicate --candidate-env: %s\n", name);
++                    exit(2);
++                }
++            }
++            cfg.candidate_envs[cfg.n_candidate_envs++] = name;
+         } else if (!strcmp(arg, "--include-selection")) {
+             cfg.include_selection = true;
++        } else if (!strcmp(arg, "--reverse-order")) {
++            cfg.reverse_order = true;
+         } else if (!strcmp(arg, "--prefix-tokens")) {
+             cfg.prefix_tokens =
+                 parse_int_arg(need_arg(&i, argc, argv, arg), arg, 1);
+@@ -150,7 +166,7 @@ static bench_config parse_options(int argc, char **argv) {
+      * Explicit candidate split arguments can still combine a feature and
+      * schedule experiment when desired.
+      */
+-    if (cfg.candidate_env) {
++    if (cfg.n_candidate_envs) {
+         if (!candidate_first_explicit) {
+             cfg.candidate.first = cfg.control.first;
+         }
+@@ -246,17 +262,17 @@ static int select_variant(const bench_config *cfg, int variant) {
+                 strerror(errno));
+         return 1;
+     }
+-    if (cfg->candidate_env &&
+-        (variant == 0
+-             ? unsetenv(cfg->candidate_env)
+-             : setenv(cfg->candidate_env, "1", 1)) != 0) {
+-        fprintf(stderr,
+-                "metal-decode-schedule-bench: failed to select candidate "
+-                "environment %s for %s: %s\n",
+-                cfg->candidate_env,
+-                variant == 0 ? "control" : "candidate",
+-                strerror(errno));
+-        return 1;
++    for (int i = 0; i < cfg->n_candidate_envs; i++) {
++        const char *name = cfg->candidate_envs[i];
++        if ((variant == 0 ? unsetenv(name) : setenv(name, "1", 1)) != 0) {
++            fprintf(stderr,
++                    "metal-decode-schedule-bench: failed to select candidate "
++                    "environment %s for %s: %s\n",
++                    name,
++                    variant == 0 ? "control" : "candidate",
++                    strerror(errno));
++            return 1;
++        }
+     }
+     return 0;
+ }
+@@ -438,7 +454,7 @@ int main(int argc, char **argv) {
+     fprintf(stderr,
+             "metal-decode-schedule-bench: model=%s prompt=%s prefix=%d "
+             "ctx=%d warmup=%d measured=%d control=%d/%d candidate=%d/%d "
+-            "candidate_env=%s include_selection=%s\n",
++            "candidate_env_count=%d include_selection=%s reverse_order=%d\n",
+             cfg.model_path,
+             cfg.prompt_path,
+             cfg.prefix_tokens,
+@@ -449,8 +465,12 @@ int main(int argc, char **argv) {
+             cfg.control.second,
+             cfg.candidate.first,
+             cfg.candidate.second,
+-            cfg.candidate_env ? cfg.candidate_env : "(none)",
+-            cfg.include_selection ? "yes" : "no");
++            cfg.n_candidate_envs,
++            cfg.include_selection ? "yes" : "no",
++            cfg.reverse_order);
++    for (int i = 0; i < cfg.n_candidate_envs; i++)
++        fprintf(stderr, "metal-decode-schedule-bench: candidate_env[%d]=%s\n",
++                i, cfg.candidate_envs[i]);
+ 
+     const int eos = ds4_token_eos(engine);
+     const int total_steps = cfg.warmup + cfg.measured;
+@@ -474,10 +494,12 @@ int main(int argc, char **argv) {
+          * Even steps evaluate the control on session 0, then the candidate on
+          * session 1. Odd steps reverse that pairing and candidate order.
+          * This alternates both candidate order and candidate/session pairing.
++         * Repeat with --reverse-order to invert their relationship to periodic
++         * compressor work (every 4/128 token positions).
+          */
+         for (int order = 0; order < VARIANT_COUNT; order++) {
+             const int session_i = order;
+-            const int variant_i = (order + step) & 1;
++            const int variant_i = (order + step + cfg.reverse_order) & 1;
+             if (select_variant(&cfg, variant_i) != 0) goto done;
+ 
+             const double t0 = now_sec();
+diff --git a/speed-bench/metal_prefill_variant_bench.c b/speed-bench/metal_prefill_variant_bench.c
+index c929943e112365680bf940a726bc225623dcccce..2140008129d7f4494f3cb7416b2343bd701d38ed 100644
+--- a/speed-bench/metal_prefill_variant_bench.c
++++ b/speed-bench/metal_prefill_variant_bench.c
+@@ -31,6 +31,7 @@ typedef struct {
+     int n_extra;
+     int n_control;
+     bool interleave;
++    bool display_progress;
+     int prefill_chunk;
+     int prefix_tokens;
+     int initial_tokens;
+@@ -57,7 +58,7 @@ static void usage(FILE *fp, const char *argv0) {
+             "  --control-value TEXT   explicit control env value (default: unset)\n"
+             "  --extra-env NAME=VALUE additional candidate-only setting; repeatable\n"
+             "  --control-env NAME=VALUE control-only setting; repeatable\n"
+-            "  --prefill-chunk N      tokens per chunk (default: 4096)\n"
++            "  --prefill-chunk N      tokens per chunk (default: 4096; 0 for model default)\n"
+             "  --prefix-tokens N      final prefill length (default: 8192)\n"
+             "  --initial-tokens N     untimed live prefix before appending to that length\n"
+             "  --tolerate-drift       report max/mean |delta|, top-1 agreement instead of failing on a mismatch\n"
+@@ -66,7 +67,8 @@ static void usage(FILE *fp, const char *argv0) {
+             "  --repeats N            alternating ABBA/BAAB pairs (default: 2)\n"
+             "  --interleave           one session per repeat, prefilled chunk by chunk with the\n"
+             "                         variant alternating per chunk (and per repeat), so both\n"
+-            "                         variants share the machine state and every position\n",
++            "                         variants share the machine state and every position\n"
++            "  --display-progress     install the server-style display callback for both variants\n",
+             argv0);
+ }
+ 
+@@ -121,7 +123,7 @@ static bench_config parse_options(int argc, char **argv) {
+         } else if (!strcmp(arg, "--candidate-value")) {
+             cfg.candidate_value = need_arg(&i, argc, argv, arg);
+         } else if (!strcmp(arg, "--prefill-chunk")) {
+-            cfg.prefill_chunk = parse_int_arg(need_arg(&i, argc, argv, arg), arg, 1);
++            cfg.prefill_chunk = parse_int_arg(need_arg(&i, argc, argv, arg), arg, 0);
+         } else if (!strcmp(arg, "--candidate-env")) {
+             cfg.candidate_env = need_arg(&i, argc, argv, arg);
+         } else if (!strcmp(arg, "--extra-env") || !strcmp(arg, "--control-env")) {
+@@ -135,6 +137,8 @@ static bench_config parse_options(int argc, char **argv) {
+             list[(*n)++] = spec;
+         } else if (!strcmp(arg, "--interleave")) {
+             cfg.interleave = true;
++        } else if (!strcmp(arg, "--display-progress")) {
++            cfg.display_progress = true;
+         } else if (!strcmp(arg, "--prefix-tokens")) {
+             cfg.prefix_tokens =
+                 parse_int_arg(need_arg(&i, argc, argv, arg), arg, 1);
+@@ -166,6 +170,10 @@ static bench_config parse_options(int argc, char **argv) {
+         fprintf(stderr, "%s: --initial-tokens must be less than --prefix-tokens\n", BENCH_NAME);
+         exit(2);
+     }
++    if (cfg.interleave && cfg.prefill_chunk == 0) {
++        fprintf(stderr, "%s: --interleave requires a nonzero --prefill-chunk\n", BENCH_NAME);
++        exit(2);
++    }
+     const int longest =
+         cfg.prefix_tokens > cfg.warmup_tokens
+             ? cfg.prefix_tokens
+@@ -192,6 +200,10 @@ static double now_sec(void) {
+     return (double)ts.tv_sec + (double)ts.tv_nsec / 1.0e9;
+ }
+ 
++static void display_progress(void *ud, const char *event, int current, int total) {
++    (void)ud; (void)event; (void)current; (void)total;
++}
++
+ static char *read_text(const char *path) {
+     FILE *fp = fopen(path, "rb");
+     if (!fp) {
+@@ -348,6 +360,8 @@ static int warm_variant(
+                 variant == 0 ? "control" : "candidate");
+         return 1;
+     }
++    if (cfg->display_progress)
++        ds4_session_set_display_progress(session, display_progress, NULL);
+     const int rc = ds4_session_sync(session, &warmup, err, errlen);
+     if (rc != 0) {
+         fprintf(stderr,
+@@ -472,6 +486,8 @@ int main(int argc, char **argv) {
+                 fprintf(stderr, "%s: failed to create interleaved session %d\n", BENCH_NAME, repeat + 1);
+                 goto done;
+             }
++            if (cfg.display_progress)
++                ds4_session_set_display_progress(session, display_progress, NULL);
+             err[0] = '\0';
+             if (initial.len && ds4_session_sync(session, &initial, err, sizeof(err)) != 0) {
+                 fprintf(stderr, "%s: initial prefix failed: %s\n", BENCH_NAME, err);
+@@ -537,6 +553,8 @@ int main(int argc, char **argv) {
+                 if (session) ds4_session_free(session);
+                 goto done;
+             }
++            if (cfg.display_progress)
++                ds4_session_set_display_progress(session, display_progress, NULL);
+ 
+             err[0] = '\0';
+             if (initial.len && ds4_session_sync(session, &initial, err, sizeof(err)) != 0) {
+diff --git a/tests/test_deepseek4_vision_image.c b/tests/test_deepseek4_vision_image.c
+index 582cf55b4de742783a08321061e4aa036ce04017..7af35a9cb43407d4946e57704a1f909cc81ad3d5 100644
+--- a/tests/test_deepseek4_vision_image.c
++++ b/tests/test_deepseek4_vision_image.c
+@@ -122,6 +122,46 @@ static int check_attention_bounds(void) {
+     return memcmp(bounds, expected, sizeof(expected)) == 0;
+ }
+ 
++/* A flat image must stay flat: the resampler normalizes by the tap sum, so
++ * every content pixel keeps the source color exactly, whatever the scale or
++ * the edge clamping, and only the gray canvas padding differs. This pins the
++ * tap weights and the content placement inside the padded canvas. */
++static int check_uniform_resample(uint32_t width, uint32_t height, uint8_t color) {
++    ds4_image image = {.width = width, .height = height};
++    image.rgb = malloc((size_t)width * height * 3u);
++    if (!image.rgb) return 0;
++    memset(image.rgb, color, (size_t)width * height * 3u);
++
++    char error[160] = {0};
++    ds4_deepseek4_image_patches patches = {0};
++    if (!ds4_image_preprocess_deepseek4(&patches, &image, error, sizeof(error))) {
++        fprintf(stderr, "uniform preprocess failed: %s\n", error);
++        free(image.rgb);
++        return 0;
++    }
++    const float content = (float)color / 127.5f - 1.0f;
++    const float padding = 127.0f / 127.5f - 1.0f;
++    const size_t values = (size_t)patches.patch_count * 3u * 14u * 14u;
++    size_t content_values = 0;
++    int ok = 1;
++    for (size_t i = 0; ok && i < values; i++) {
++        float value = patches.patches[i];
++        if (fabsf(value - content) <= 1e-6f) content_values++;
++        else if (fabsf(value - padding) > 1e-6f) ok = 0;
++    }
++    if (ok) {
++        ok = content_values ==
++             (size_t)patches.content_width * patches.content_height * 3u;
++    }
++    if (!ok) {
++        fprintf(stderr, "uniform %ux%u resample lost the flat content area\n",
++                width, height);
++    }
++    ds4_deepseek4_image_patches_free(&patches);
++    free(image.rgb);
++    return ok;
++}
++
+ int main(void) {
+     static const uint8_t types_a[] = {
+         1, 1, 1, 0, 2, 2, 2, 2, 2, 2, 3, 3, 4,
+@@ -140,7 +180,10 @@ int main(void) {
+         !check_layout(1, 1, 3, types_c, sizeof(types_c),
+                       perm_c, sizeof(perm_c) / sizeof(perm_c[0])) ||
+         !check_span_parser() ||
+-        !check_attention_bounds()) {
++        !check_attention_bounds() ||
++        !check_uniform_resample(613, 409, 200) ||
++        !check_uniform_resample(90, 70, 31) ||
++        !check_uniform_resample(1900, 137, 96)) {
+         return 1;
+     }
+ 
+diff --git a/tests/test_fp8_kv_max.c b/tests/test_fp8_kv_max.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..0b3a4c6b105562217894186b0be241161c38e7e5
+--- /dev/null
++++ b/tests/test_fp8_kv_max.c
+@@ -0,0 +1,105 @@
++#include "ds4_gpu.h"
++
++#include <math.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++#define CHECK(x) do { if (!(x)) { \
++    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); return 1; \
++} } while (0)
++
++enum { Q_N = 1024, KV_MAX = 576, RAW_CAP = 2 };
++
++int main(void) {
++    const size_t page = (size_t)getpagesize();
++    const size_t model_bytes = page * 2;
++    void *model = NULL;
++    CHECK(!posix_memalign(&model, page, model_bytes));
++    float *q_weight = model;
++    float *kv_weight = (float *)((char *)model + page);
++    for (int i = 0; i < Q_N; i++) q_weight[i] = 1.0f;
++    CHECK(ds4_gpu_set_model_map(model, model_bytes));
++
++    ds4_gpu_tensor *q = ds4_gpu_tensor_alloc_managed(Q_N * sizeof(float));
++    ds4_gpu_tensor *q_out = ds4_gpu_tensor_alloc_managed(Q_N * sizeof(float));
++    ds4_gpu_tensor *kv = ds4_gpu_tensor_alloc_managed(KV_MAX * sizeof(float));
++    ds4_gpu_tensor *kv_out = ds4_gpu_tensor_alloc_managed(KV_MAX * sizeof(float));
++    ds4_gpu_tensor *raw = ds4_gpu_tensor_alloc_managed(RAW_CAP * KV_MAX * sizeof(float));
++    CHECK(q && q_out && kv && kv_out && raw);
++
++    float q_input[Q_N], kv_input[KV_MAX], raw_input[RAW_CAP * KV_MAX];
++    float q_ref[Q_N], kv_ref[KV_MAX], raw_ref[RAW_CAP * KV_MAX];
++    float q_new[Q_N], kv_new[KV_MAX], raw_new[RAW_CAP * KV_MAX];
++    for (int i = 0; i < Q_N; i++) q_input[i] = (float)(i % 31 - 15) / 32.0f;
++    const int shapes[][2] = {{64, 64}, {68, 64}, {128, 64}, {128, 66},
++                             {132, 64}, {256, 64}, {512, 64}, {576, 64}};
++    unsigned finite_cases = 0, nonfinite_matches = 0;
++    for (unsigned shape = 0; shape < sizeof(shapes) / sizeof(*shapes); shape++) {
++        const int n = shapes[shape][0], rot = shapes[shape][1];
++        for (int mode = 0; mode < 8; mode++) {
++            for (int i = 0; i < n; i++) {
++                const float boundary[] = {0x1p-20f, 0x1p-12f, 0x1p-4f,
++                                          0.9999f, 1.0f, 1.0001f, 448.0f};
++                const float v = mode == 0 ? 0.0f : mode == 1 ? boundary[i % 7] :
++                    mode == 2 ? (float)((i * 7919) % 4093) / 123.0f :
++                    mode == 3 ? (i % 3 ? 0x1p-18f : 0x1p-25f) :
++                    (float)((i * 17) % 63 + 1) / 16.0f;
++                kv_input[i] = i & 1 ? -v : v;
++                kv_weight[i] = 1.0f;
++            }
++            // Norm's input stays finite, but its output has one non-finite
++            // non-RoPE value for the reduction's NaN/Inf characterization.
++            if (mode >= 4 && n > rot) {
++                int lane = mode < 6 ? 0 : mode == 6 ? 33 : 63;
++                if (lane >= n - rot) lane = n - rot - 1;
++                kv_weight[lane] = (mode & 1) ? INFINITY : NAN;
++            }
++            for (int i = 0; i < RAW_CAP * n; i++) raw_input[i] = -123.0f;
++            for (int variant = 0; variant < 2; variant++) {
++                if (variant) setenv("DS4_METAL_FP8_KV_SIMD_MAX", "1", 1);
++                else unsetenv("DS4_METAL_FP8_KV_SIMD_MAX");
++                CHECK(ds4_gpu_tensor_write(q, 0, q_input, sizeof(q_input)));
++                CHECK(ds4_gpu_tensor_write(kv, 0, kv_input, n * sizeof(float)));
++                CHECK(ds4_gpu_tensor_write(raw, 0, raw_input, RAW_CAP * n * sizeof(float)));
++                CHECK(ds4_gpu_dsv4_qkv_rms_norm_kv_rope_fp8_store_tensor(
++                    q_out, q, model, model_bytes, 0, Q_N,
++                    kv_out, kv, page, n, raw, RAW_CAP, 1, rot,
++                    97, 4096, 10000.0f, 1.0f, 0.0f, 1.0f, 32.0f, 1.0f, 1e-6f));
++                float *qo = variant ? q_new : q_ref;
++                float *ko = variant ? kv_new : kv_ref;
++                float *ro = variant ? raw_new : raw_ref;
++                CHECK(ds4_gpu_tensor_read(q_out, 0, qo, sizeof(q_ref)));
++                CHECK(ds4_gpu_tensor_read(kv_out, 0, ko, n * sizeof(float)));
++                CHECK(ds4_gpu_tensor_read(raw, 0, ro, RAW_CAP * n * sizeof(float)));
++            }
++            const int same = !memcmp(q_ref, q_new, sizeof(q_ref)) &&
++                             !memcmp(kv_ref, kv_new, n * sizeof(float)) &&
++                             !memcmp(raw_ref, raw_new, RAW_CAP * n * sizeof(float));
++            if (mode < 4) {
++                if (!same) fprintf(stderr, "finite mismatch: head=%d rot=%d mode=%d\n", n, rot, mode);
++                CHECK(same);
++                finite_cases++;
++            } else {
++                nonfinite_matches += same;
++                const int lane = mode < 6 ? 0 : mode == 6 ? 33 : 63;
++                const int active_lane = lane < n - rot ? lane : n - rot - 1;
++                fprintf(stderr, "nonfinite head=%d rot=%d %s: %s (KV=%a raw=%a)\n",
++                        n, rot, mode & 1 ? "Inf" : "NaN",
++                        same ? "bitwise match" : "differs",
++                        active_lane >= 0 ? kv_ref[active_lane] : 0.0f,
++                        active_lane >= 0 ? raw_ref[n + active_lane] : 0.0f);
++            }
++        }
++    }
++    unsetenv("DS4_METAL_FP8_KV_SIMD_MAX");
++    fprintf(stderr, "FP8 fused max: %u finite byte-exact cases; %u/32 nonfinite bitwise matches\n",
++            finite_cases, nonfinite_matches);
++    ds4_gpu_tensor_free(q); ds4_gpu_tensor_free(q_out);
++    ds4_gpu_tensor_free(kv); ds4_gpu_tensor_free(kv_out); ds4_gpu_tensor_free(raw);
++    ds4_gpu_cleanup();
++    free(model);
++    return 0;
++}
+diff --git a/tests/test_metal_q2_decode_exact.c b/tests/test_metal_q2_decode_exact.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..e06601537843843fade99d80900444cb17f0128d
+--- /dev/null
++++ b/tests/test_metal_q2_decode_exact.c
+@@ -0,0 +1,362 @@
++#define _DARWIN_C_SOURCE
++#include "ds4_gpu.h"
++
++#include <math.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++#define CHECK(x) do { if (!(x)) { \
++    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); goto done; \
++} } while (0)
++
++enum { INPUT = 4096, MID = 2048, OUTPUT = 4096,
++       EXPERTS = 8, FULL_EXPERTS = 256, GLM53_EXPERTS = 288,
++       DEFAULT_SELECTED = 6, MAX_SELECTED = 8, OUTPUTS = 5,
++       GUARD = 16, ROUTES = 4, PROFILE_DEFAULT = 0, PROFILE_V41, PROFILE_PRO, PROFILE_GLM53 };
++/* Same packed layouts as test_metal_moe_prefill.c; all payload bit patterns
++ * are valid grid/sign/scale codes when the half scales are finite. */
++typedef struct { uint16_t d; uint8_t qs[64]; } iq2_block;
++typedef struct { uint8_t scales[16], qs[64]; uint16_t d, dmin; } q2_block;
++
++typedef struct {
++    void *model;
++    uint64_t model_bytes, up_off, down_off;
++    uint32_t experts, selected, input_dim, mid_dim;
++    ds4_gpu_tensor *x, *ids, *weights, *addend, *result[OUTPUTS];
++} fixture;
++
++static uint32_t random_u32(uint32_t *state) {
++    *state ^= *state << 13;
++    *state ^= *state >> 17;
++    *state ^= *state << 5;
++    return *state;
++}
++
++static int run_moe(const fixture *f, uint32_t width, bool addend) {
++    const uint64_t gate_row = f->input_dim / 256 * sizeof(iq2_block);
++    const uint64_t down_row = f->mid_dim / 256 * sizeof(q2_block);
++    return ds4_gpu_routed_moe_one_tensor(
++        f->result[4], f->result[0], f->result[1], f->result[2], f->result[3],
++        f->model, f->model_bytes, 0, f->up_off, f->down_off, 16, 10,
++        f->mid_dim * gate_row, gate_row, width * down_row, down_row,
++        f->input_dim, f->mid_dim, width, f->ids, f->weights, f->experts, f->selected, 7.0f,
++        f->x, addend ? f->addend : NULL, 0, true);
++}
++
++int main(int argc, char **argv) {
++    bool reference_only = false, full_experts = false;
++    unsigned profile = PROFILE_DEFAULT;
++    for (int i = 1; i < argc; i++) {
++        if (!strcmp(argv[i], "--reference-only") && !reference_only) reference_only = true;
++        else if (!strcmp(argv[i], "--full-experts") && !full_experts) full_experts = true;
++        else if (!strcmp(argv[i], "--profile") && profile == PROFILE_DEFAULT && i + 1 < argc &&
++                 (!strcmp(argv[i + 1], "v41") || !strcmp(argv[i + 1], "pro") || !strcmp(argv[i + 1], "glm53"))) {
++            const char *value = argv[++i];
++            profile = !strcmp(value, "v41") ? PROFILE_V41 :
++                      !strcmp(value, "pro") ? PROFILE_PRO : PROFILE_GLM53;
++        } else {
++            fprintf(stderr, "usage: %s [--reference-only] [--full-experts | --profile v41|pro|glm53]\n", argv[0]);
++            return 2;
++        }
++    }
++    if (full_experts && profile != PROFILE_DEFAULT) {
++        fputs("--profile cannot be combined with --full-experts\n", stderr);
++        return 2;
++    }
++    const bool glm53 = profile == PROFILE_GLM53;
++    /* Do not silently compare two fallback paths. */
++    const char *conflicts[] = {
++        "DS4_METAL_DISABLE_ROUTED_PAIR_SWIGLU_FUSION",
++        "DS4_METAL_MOE_WRITE_CLAMPED_ACT",
++    };
++    for (unsigned i = 0; i < sizeof(conflicts) / sizeof(*conflicts); i++) {
++        if (getenv(conflicts[i])) {
++            fprintf(stderr, "unset %s for this test\n", conflicts[i]);
++            return 2;
++        }
++    }
++    const char *disable[] = {
++        "DS4_METAL_DISABLE_M5_IQ2_PACK2_SHAPE",
++        "DS4_METAL_DISABLE_M5_Q2_SUM6_TUNING",
++        "DS4_METAL_DISABLE_M5_IQ2_PAIR_PACK2",
++        "DS4_METAL_DISABLE_M5_IQ2_GLM53_SHAPE",
++        "DS4_METAL_DISABLE_M5_GLM53_Q2_DOWN_SHAPE",
++    };
++    if (full_experts && !reference_only && getenv(disable[2])) {
++        fprintf(stderr, "unset %s for --full-experts\n", disable[2]);
++        return 2;
++    }
++    char *saved[sizeof(disable) / sizeof(*disable)] = {0};
++    for (unsigned i = 0; i < sizeof(disable) / sizeof(*disable); i++) {
++        const char *value = getenv(disable[i]);
++        if (value) saved[i] = strdup(value);
++        if (value && !saved[i]) {
++            for (unsigned j = 0; j < sizeof(saved) / sizeof(*saved); j++) free(saved[j]);
++            return 1;
++        }
++    }
++
++    /* Enum selection keys on these projection dimensions and strides, not expert count. */
++    const struct { uint32_t input, mid, output; } dimensions[] = {
++        {INPUT, MID, OUTPUT}, {5120, 2304, 5120}, {7168, 3072, 7168}, {INPUT, MID, OUTPUT},
++    };
++    fixture f = {0};
++    f.experts = glm53 ? GLM53_EXPERTS : full_experts ? FULL_EXPERTS : EXPERTS;
++    f.selected = glm53 ? MAX_SELECTED : DEFAULT_SELECTED;
++    f.input_dim = dimensions[profile].input;
++    f.mid_dim = dimensions[profile].mid;
++    const uint32_t output_dim = dimensions[profile].output;
++    const uint32_t max_output = output_dim + 1;
++    ds4_gpu_tensor *slabs[OUTPUTS] = {0};
++    float *reference[OUTPUTS] = {0}, *actual = NULL;
++    const char *names[OUTPUTS] = {"gate-scratch", "up-scratch", "mid",
++                                  glm53 ? "experts-scratch" : "experts-unused", "out"};
++    const uint32_t capacity[OUTPUTS] = {
++        f.selected * f.mid_dim, f.selected * f.mid_dim, f.selected * f.mid_dim,
++        f.selected * max_output, max_output,
++    };
++    const uint32_t widths[] = {output_dim, output_dim - 1, output_dim + 1, output_dim};
++    const int32_t small_ids[ROUTES][MAX_SELECTED] = {
++        {7, 7, 7, 7, 7, 7}, {7, 0, 7, 0, 3, 3},
++        {0, 7, 1, 6, 2, 5}, {0, 1, 2, 3, 6, 7},
++    };
++    const int32_t large_ids[ROUTES][MAX_SELECTED] = {
++        {255, 255, 255, 255, 255, 255}, {255, 0, 255, 0, 128, 128},
++        {0, 255, 1, 254, 63, 127}, {0, 1, 63, 127, 254, 255},
++    };
++    const int32_t glm53_ids[ROUTES][MAX_SELECTED] = {
++        {287, 287, 287, 287, 287, 287, 287, 287},
++        {287, 0, 287, 0, 128, 128, 286, 286},
++        {0, 287, 1, 286, 63, 127, 191, 255},
++        {0, 1, 63, 127, 254, 255, 286, 287},
++    };
++    const int32_t (*ids)[MAX_SELECTED] = glm53 ? glm53_ids : full_experts ? large_ids : small_ids;
++    bool used[GLM53_EXPERTS] = {0};
++    for (unsigned route = 0; route < ROUTES; route++)
++        for (unsigned i = 0; i < f.selected; i++) used[ids[route][i]] = true;
++    const float weights[ROUTES][MAX_SELECTED] = {
++        {-0.75f, 0.5f, 0.0f, -0.125f, 0.25f, 0.0625f, -0.375f, 0.875f},
++        {-0.5f, 0.0f, 0.25f, -0.0f, 1.0f, -1.25f, 0.125f, -0.625f},
++        {0.0f, -0.0f, 0.0f, -0.0f, 0.0f, -0.0f, 0.0f, -0.0f},
++        {0.125f, 0.25f, 0.5f, 0.75f, 1.0f, 1.5f, -0.375f, 2.0f},
++    };
++    float input[f.input_dim], addend[max_output];
++    const uint32_t sentinel = 0x7fc12345u;
++    const uint64_t page = (uint64_t)getpagesize();
++    const uint64_t gate_bytes = (uint64_t)f.experts * f.mid_dim * f.input_dim / 256 * sizeof(iq2_block);
++    const uint64_t down_blocks = (uint64_t)f.experts * max_output * f.mid_dim / 256;
++    uint64_t checksum = UINT64_C(14695981039346656037);
++    int rc = 1;
++
++    /* Never request the new shader when loading an original MoE source. */
++    if (reference_only) {
++        CHECK(setenv(disable[0], "1", 1) == 0);
++        CHECK(setenv(disable[1], "1", 1) == 0);
++        if (full_experts) CHECK(setenv(disable[2], "1", 1) == 0);
++    }
++    if (glm53) {
++        /* Eight routes cannot use Q2 direct sum. Disable both GLM shapes before init. */
++        CHECK(setenv(disable[1], "1", 1) == 0);
++    }
++    if (reference_only || glm53) {
++        CHECK(setenv(disable[3], "1", 1) == 0);
++        CHECK(setenv(disable[4], "1", 1) == 0);
++    }
++    CHECK(sizeof(iq2_block) == 66 && sizeof(q2_block) == 84);
++    CHECK(ds4_gpu_init());
++    if (!ds4_gpu_device_is_m5_apple_silicon()) {
++        puts("Q2 decode tuning: SKIP (requires M5 for distinct A/B paths)");
++        rc = 0;
++        goto done;
++    }
++    ds4_gpu_set_quality(false);
++    ds4_gpu_set_ssd_streaming(false);
++    f.up_off = (gate_bytes + page - 1) / page * page;
++    f.down_off = 2 * f.up_off;
++    f.model_bytes = (f.down_off + down_blocks * sizeof(q2_block) + page - 1) / page * page;
++    CHECK(posix_memalign(&f.model, (size_t)page, (size_t)f.model_bytes) == 0);
++    memset(f.model, 0, (size_t)f.model_bytes);
++    uint32_t state = 7919;
++    for (unsigned tensor = 0; tensor < 2; tensor++) {
++        iq2_block *b = (iq2_block *)((char *)f.model + tensor * f.up_off);
++        for (unsigned e = 0; e < f.experts; e++) {
++            if (f.experts != EXPERTS && !used[e]) continue;
++            for (uint64_t i = (uint64_t)e * f.mid_dim * f.input_dim / 256;
++                 i < (uint64_t)(e + 1) * f.mid_dim * f.input_dim / 256; i++) {
++                b[i].d = (uint16_t)(0x1000u + (random_u32(&state) & 0x7ffu));
++                for (unsigned j = 0; j < sizeof(b[i].qs); j++) b[i].qs[j] = random_u32(&state);
++            }
++        }
++    }
++    q2_block *b = (q2_block *)((char *)f.model + f.down_off);
++    for (unsigned e = 0; e < f.experts; e++) {
++        if (f.experts != EXPERTS && !used[e]) continue;
++        /* Dense prefixes use width-dependent expert strides, including at the highest ID. */
++        const uint64_t first = (uint64_t)e * (f.experts != EXPERTS ? output_dim - 1 : max_output) * f.mid_dim / 256;
++        const uint64_t end = (uint64_t)(e + 1) * max_output * f.mid_dim / 256;
++        for (uint64_t i = first; i < end; i++) {
++            b[i].d = (uint16_t)(0x1c00u + (random_u32(&state) & 0x7ffu));
++            b[i].dmin = (uint16_t)(0x1800u + (random_u32(&state) & 0x7ffu));
++            for (unsigned j = 0; j < sizeof(b[i].scales); j++) b[i].scales[j] = random_u32(&state);
++            for (unsigned j = 0; j < sizeof(b[i].qs); j++) b[i].qs[j] = random_u32(&state);
++        }
++    }
++    /* Each width uses a densely packed prefix with its own expert stride. */
++    CHECK(ds4_gpu_set_model_map(f.model, f.model_bytes));
++    f.x = ds4_gpu_tensor_alloc(sizeof(input));
++    f.ids = ds4_gpu_tensor_alloc(f.selected * sizeof(int32_t));
++    f.weights = ds4_gpu_tensor_alloc(f.selected * sizeof(float));
++    f.addend = ds4_gpu_tensor_alloc(sizeof(addend));
++    actual = malloc((f.selected * max_output + 2 * GUARD) * sizeof(float));
++    CHECK(f.x && f.ids && f.weights && f.addend && actual);
++    for (unsigned i = 0; i < OUTPUTS; i++) {
++        const uint64_t bytes = (capacity[i] + 2 * GUARD) * sizeof(float);
++        slabs[i] = ds4_gpu_tensor_alloc(bytes);
++        reference[i] = malloc(bytes);
++        CHECK(slabs[i] && reference[i]);
++        f.result[i] = ds4_gpu_tensor_view(slabs[i], GUARD * sizeof(float), capacity[i] * sizeof(float));
++        CHECK(f.result[i]);
++    }
++    for (unsigned i = 0; i < max_output; i++)
++        addend[i] = ((int)(random_u32(&state) % 101) - 50) / 256.0f;
++    CHECK(ds4_gpu_tensor_write(f.addend, 0, addend, sizeof(addend)));
++
++    for (unsigned c = 0; c < sizeof(widths) / sizeof(*widths); c++) {
++        const bool with_addend = c == 3;
++        if (glm53 && with_addend) {
++            printf("Q2 decode profile=glm53 experts=%u width=%u addend=1: SKIP (non-TP eight-route addend unsupported)\n",
++                   f.experts, widths[c]);
++            continue;
++        }
++        /* gate ne11=1 broadcasts x. The fused IQ2 kernel also uses idx%ne11
++         * for gate/up stores: only their first mid_dim entries are shared scratch,
++         * with no defined winning expert. Mid instead uses idx and saves all
++         * selected rows; mid/out are deterministic observable outputs. */
++        /* Eight routes consume all per-expert Q2 rows, including with the tuned down path. */
++        const uint32_t count[OUTPUTS] = {f.mid_dim, f.mid_dim, f.selected * f.mid_dim,
++                                         glm53 ? f.selected * widths[c] : 0, widths[c]};
++        const unsigned variants = (full_experts || glm53) && c == 0 && !reference_only ? 2 : 1;
++        for (unsigned variant = 0; variant < variants; variant++) {
++            const bool pair_case = (full_experts || glm53) && c == 0 && variant == 0 && !reference_only;
++            const bool down_case = (full_experts || glm53) && c == 0 && variant == 1 && !reference_only;
++            const char *name = full_experts && pair_case ? "IQ2 pack2 shape eligible (Q2 off)" :
++                               full_experts && down_case ? "Q2 sum6 static eligible (shape off)" :
++                               reference_only ? (glm53 ? "reference (Q2 generic down)" : "reference") :
++                               glm53 && pair_case ? "IQ2 glm53 shape eligible (Q2 generic down)" :
++                               glm53 && down_case ? "Q2 glm53 down shape eligible (IQ2 generic pair)" :
++                               glm53 ? "IQ2 glm53 / Q2 down guard probes" :
++                               profile && c == 0 ? (profile == PROFILE_V41 ? "Q2 v41 enum eligible" : "Q2 pro enum eligible") :
++                               profile ? "Q2 fallback (guarded)" : "Q2 fallback (shape off)";
++            const unsigned runs = !full_experts || reference_only || c == 0 ? 4 : 1;
++            for (unsigned route = 0; route < ROUTES; route++) {
++                state = 65537u + route * 104729u;
++                for (unsigned i = 0; i < f.input_dim; i++)
++                    input[i] = ldexpf(((int)(random_u32(&state) % 1025) - 512) / 1024.0f, (int)route - 2);
++                CHECK(ds4_gpu_tensor_write(f.x, 0, input, sizeof(input)));
++                CHECK(ds4_gpu_tensor_write(f.ids, 0, ids[route], f.selected * sizeof(int32_t)));
++                CHECK(ds4_gpu_tensor_write(f.weights, 0, weights[route], f.selected * sizeof(float)));
++                for (unsigned run = 0; run < runs; run++) {
++                    const bool rollback = reference_only || run == 0 || ((full_experts || glm53) ? run == 2 : run == 3);
++                    const char *rollback_values[] = {"1", "0", ""}; /* Presence, not truthiness. */
++                    if (glm53) {
++                        CHECK(setenv(disable[1], "1", 1) == 0);
++                        CHECK(!rollback && !down_case ? unsetenv(disable[3]) == 0 : setenv(disable[3], "1", 1) == 0);
++                        CHECK(!rollback && !pair_case ? unsetenv(disable[4]) == 0 : setenv(disable[4], "1", 1) == 0);
++                    } else if (full_experts) {
++                        CHECK(pair_case && !rollback ? unsetenv(disable[0]) == 0 : setenv(disable[0], "1", 1) == 0);
++                        /* Non-eligible widths/addend request tuning once, then check its fallback guards. */
++                        CHECK((down_case && !rollback) || (!reference_only && c != 0) ?
++                              unsetenv(disable[1]) == 0 : setenv(disable[1], "1", 1) == 0);
++                    } else {
++                        CHECK(rollback ? setenv(disable[1], rollback_values[(route + run) % 3], 1) == 0
++                                       : unsetenv(disable[1]) == 0);
++                    }
++                    for (unsigned i = 0; i < OUTPUTS; i++) {
++                        for (uint32_t j = 0; j < capacity[i] + 2 * GUARD; j++) {
++                            const uint32_t bits = j >= GUARD && j < GUARD + count[i] ?
++                                0x7fc00001u + run : sentinel;
++                            memcpy(&actual[j], &bits, sizeof(bits));
++                        }
++                        CHECK(ds4_gpu_tensor_write(slabs[i], 0, actual, (capacity[i] + 2 * GUARD) * sizeof(float)));
++                    }
++                    CHECK(ds4_gpu_begin_commands());
++                    CHECK(run_moe(&f, widths[c], with_addend));
++                    CHECK(ds4_gpu_end_commands());
++                    for (unsigned i = 0; i < OUTPUTS; i++) {
++                        const uint64_t bytes = (capacity[i] + 2 * GUARD) * sizeof(float);
++                        CHECK(ds4_gpu_tensor_read(slabs[i], 0, actual, bytes));
++                        for (uint32_t j = 0; j < capacity[i] + 2 * GUARD; j++) {
++                            uint32_t bits, expected;
++                            memcpy(&bits, &actual[j], sizeof(bits));
++                            const bool active = j >= GUARD && j < GUARD + count[i];
++                            if ((active && !isfinite(actual[j])) || (!active && bits != sentinel)) {
++                                fprintf(stderr, "Q2 invalid/guard experts=%u variant=%s width=%u addend=%d route=%u run=%u %s[%u]=0x%08x\n",
++                                        f.experts, full_experts || profile ? name : "default", widths[c], with_addend, route, run, names[i], j, bits);
++                                goto done;
++                            }
++                            if (run && !(i < 2 && active) &&
++                                memcmp(&reference[i][j], &actual[j], sizeof(float))) {
++                                memcpy(&expected, &reference[i][j], sizeof(expected));
++                                fprintf(stderr, "Q2 mismatch experts=%u variant=%s width=%u addend=%d route=%u run=%u %s[%u] ref=0x%08x actual=0x%08x\n",
++                                        f.experts, full_experts || profile ? name : "default", widths[c], with_addend, route, run, names[i], j, expected, bits);
++                                goto done;
++                            }
++                            if (i == 4 && active && route == 2)
++                                CHECK(actual[j] == (with_addend ? addend[j - GUARD] : 0.0f));
++                            /* FNV-1a, canonical low-to-high bytes of every defined
++                             * output word, once per case, independent of run mode. */
++                            if (run == 0 && variant == 0 && (i == 2 || i == 4) && active) {
++                                for (unsigned byte = 0; byte < sizeof(bits); byte++) {
++                                    checksum ^= (bits >> (8 * byte)) & 0xffu;
++                                    checksum *= UINT64_C(1099511628211);
++                                }
++                            }
++                        }
++                        if (run == 0) memcpy(reference[i], actual, bytes);
++                    }
++                }
++            }
++            if (full_experts)
++                printf("Q2 decode experts=%u variant=%s width=%u addend=%d: PASS (4 routes x %s, mid/out %s, scratch finite, sentinels intact)\n",
++                       f.experts, name, widths[c], with_addend, reference_only ? "AAAA" : c == 0 ? "ABAB" : "A",
++                       runs == 4 ? "bitwise exact" : "finite");
++            else if (profile)
++                printf("Q2 decode profile=%s experts=%u input=%u mid=%u variant=%s width=%u addend=%d: PASS (4 routes x %s, %s, sentinels intact)\n",
++                       profile == PROFILE_V41 ? "v41" : profile == PROFILE_PRO ? "pro" : "glm53",
++                       f.experts, f.input_dim, f.mid_dim, name, widths[c], with_addend,
++                       reference_only ? "AAAA" : glm53 ? "ABAB" : "ABBA",
++                       glm53 ? "8 expert-output scratch rows/mid/out bitwise exact" : "mid/out bitwise exact, scratch finite");
++            else
++                printf("Q2 decode width=%u addend=%d: PASS (4 routes x %s, mid/out bitwise exact, scratch finite, sentinels intact)\n",
++                       widths[c], with_addend, reference_only ? "AAAA" : "ABBA");
++        }
++    }
++    printf("Q2 defined outputs checksum=%016llx (%s)\n",
++           (unsigned long long)checksum,
++           glm53 ? "mid/out bits, once per executed case; addend skipped" :
++                   "all mid/out bits, once per case");
++
++    rc = 0;
++done:
++    if (ds4_gpu_commands_active() && !ds4_gpu_end_commands()) rc = 1;
++    for (unsigned i = 0; i < OUTPUTS; i++) {
++        ds4_gpu_tensor_free(f.result[i]);
++        ds4_gpu_tensor_free(slabs[i]);
++        free(reference[i]);
++    }
++    ds4_gpu_tensor_free(f.x);
++    ds4_gpu_tensor_free(f.ids);
++    ds4_gpu_tensor_free(f.weights);
++    ds4_gpu_tensor_free(f.addend);
++    ds4_gpu_cleanup();
++    free(f.model);
++    free(actual);
++    for (unsigned i = 0; i < sizeof(disable) / sizeof(*disable); i++) {
++        if (saved[i] ? setenv(disable[i], saved[i], 1) != 0 : unsetenv(disable[i]) != 0) rc = 1;
++        free(saved[i]);
++    }
++    return rc;
++}
+diff --git a/tests/test_metal_q8_decode_shape.c b/tests/test_metal_q8_decode_shape.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..65437eea9b3456af17a0623f59b77430f6414e1c
+--- /dev/null
++++ b/tests/test_metal_q8_decode_shape.c
+@@ -0,0 +1,143 @@
++#define _DARWIN_C_SOURCE
++#include "ds4_gpu.h"
++
++#include <math.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++enum { K = 8192, M = 4096, MAX_K = K + 32, MAX_M = M + 1, GUARD = 16 };
++typedef struct { uint16_t d; int8_t qs[32]; } q8_block;
++
++#define CHECK(x) do { if (!(x)) { \
++    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); goto done; \
++} } while (0)
++
++int main(int argc, char **argv) {
++    const bool reference_only = argc == 2 && !strcmp(argv[1], "--reference-only");
++    if (argc != 1 && !reference_only) {
++        fprintf(stderr, "usage: %s [--reference-only]\n", argv[0]);
++        return 2;
++    }
++    const char *disable = "DS4_METAL_DISABLE_M5_GLM53_KDA_Q8_SHAPE";
++    if (getenv("DS4_METAL_Q8_MV_NSG")) {
++        fprintf(stderr, "unset DS4_METAL_Q8_MV_NSG before running\n");
++        return 2;
++    }
++    const size_t model_bytes = (size_t)MAX_M * (MAX_K / 32) * sizeof(q8_block);
++    const size_t slab_bytes = (MAX_M + 2 * GUARD) * sizeof(float);
++    const uint32_t sentinel = 0x7fc12345u;
++    const struct { int k, m; } shapes[] = {
++        {K, M}, {K, M - 1}, {K, M + 1}, {K - 32, M}, {K + 32, M},
++    };
++    void *model = NULL;
++    ds4_gpu_tensor *x = NULL, *slab = NULL, *out = NULL;
++    uint32_t *actual = NULL, *baseline = NULL;
++    float input[MAX_K];
++    char timeline_path[] = "/tmp/ds4-q8-shape-XXXXXX";
++    uint64_t checksum = UINT64_C(14695981039346656037);
++    int rc = 1;
++
++    CHECK(sizeof(q8_block) == 34);
++    CHECK(!getenv("DS4_METAL_ENCODER_TIMELINE"));
++    int timeline_fd = mkstemp(timeline_path);
++    CHECK(timeline_fd >= 0);
++    CHECK(close(timeline_fd) == 0);
++    CHECK(setenv("DS4_METAL_ENCODER_TIMELINE", timeline_path, 1) == 0);
++    CHECK(posix_memalign(&model, (size_t)getpagesize(), model_bytes) == 0);
++    q8_block *blocks = model;
++    for (size_t i = 0; i < model_bytes / sizeof(*blocks); i++) {
++        blocks[i].d = 0x3c00;
++        for (unsigned j = 0; j < 32; j++)
++            blocks[i].qs[j] = (int8_t)((int)((i * 13 + j * 17) % 127) - 63);
++    }
++    for (int i = 0; i < MAX_K; i++) input[i] = ((i * 29) % 257 - 128) / 256.0f;
++    CHECK(ds4_gpu_init());
++    if (!ds4_gpu_device_is_m5_apple_silicon()) {
++        puts("Q8 decode shape: SKIP (M5 only)");
++        rc = 0;
++        goto done;
++    }
++    CHECK(ds4_gpu_set_model_map(model, model_bytes));
++    x = ds4_gpu_tensor_alloc(sizeof(input));
++    slab = ds4_gpu_tensor_alloc(slab_bytes);
++    out = slab ? ds4_gpu_tensor_view(slab, GUARD * sizeof(float), MAX_M * sizeof(float)) : NULL;
++    actual = malloc(slab_bytes);
++    baseline = malloc(slab_bytes);
++    CHECK(x && slab && out && actual && baseline);
++    CHECK(ds4_gpu_tensor_write(x, 0, input, sizeof(input)));
++
++    unsigned shaped_dispatches = 0;
++    for (unsigned c = 0; c < sizeof(shapes) / sizeof(*shapes); c++) {
++        for (unsigned run = 0; run < 4; run++) {
++            const bool generic = reference_only || run == 0 || run == 3;
++            CHECK(generic ? setenv(disable, "1", 1) == 0 : unsetenv(disable) == 0);
++            for (int j = 0; j < MAX_M + 2 * GUARD; j++) actual[j] = sentinel;
++            CHECK(ds4_gpu_tensor_write(slab, 0, actual, slab_bytes));
++            CHECK(ds4_gpu_begin_commands());
++            CHECK(ds4_gpu_matmul_q8_0_tensor(out, model, model_bytes, 0,
++                                             shapes[c].k, shapes[c].m, x, 1));
++            CHECK(ds4_gpu_end_commands());
++            FILE *timeline = fopen(timeline_path, "r");
++            CHECK(timeline);
++            char line[512];
++            shaped_dispatches = 0;
++            while (fgets(line, sizeof(line), timeline)) {
++                if (strstr(line, "kernel_mul_mv_q8_0_glm53_kda_output_f32"))
++                    shaped_dispatches++;
++            }
++            const int read_ok = !ferror(timeline);
++            const int timeline_ok = fclose(timeline) == 0 && read_ok;
++            const unsigned expected = reference_only ? 0u :
++                c == 0 ? (run == 0 ? 0u : run == 1 ? 1u : 2u) : 2u;
++            if (!timeline_ok || shaped_dispatches != expected) {
++                fprintf(stderr, "Q8 shaped dispatch count case=%u run=%u actual=%u expected=%u\n",
++                        c, run, shaped_dispatches, expected);
++                goto done;
++            }
++            CHECK(ds4_gpu_tensor_read(slab, 0, actual, slab_bytes));
++            for (int j = 0; j < MAX_M + 2 * GUARD; j++) {
++                const bool active = j >= GUARD && j < GUARD + shapes[c].m;
++                float value;
++                memcpy(&value, &actual[j], sizeof(value));
++                if (active ? !isfinite(value) : actual[j] != sentinel) {
++                    fprintf(stderr, "invalid output case=%u run=%u index=%d bits=%08x\n",
++                            c, run, j, actual[j]);
++                    goto done;
++                }
++                if (run && actual[j] != baseline[j]) {
++                    fprintf(stderr, "Q8 mismatch case=%u run=%u index=%d generic=%08x actual=%08x\n",
++                            c, run, j, baseline[j], actual[j]);
++                    goto done;
++                }
++                if (run == 0 && active) {
++                    for (unsigned byte = 0; byte < sizeof(actual[j]); byte++) {
++                        checksum ^= (actual[j] >> (8 * byte)) & 0xffu;
++                        checksum *= UINT64_C(1099511628211);
++                    }
++                }
++            }
++            if (run == 0) memcpy(baseline, actual, slab_bytes);
++        }
++        printf("Q8 decode K=%d M=%d: PASS (%s bitwise, guards intact)\n",
++               shapes[c].k, shapes[c].m, reference_only ? "AAAA" : "ABBA");
++    }
++    printf("Q8 shaped dispatches=%u\n", shaped_dispatches);
++    printf("Q8 defined outputs checksum=%016llx\n", (unsigned long long)checksum);
++    rc = 0;
++done:
++    unsetenv(disable);
++    unsetenv("DS4_METAL_ENCODER_TIMELINE");
++    unlink(timeline_path);
++    ds4_gpu_tensor_free(out);
++    ds4_gpu_tensor_free(slab);
++    ds4_gpu_tensor_free(x);
++    ds4_gpu_cleanup();
++    free(actual);
++    free(baseline);
++    free(model);
++    return rc;
++}
+diff --git a/tests/test_png_decode.py b/tests/test_png_decode.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..4311b76d90b79de39f39ce01f6e5292d71c5718b
+--- /dev/null
++++ b/tests/test_png_decode.py
+@@ -0,0 +1,132 @@
++"""PNG format coverage without external image libraries.
++
++Run: python3 -m unittest discover -s tests -p test_png_decode.py
++"""
++import ctypes
++import os
++from pathlib import Path
++import shlex
++import struct
++import subprocess
++import tempfile
++import unittest
++import zlib
++
++
++class DecodedImage(ctypes.Structure):
++    _fields_ = [("width", ctypes.c_uint32), ("height", ctypes.c_uint32),
++                ("rgb", ctypes.POINTER(ctypes.c_uint8)),
++                ("fingerprint", ctypes.c_uint8 * 32)]
++
++
++def chunk(kind, data):
++    return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
++
++
++def fixture(width, height, depth, color, interlace, filter_type):
++    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[color]
++    maximum = (1 << depth) - 1
++    pixels = [[[(x * 37 + y * 71 + c * 113) * 251 % (maximum + 1)
++                for c in range(channels)] for x in range(width)] for y in range(height)]
++    palette = bytes(v for i in range(256) for v in (i, 255 - i, i ^ 85))
++    expected = bytearray()
++    for row in pixels:
++        for pixel in row:
++            if color == 3:
++                expected.extend(palette[pixel[0] * 3:pixel[0] * 3 + 3])
++            else:
++                rgb = pixel[:3] if channels >= 3 else pixel[:1] * 3
++                expected.extend(v >> 8 if depth == 16 else v * 255 // maximum for v in rgb)
++    passes = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8),
++              (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)] if interlace else [(0, 0, 1, 1)]
++    raw = bytearray()
++    bpp = max(1, (channels * depth + 7) // 8)
++    for xs, ys, dx, dy in passes:
++        if xs >= width or ys >= height:
++            continue
++        previous = None
++        for y in range(ys, height, dy):
++            samples = [v for x in range(xs, width, dx) for v in pixels[y][x]]
++            if depth == 16:
++                row = b''.join(struct.pack('>H', v) for v in samples)
++            elif depth == 8:
++                row = bytes(samples)
++            else:
++                row = bytearray((len(samples) * depth + 7) // 8)
++                for i, v in enumerate(samples):
++                    row[i * depth // 8] |= v << (8 - depth - i * depth % 8)
++            filtered = bytearray()
++            for i, v in enumerate(row):
++                a = row[i - bpp] if i >= bpp else 0
++                b = previous[i] if previous is not None else 0
++                c = previous[i - bpp] if previous is not None and i >= bpp else 0
++                p = a + b - c
++                paeth = min((a, b, c), key=lambda t: abs(p - t))
++                predictor = (0, a, b, (a + b) // 2, paeth)[filter_type]
++                filtered.append((v - predictor) & 255)
++            raw.append(filter_type)
++            raw.extend(filtered)
++            previous = row
++    header = struct.pack('>IIBBBBB', width, height, depth, color, 0, 0, interlace)
++    encoded = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header)
++    if color == 3:
++        encoded += chunk(b'PLTE', palette[:min(256, maximum + 1) * 3])
++        encoded += chunk(b'tRNS', bytes(range(min(256, maximum + 1))))
++    encoded += chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b'')
++    return encoded, bytes(expected)
++
++
++class PngDecodeTests(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        cls.temp = tempfile.TemporaryDirectory(prefix='ds4-png-test-')
++        cls.addClassCleanup(cls.temp.cleanup)
++        root = Path(__file__).resolve().parents[1]
++        lib = Path(cls.temp.name) / 'image.so'
++        subprocess.run(shlex.split(os.environ.get('CC', 'cc')) +
++                       ['-shared', '-fPIC', '-O2', str(root / 'ds4_image.c'),
++                        '-lm', '-o', str(lib)], check=True)
++        cls.lib = ctypes.CDLL(str(lib))
++        cls.lib.ds4_image_decode_memory.argtypes = [ctypes.POINTER(DecodedImage),
++            ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
++        cls.lib.ds4_image_decode_memory.restype = ctypes.c_int
++        cls.lib.ds4_image_free.argtypes = [ctypes.POINTER(DecodedImage)]
++
++    def decode(self, encoded):
++        image = DecodedImage()
++        error = ctypes.create_string_buffer(256)
++        data = ctypes.create_string_buffer(encoded)
++        try:
++            ok = self.lib.ds4_image_decode_memory(ctypes.byref(image), data,
++                                                 len(encoded), error, len(error))
++            return ok, image.width, image.height, (ctypes.string_at(image.rgb,
++                image.width * image.height * 3) if ok else error.value)
++        finally:
++            self.lib.ds4_image_free(ctypes.byref(image))
++
++    def test_formats_filters_and_small_passes(self):
++        formats = [(0, d) for d in (1, 2, 4, 8, 16)] + [(3, d) for d in (1, 2, 4, 8)]
++        formats += [(c, d) for c in (2, 4, 6) for d in (8, 16)]
++        for color, depth in formats:
++            for interlace in (0, 1):
++                for size in ((1, 1), (1, 9), (9, 1), (3, 5), (17, 13)):
++                    for filter_type in range(5):
++                        with self.subTest(color=color, depth=depth, interlace=interlace,
++                                          size=size, filter=filter_type):
++                            encoded, expected = fixture(*size, depth, color, interlace, filter_type)
++                            self.assertEqual(self.decode(encoded), (1, *size, expected))
++
++    def test_malformed(self):
++        good, _ = fixture(9, 7, 16, 6, 1, 4)
++        bad_crc = bytearray(good)
++        bad_crc[-1] ^= 1
++        for encoded in (good[:-5], bytes(bad_crc)):
++            self.assertEqual(self.decode(encoded)[0], 0)
++        for depth, color, interlace in ((3, 0, 0), (16, 3, 0), (4, 2, 0), (8, 6, 2)):
++            header = struct.pack('>IIBBBBB', 9, 7, depth, color, 0, 0, interlace)
++            encoded = good[:8] + chunk(b'IHDR', header) + good[33:]
++            self.assertEqual(self.decode(encoded)[0], 0)
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/third_party/iris/png.h b/third_party/iris/png.h
+index f82747fcc3a6038b4ee3fa0bde7585c0e6f8a4b3..c2f5b0bcdfaefd74654e5446698a7c16ac2af079 100644
+--- a/third_party/iris/png.h
++++ b/third_party/iris/png.h
+@@ -712,36 +712,35 @@ fail:
+ static int png_abs(int x) { return x < 0 ? -x : x; }
+ 
+ static int png_unfilter_row(uint8_t *row, const uint8_t *prev_row,
+-                            int filter, int width, int channels) {
+-    int bpp = channels;
++                            int filter, size_t row_bytes, int bpp) {
+ 
+     switch (filter) {
+         case 0:  /* None */
+             break;
+         case 1:  /* Sub */
+-            for (int i = bpp; i < width * channels; i++) {
++            for (size_t i = (size_t)bpp; i < row_bytes; i++) {
+                 row[i] = row[i] + row[i - bpp];
+             }
+             break;
+         case 2:  /* Up */
+             if (prev_row) {
+-                for (int i = 0; i < width * channels; i++) {
++                for (size_t i = 0; i < row_bytes; i++) {
+                     row[i] = row[i] + prev_row[i];
+                 }
+             }
+             break;
+         case 3:  /* Average */
+-            for (int i = 0; i < width * channels; i++) {
+-                int a = (i >= bpp) ? row[i - bpp] : 0;
++            for (size_t i = 0; i < row_bytes; i++) {
++                int a = (i >= (size_t)bpp) ? row[i - bpp] : 0;
+                 int b = prev_row ? prev_row[i] : 0;
+                 row[i] = row[i] + (a + b) / 2;
+             }
+             break;
+         case 4:  /* Paeth */
+-            for (int i = 0; i < width * channels; i++) {
+-                int a = (i >= bpp) ? row[i - bpp] : 0;
++            for (size_t i = 0; i < row_bytes; i++) {
++                int a = (i >= (size_t)bpp) ? row[i - bpp] : 0;
+                 int b = prev_row ? prev_row[i] : 0;
+-                int c = (prev_row && i >= bpp) ? prev_row[i - bpp] : 0;
++                int c = (prev_row && i >= (size_t)bpp) ? prev_row[i - bpp] : 0;
+                 int p = a + b - c;
+                 int pa = png_abs(p - a);
+                 int pb = png_abs(p - b);
+@@ -774,7 +773,7 @@ png_image *png_load_mem(const uint8_t *data, size_t len) {
+     if (memcmp(data, expected, 8) != 0) return NULL;
+ 
+     int width = 0, height = 0, color_type = -1, bit_depth = 0;
+-    int source_channels = 0;
++    int source_channels = 0, interlace = 0;
+     int seen_ihdr = 0, seen_idat = 0, seen_iend = 0;
+     uint8_t *idat_data = NULL;
+     size_t idat_len = 0;
+@@ -811,9 +810,10 @@ png_image *png_load_mem(const uint8_t *data, size_t len) {
+             }
+             bit_depth = chunk_data[8];
+             if (chunk_data[10] != 0 || chunk_data[11] != 0 ||
+-                chunk_data[12] != 0) {
++                chunk_data[12] > 1) {
+                 goto fail;
+             }
++            interlace = chunk_data[12];
+             width = (int)parsed_width;
+             height = (int)parsed_height;
+             color_type = chunk_data[9];
+@@ -828,7 +828,9 @@ png_image *png_load_mem(const uint8_t *data, size_t len) {
+             if (color_type == 3) {
+                 if (bit_depth != 1 && bit_depth != 2 &&
+                     bit_depth != 4 && bit_depth != 8) goto fail;
+-            } else if (bit_depth != 8) {
++            } else if (bit_depth != 8 && bit_depth != 16 &&
++                       !(color_type == 0 && (bit_depth == 1 ||
++                         bit_depth == 2 || bit_depth == 4))) {
+                 goto fail;
+             }
+             seen_ihdr = 1;
+@@ -882,64 +884,86 @@ png_image *png_load_mem(const uint8_t *data, size_t len) {
+         default: goto fail;
+     }
+ 
+-    /* Decompress */
+-    size_t row_payload = color_type == 3
+-        ? ((size_t)width * (size_t)bit_depth + 7) / 8
+-        : (size_t)width * (size_t)source_channels;
+-    size_t row_bytes = 1 + row_payload;
+-    if ((size_t)height > SIZE_MAX / row_bytes) goto fail;
+-    size_t raw_len = (size_t)height * row_bytes;
++    /* Adam7 passes use the same filtering and sample unpacking as a plain
++     * image. Each pass starts with no previous row; empty passes have no data. */
++    static const int x_start[7] = {0, 4, 0, 2, 0, 1, 0};
++    static const int y_start[7] = {0, 0, 4, 0, 2, 0, 1};
++    static const int x_step[7] = {8, 8, 4, 4, 2, 2, 1};
++    static const int y_step[7] = {8, 8, 8, 4, 4, 2, 2};
++    int passes = interlace ? 7 : 1;
++    size_t pass_width[7], pass_height[7], row_payload[7];
++    size_t raw_len = 0;
++    int bits_per_pixel = source_channels * bit_depth;
++    int filter_bpp = (bits_per_pixel + 7) / 8;
++    for (int p = 0; p < passes; p++) {
++        int xs = interlace ? x_start[p] : 0;
++        int ys = interlace ? y_start[p] : 0;
++        int dx = interlace ? x_step[p] : 1;
++        int dy = interlace ? y_step[p] : 1;
++        pass_width[p] = width > xs ? (size_t)(width - xs + dx - 1) / dx : 0;
++        pass_height[p] = height > ys ? (size_t)(height - ys + dy - 1) / dy : 0;
++        row_payload[p] = (pass_width[p] * bits_per_pixel + 7) / 8;
++        if (!pass_width[p] || !pass_height[p]) continue;
++        if (pass_height[p] > (SIZE_MAX - raw_len) / (1 + row_payload[p])) goto fail;
++        raw_len += pass_height[p] * (1 + row_payload[p]);
++    }
+     uint8_t *raw = png_inflate_zlib(idat_data, idat_len, raw_len);
+     free(idat_data);
+     idat_data = NULL;
+-
+     if (!raw) return NULL;
+ 
+-    /* Create image and apply filters */
+     png_image *img = png_create(width, height, channels);
+     if (!img) {
+         free(raw);
+         return NULL;
+     }
+ 
+-    uint8_t *prev_row = NULL;
+-
+-    for (int y = 0; y < height; y++) {
+-        uint8_t *row_data = raw + (size_t)y * row_bytes;
+-        int filter = row_data[0];
+-        uint8_t *row = row_data + 1;
+-
+-        int filter_width = color_type == 3 ? (int)row_payload : width;
+-        int filter_channels = color_type == 3 ? 1 : source_channels;
+-        if (!png_unfilter_row(row, prev_row, filter,
+-                              filter_width, filter_channels)) {
+-            png_free(img);
+-            free(raw);
+-            return NULL;
+-        }
+-
+-        uint8_t *dst = img->data + (size_t)y * (size_t)width * (size_t)channels;
+-        if (color_type == 3) {
+-            for (int x = 0; x < width; x++) {
+-                size_t bit = (size_t)x * (size_t)bit_depth;
+-                unsigned shift = 8u - (unsigned)bit_depth -
+-                                 (unsigned)(bit & 7u);
+-                size_t index = (row[bit >> 3] >> shift) &
+-                               ((1u << bit_depth) - 1u);
+-                if (index >= palette_entries) {
+-                    png_free(img);
+-                    free(raw);
+-                    return NULL;
++    size_t offset = 0;
++    for (int p = 0; p < passes; p++) {
++        if (!pass_width[p] || !pass_height[p]) continue;
++        uint8_t *prev_row = NULL;
++        for (size_t y = 0; y < pass_height[p]; y++) {
++            int filter = raw[offset];
++            uint8_t *row = raw + offset + 1;
++            offset += 1 + row_payload[p];
++            if (!png_unfilter_row(row, prev_row, filter, row_payload[p], filter_bpp)) {
++                png_free(img);
++                free(raw);
++                return NULL;
++            }
++            size_t oy = interlace ? y_start[p] + y * y_step[p] : y;
++            if (!interlace && bit_depth == 8 && color_type != 3) {
++                memcpy(img->data + oy * width * channels, row, row_payload[p]);
++                prev_row = row;
++                continue;
++            }
++            for (size_t x = 0; x < pass_width[p]; x++) {
++                size_t ox = interlace ? x_start[p] + x * x_step[p] : x;
++                uint8_t *dst = img->data + (oy * width + ox) * channels;
++                if (color_type == 3 || bit_depth < 8) {
++                    size_t bit = x * bit_depth;
++                    unsigned shift = 8u - (unsigned)bit_depth - (unsigned)(bit & 7u);
++                    unsigned sample = (row[bit >> 3] >> shift) & ((1u << bit_depth) - 1u);
++                    if (color_type == 3) {
++                        if (sample >= palette_entries) {
++                            png_free(img);
++                            free(raw);
++                            return NULL;
++                        }
++                        memcpy(dst, palette + sample * 3, 3);
++                        if (channels == 4) dst[3] = palette_alpha[sample];
++                    } else {
++                        dst[0] = (uint8_t)(sample * 255u / ((1u << bit_depth) - 1u));
++                    }
++                } else {
++                    /* The public image representation is 8-bit. Strip the
++                     * low byte of 16-bit samples after byte-wise unfiltering. */
++                    for (int c = 0; c < channels; c++)
++                        dst[c] = row[(x * channels + c) * (bit_depth / 8)];
+                 }
+-                dst[(size_t)x * channels + 0] = palette[index * 3 + 0];
+-                dst[(size_t)x * channels + 1] = palette[index * 3 + 1];
+-                dst[(size_t)x * channels + 2] = palette[index * 3 + 2];
+-                if (channels == 4) dst[(size_t)x * 4 + 3] = palette_alpha[index];
+             }
+-        } else {
+-            memcpy(dst, row, (size_t)width * (size_t)channels);
++            prev_row = row;
+         }
+-        prev_row = row;
+     }
+ 
+     free(raw);

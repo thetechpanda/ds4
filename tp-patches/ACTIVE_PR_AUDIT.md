@@ -1,0 +1,1151 @@
+# PR status inventory
+
+## 22 December 2026 — Mistral submission branch
+
+All 29 source PRs were open at review. The standalone candidate retains 28.
+Direct KV writing from #1471 is now an Edge-only step. The [commit map](MISTRAL_REVIEW.md)
+links the authors and records the revisions used. The recipe groups the Mistral
+sources in `0000-mistral.patch`. Historical patch names below identify components.
+[#1457](https://github.com/antirez/ds4/pull/1457) is now **partial-local**.
+The branch retains `96566febaa4e`. Head `64154f09c85f` changes workspace
+lifetime and allocation fallback. No new results have been collected on the
+standalone branch. All earlier performance figures refer to their original trees.
+
+## 21 December 2026 — historical Edge recipe
+
+The upstream `main` pin is `dd23541a`. Each PR with a retained Edge-specific
+adaptation has a separate recipe step and commit. The original integration
+bundle was reconstructed from historical source commits and projected onto the
+net diff against upstream: temporary removal and re-addition of upstream code
+is excluded. Every intermediate tree is pinned and the complete source tree
+matches the current Edge source tree exactly. Shared hunks have source
+provenance recorded in `series.json`.
+
+The inventory tracks **73 PRs** (66 open, six closed, one merged), including
+**67 separate PR-derived patches**. The six remaining tracked PRs either have
+no distinct current local implementation or are already upstream. The current
+head column records the observed upstream revision that maintenance will
+check for future movement; a partial-local label does not claim full PR parity.
+
+### Current embedded PRs and historical sources
+
+| PR | GitHub state | Edge integration | Recipe step | Historical source | Current head | Assessment |
+| --- | --- | --- | --- | --- | --- | --- |
+| [#489](https://github.com/antirez/ds4/pull/489) | closed | not-applied | — | `8477b8ca9fa0` | `b72593f1ddc6` | Historical source merge is superseded. Current session transaction architecture is absent; closed PR needs scheduler/cache review if reconsidered. |
+| [#601](https://github.com/antirez/ds4/pull/601) | open | partial-local | `0001.05-pr601-batched-prefill-scheduling.patch` | `8a12a63e1585` | `8a12a63e1585` | PR-derived Edge-only net changes recovered; overlapping local adaptations are recorded in the step. Full PR parity is not established. |
+| [#765](https://github.com/antirez/ds4/pull/765) | closed | partial-local | `0001.44-pr765-eviction-regression.patch` | `6ee3fb53b77d` | `6ee3fb53b77d` | Retained eviction-victim regression test; no claim of full PR integration. |
+| [#827](https://github.com/antirez/ds4/pull/827) | open | merge-local | `0001.42-pr827-idle-prefill-quantum.patch` | `82569b1002ee` | `82569b1002ee` | Historical source adaptation recovered in the named step; observed head unchanged. |
+| [#830](https://github.com/antirez/ds4/pull/830) | open | partial-local | `0001.39-pr830-wide-tile-indexer.patch` | `55b7103746d5` | `55b7103746d5` | PR-derived Edge-only net changes recovered; overlapping local adaptations are recorded in the step. Full PR parity is not established. |
+| [#864](https://github.com/antirez/ds4/pull/864) | open | partial-local | `0001.40-pr864-iq2-moe-prefill.patch` | `482e246a4479` | `482e246a4479` | PR-derived Edge-only net changes recovered; overlapping local adaptations are recorded in the step. Full PR parity is not established. |
+| [#944](https://github.com/antirez/ds4/pull/944) | open | merge-local | `0001.48-pr944-tool-role-images.patch` | `3d301c7115df` | `20a2c50c074f` | Identical PR tree; tool/function image parser retained. |
+| [#971](https://github.com/antirez/ds4/pull/971) | closed | merge-local | `0001.43-pr971-image-history-reduction.patch` | `787364e9e04a` | `787364e9e04a` | Historical source adaptation recovered in the named step; observed head unchanged. |
+| [#976](https://github.com/antirez/ds4/pull/976) | open | merge-local | `0001.16-pr976-webp-imageio.patch` | `f40aedb29cb5` | `f40aedb29cb5` | Historical source adaptation recovered in the named step; observed head unchanged. |
+| [#1000](https://github.com/antirez/ds4/pull/1000) | open | merge-local | `0001.03-pr1000-stop-boundary-rewind.patch` | `1696b15091e9` | `933e3246a041` | Upstream supersedes old stop-rewind commit; Edge uses modern rewind helper and retains zero-image continuation fix. |
+| [#1003](https://github.com/antirez/ds4/pull/1003) | open | merge-local | `0001.41-pr1003-dspark-rewind.patch` | `4e9574b49db0` | `4e9574b49db0` | Historical source adaptation recovered in the named step; observed head unchanged. |
+| [#1008](https://github.com/antirez/ds4/pull/1008) | open | merge-local | `0001.47-pr1008-vision-resize-taps.patch` | `7d14832f4d97` | `7d14832f4d97` | Historical source adaptation recovered in the named step; observed head unchanged. |
+| [#1036](https://github.com/antirez/ds4/pull/1036) | open | not-applied | — | `8164e2841a82` | `815e8fb6194f` | Historical ROCm work overlaps upstream. Current rebased gfx1151 resident expert-prefill path is absent and needs compatibility review. |
+| [#1041](https://github.com/antirez/ds4/pull/1041) | open | partial-local | `0001.38-pr1041-queued-v41-decode.patch` | `fdbf7f27ec07` | `fdbf7f27ec07` | Retained whole-token Engram and logits extension; upstream queued-head implementation also present. Local correction restores separate Engram buffers and streaming command cadence and reports failed stages. |
+| [#1043](https://github.com/antirez/ds4/pull/1043) | open | not-applied | — | `0e48ed8992e8` | `0e48ed8992e8` | The PR default activation is absent. Upstream and Edge retain the same opt-in Q4_K group-6 table. |
+| [#1056](https://github.com/antirez/ds4/pull/1056) | merged | upstream | `0001.24-pr1056-qwen-metal-tuning.patch` | `8d543ecc9560` | `9eb4a12f2534` | PR merged into upstream; separate Edge-only reconciliation extracted from historical local commits. |
+| [#1058](https://github.com/antirez/ds4/pull/1058) | open | merge-local | `0001.26-pr1058-visible-tool-kv-keys.patch` | `e249a613d436` | `889b2c0210c7` | Equivalent rebase; five matched commits. Local whitespace and DSML handling already present. |
+| [#1059](https://github.com/antirez/ds4/pull/1059) | open | merge-local | `0001.10-pr1059-rendered-token-disk-lookup.patch` | `0e4d448b1fd2` | `0e4d448b1fd2` | Retained adaptation previously audited as merge-local; reconstructed net changes preserve the verified Edge tree. |
+| [#1060](https://github.com/antirez/ds4/pull/1060) | open | partial-local | `0001.04-pr1060-radix-topk.patch` | `be6a8ce4c07b` | `be6a8ce4c07b` | Retains the PR regression test and host-compatible upstream radix and staged/fused merge kernels, with the noncausal prefix export restored. Full PR parity is not established. |
+| [#1061](https://github.com/antirez/ds4/pull/1061) | open | partial-local | `0001.06-pr1061-decode-indexer.patch` | `6856a23af3df` | `6856a23af3df` | PR-derived Edge-only net changes recovered; overlapping local adaptations are recorded in the step. Full PR parity is not established. |
+| [#1065](https://github.com/antirez/ds4/pull/1065) | closed | upstream | — | `d186421d96fb` | `d186421d96fb` | GLM inline tool rendering and regression test are already in main. |
+| [#1150](https://github.com/antirez/ds4/pull/1150) | open | partial-local | `0001.20-pr1150-deferred-hc-write.patch` | `04dbebe768ac` | `04dbebe768ac` | PR-derived Edge-only net changes recovered; overlapping local adaptations are recorded in the step. Full PR parity is not established. |
+| [#1153](https://github.com/antirez/ds4/pull/1153) | open | merge-local | `0001.15-pr1153-image-prefix-snapshot.patch` | `ca9df3af2735` | `ca9df3af2735` | Retained adaptation previously audited as merge-local; reconstructed net changes preserve the verified Edge tree. |
+| [#1156](https://github.com/antirez/ds4/pull/1156) | open | merge-local | `0001.52-pr1156-gguf-block-sizes.patch` | `f63ae1d8b691` | `f63ae1d8b691` | Historical source adaptation recovered in the named step; observed head unchanged. |
+| [#1163](https://github.com/antirez/ds4/pull/1163) | open | merge-local | `0001.45-pr1163-tool-parse-recovery.patch` | `115ec4310894` | `115ec4310894` | Historical source adaptation recovered in the named step; observed head unchanged. |
+| [#1169](https://github.com/antirez/ds4/pull/1169) | open | merge-local | `0001.29-pr1169-exact-tool-replay.patch` | `83b3e88ab81b` | `83b3e88ab81b` | Retained production and test integration of exact tool replay, including checkpoint log fix. |
+| [#1170](https://github.com/antirez/ds4/pull/1170) | open | merge-local | `0001.19-pr1170-protect-disk-checkpoint.patch` | `80db39cb9583` | `80db39cb9583` | Retained net checkpoint protection range including grace removal and tests. |
+| [#1175](https://github.com/antirez/ds4/pull/1175) | open | merge-local | `0001.13-pr1175-rewritten-history.patch` | `4e113c7a742b` | `4e113c7a742b` | Retained adaptation previously audited as merge-local; reconstructed net changes preserve the verified Edge tree. |
+| [#1177](https://github.com/antirez/ds4/pull/1177) | open | merge-local | `0001.49-pr1177-glm-bf16-router.patch` | `71268a1e988b` | `71268a1e988b` | Retained adaptation previously audited as merge-local; reconstructed net changes preserve the verified Edge tree. |
+| [#1184](https://github.com/antirez/ds4/pull/1184) | closed | not-applied | — | `2c0d1efc96ff` | `62ba62c30675` | Current M4-specific defaults and helper are absent from both trees; common pre-M5 tuning is upstream. Closed historical branch. |
+| [#1185](https://github.com/antirez/ds4/pull/1185) | open | not-applied | — | `777f4e30624e` | `777f4e30624e` | Held sampled token and exact depth-three MTP are absent. Common precursor is upstream; exact sampling still forces depth two. |
+| [#1200](https://github.com/antirez/ds4/pull/1200) | open | merge-local | `0001.27-pr1200-bounded-prompt-checkpoints.patch` | `06d48c0dcff4` | `06d48c0dcff4` | Retained adaptation previously audited as merge-local; reconstructed net changes preserve the verified Edge tree. |
+| [#1206](https://github.com/antirez/ds4/pull/1206) | open | merge-local | `0001.14-pr1206-responses-final-cache.patch` | `c7a0d8aac82a` | `c7a0d8aac82a` | Retained adaptation previously audited as merge-local; reconstructed net changes preserve the verified Edge tree. |
+| [#1212](https://github.com/antirez/ds4/pull/1212) | open | merge-local | `0001.50-pr1212-qwen-tool-turn-keys.patch` | `a05decc495c8` | `5cc8f274762a` | Historical source head differs from equivalent reviewed current head; local recorder and regression coverage retained. |
+| [#1219](https://github.com/antirez/ds4/pull/1219) | open | merge-local | `0001.01-pr1219-linear-tokenizer.patch` | `b3f552f7c41e` | `b3f552f7c41e` | Edge-only BPE merge heap, detokenizer, span API and tests extracted as one coupled adaptation. |
+| [#1221](https://github.com/antirez/ds4/pull/1221) | open | merge-local | `0001.46-pr1221-image-memory-text-tier.patch` | `2b720e8f996b` | `4b34fc0df8ac` | Identical stable patch ID; only commit metadata changed. |
+| [#1278](https://github.com/antirez/ds4/pull/1278) | open | partial-local | `0009-add-vision-batch-client.patch` | `deb67646769e` | `deb67646769e` | PR-derived Edge-only net changes recovered; overlapping local adaptations are recorded in the step. Full PR parity is not established. |
+| [#1284](https://github.com/antirez/ds4/pull/1284) | open | partial-local | `0001.02-pr1284-literal-chat-markers.patch` | `138cb394cbba` | `138cb394cbba` | PR-derived Edge-only net changes recovered; overlapping local adaptations are recorded in the step. Full PR parity is not established. |
+| [#1286](https://github.com/antirez/ds4/pull/1286) | open | merge-local | `0001.51-pr1286-q8-decode-rows.patch` | `ecfa7a1e060e` | `ecfa7a1e060e` | Retained adaptation previously audited as merge-local; reconstructed net changes preserve the verified Edge tree. |
+| [#1312](https://github.com/antirez/ds4/pull/1312) | closed | partial-local | `0006-integrate-pr1312-ci-gate.patch` | `c8a953899fea` | `c8a953899fea` | PR-derived Edge-only net changes recovered; overlapping local adaptations are recorded in the step. Full PR parity is not established. |
+| [#1322](https://github.com/antirez/ds4/pull/1322) | open | merge-local | `0003-integrate-pr1322-image-disk-kv.patch` | `15b721628e9c` | `15b721628e9c` | Retained adaptation previously audited as merge-local; reconstructed net changes preserve the verified Edge tree. |
+| [#1323](https://github.com/antirez/ds4/pull/1323) | open | merge-local | `0004-integrate-pr1323-cold-anchor.patch` | `78ec082e4b57` | `78ec082e4b57` | Retained adaptation previously audited as merge-local; reconstructed net changes preserve the verified Edge tree. |
+| [#1328](https://github.com/antirez/ds4/pull/1328) | open | merge-local | `0002-integrate-pr1328-streaming-overlap.patch` | `2d48e3b7e165` | `2d48e3b7e165` | Historical source adaptation recovered in the named step; observed head unchanged. |
+| [#1343](https://github.com/antirez/ds4/pull/1343) | open | merge-local | `0011-integrate-pr1343-image-disk-kv.patch` | `fffc283ef093` | `fffc283ef093` | Retained adaptation previously audited as merge-local; reconstructed net changes preserve the verified Edge tree. |
+| [#1438](https://github.com/antirez/ds4/pull/1438) | open | merge-local | `0030-pr1438-mistral-metal-decode.patch` | `45e10d63c4f5` | `45e10d63c4f5` | Full pinned PR diff integrated. Native session integration adapted where needed. Included in resident Nano stack validation. |
+| [#1444](https://github.com/antirez/ds4/pull/1444) | open | merge-local | `0031-pr1444-mistral-dsa-long-context.patch` | `e43a903f5e86` | `e43a903f5e86` | Updated selector limit: M5 Ultra through 64 rows, M5 Max remains 16. M5 Max exact 63/64/65-row selector/cutoff fixture passed; Ultra performance unmeasured. |
+| [#1453](https://github.com/antirez/ds4/pull/1453) | open | merge-local | `0032-pr1453-mistral-paired-attention.patch` | `78b9adf02340` | `78b9adf02340` | Full pinned PR diff integrated. Native session integration adapted where needed. Included in resident Nano stack validation. |
+| [#1435](https://github.com/antirez/ds4/pull/1435) | open | merge-local | `0033-pr1435-mistral-prefill-kernels.patch` | `ad22d167b29c` | `ad22d167b29c` | Full pinned PR diff integrated. Native session integration adapted where needed. Included in resident Nano stack validation. |
+| [#1454](https://github.com/antirez/ds4/pull/1454) | open | merge-local | `0043-pr1454-mistral-sparse-expert-up.patch` | `3cbfcf0b81cf` | `3cbfcf0b81cf` | Optional sparse expert map, including native two-row target dispatch. See Mistral performance ledger. |
+| [#1468](https://github.com/antirez/ds4/pull/1468) | open | merge-local | `0044-pr1468-mistral-value-index-key-projection.patch` | `143256846b4b` | `143256846b4b` | Current head pairing integrated; earlier dense-prefix overlap owned by #1438. See Mistral performance ledger. |
+| [#1466](https://github.com/antirez/ds4/pull/1466) | open | merge-local | `0045-pr1466-mistral-dsa-scratch-tiles.patch` | `d45a66a04731` | `d45a66a04731` | Shared mixer/indexer FFN scratch with CPU layout/estimator fixture; Nano DSA logits byte-identical and GPU state passed. 12cc A/B PP −2.48% within variation, reverse mixed active TG +4.9%, E2E +4.5%, zero errors. |
+| [#1426](https://github.com/antirez/ds4/pull/1426) | open | merge-local | `0046-pr1426-mistral-concurrent-decode-and-ssd-router.patch` | `a5a14917f363` | `a5a14917f363` | Concurrent small-row sections, SSD router overlap and snapshot sizing. See Mistral performance ledger. |
+| [#1447](https://github.com/antirez/ds4/pull/1447) | open | merge-local | `0047-pr1447-mistral-concurrent-shared-routed-experts.patch` | `d50eae0dc689` | `d50eae0dc689` | Incremental shared/routed concurrency stacked on #1426. See Mistral performance ledger. |
+| [#1457](https://github.com/antirez/ds4/pull/1457) | open | merge-local | `0048-pr1457-mistral-ssd-paired-prefill.patch` | `96566febaa4e` | `96566febaa4e` | Opt-in SSD paired-prefill expert retention and read-ahead. See Mistral performance ledger. |
+| [#1443](https://github.com/antirez/ds4/pull/1443) | open | merge-local | `0049-pr1443-mistral-f16-kv-cache.patch` | `573c36fcd795` | `573c36fcd795` | Typed Metal target/predictor cache and F32 snapshot compatibility; paired with #1475. See Mistral performance ledger. |
+| [#1470](https://github.com/antirez/ds4/pull/1470) | open | merge-local | `0054-pr1470-mistral-quality-split-attention.patch` | `c09f8d26d27e` | `c09f8d26d27e` | Adapted to typed paired-head attention and synchronized scratch reuse; exact quality fixture passed. |
+| [#1471](https://github.com/antirez/ds4/pull/1471) | open | merge-local | `0056-pr1471-direct-kv-checkpoint.patch` | `2ead80184370` | `2ead80184370` | Single-write checkpoint with local eviction and trailer handling. Actual 64K checkpoint latency improved. |
+| [#1430](https://github.com/antirez/ds4/pull/1430) | open | merge-local | `0059-pr1430-mistral-vision-metal-projector.patch` | `8c9ce845e2cf` | `8c9ce845e2cf` | Metal vision projector and layer batching; actual image speed measured. |
+| [#1464](https://github.com/antirez/ds4/pull/1464) | open | merge-local | `0060-pr1464-mistral-vision-grouped-attention.patch` | `b92663016f57` | `b92663016f57` | Four-query attention tile sharing; exact reference test. |
+| [#1463](https://github.com/antirez/ds4/pull/1463) | open | merge-local | `0061-pr1463-mistral-vision-attention-test.patch` | `7cd76fb8ff1c` | `7cd76fb8ff1c` | Direct CPU-reference attention regression including group boundary and tails. |
+| [#1440](https://github.com/antirez/ds4/pull/1440) | open | merge-local | `0062-pr1440-bf16-f32-activation-tiles.patch` | `fa09c824eb73` | `fa09c824eb73` | F32 BF16 activation staging corrects pre-existing encoder precision/overflow; actual Nano CPU parity. |
+| [#1434](https://github.com/antirez/ds4/pull/1434) | open | merge-local | `0063-pr1434-mistral-mtp-logit-coherency.patch` | `e3103b296b46` | `e3103b296b46` | Committed MTP logit materialization; GPU state and ignore-EOS parity pass. |
+| [#1477](https://github.com/antirez/ds4/pull/1477) | open | merge-local | `0065-pr1477-mistral-visible-tool-continuation.patch` | `661e6c7c1313` | `661e6c7c1313` | Visible-only tool-turn KV key, adapted to retained EOS in 0053; actual 47K continuation validated. |
+| [#1439](https://github.com/antirez/ds4/pull/1439) | open | merge-local | `0066-pr1439-mistral-finite-router-activation.patch` | `751737e51eab` | `751737e51eab` | Finite expert activation and stable router with one-pass adaptation; extreme/nonfinite GPU parity and model throughput pass. |
+| [#1456](https://github.com/antirez/ds4/pull/1456) | open | merge-local | `0067-pr1456-mistral-verified-history-drafts.patch` | `50a1764680dc` | `50a1764680dc` | Opt-in greedy Metal lookup with verified native batch integration and exact repeated-edit results. |
+| [#1429](https://github.com/antirez/ds4/pull/1429) | open | partial-local | `0068-pr1429-mistral-scalar-checkpoint-frontiers.patch` | `4221456af38c` | `4221456af38c` | Scalar checkpoint frontier adaptation, native/SSD/vision retained; see actual interruption ledger. |
+| [#1446](https://github.com/antirez/ds4/pull/1446) | open | merge-local | `0069-pr1446-mistral-image-tool-retry.patch` | `f98b224c98e9` | `f98b224c98e9` | Direct multimodal buffered invalid-tool retry; real Nano A/B passed. |
+| [#1452](https://github.com/antirez/ds4/pull/1452) | open | merge-local | `0070-pr1452-mistral-vision-area-preprocessing.patch` | `688d7c17fd0c` | `688d7c17fd0c` | Reference area/grid preprocessing, Mistral-only cache identity version, actual Nano validation. |
+| [#1472](https://github.com/antirez/ds4/pull/1472) | open | merge-local | `0071-pr1472-mistral-no-think-closure.patch` | `8ca3aaa70d0a` | `8ca3aaa70d0a` | Closed no-think prompt/history/retry blocks, exact retained-EOS fixture and actual Nano no-think A/B. |
+| [#1437](https://github.com/antirez/ds4/pull/1437) | open | merge-local | `0072-pr1437-mistral-streamed-tool-retry.patch` | `0b674f4d81de` | `0b674f4d81de` | Recover withheld invalid Mistral SSE tool calls; actual multimodal retry passed. |
+| [#1431](https://github.com/antirez/ds4/pull/1431) | open | partial-local | `0073-pr1431-mistral-sampled-control-offsets.patch` | `d0ac9dae59a1` | `d0ac9dae59a1` | Scoped sampled atomic server parser and quoted argument boundaries; deferred unrelated renderer/agent changes. |
+| [#1475](https://github.com/antirez/ds4/pull/1475) | open | merge-local | `0050-pr1475-mistral-f16-quad-attention.patch` | `2beadec21d69` | `2beadec21d69` | Incremental typed quad compatibility for #1443 and #1435. See Mistral performance ledger. |
+| [#1465](https://github.com/antirez/ds4/pull/1465) | open | partial-local | `0051-pr1465-mistral-progressive-kv-allocation.patch` | `8d096bde1870` | `8d096bde1870` | Requested progressive allocation and growth boundary coverage retained; unrelated competing kernels deferred. See Mistral performance ledger. |
+
+### Head changes needing review
+
+- #1036 is open and its rebased ROCm path is absent from Edge and main.
+  Evaluate the gfx1151 prefill delta separately.
+- #489 is closed and its newer session transaction architecture is absent.
+  Reconsider only with a scheduler and cache compatibility review.
+- #1184 is closed; remaining M4-specific defaults are absent. The old source
+  object is unavailable, so the new revision cannot be compared directly.
+- #1058, #1000, #944, #1221 and #1212 have equivalent reviewed head changes;
+  their retained adaptations are represented by their own commits.
+- #1043 and #1185 remain open but their distinguishing defaults and held-token
+  exact-MTP changes are absent from the current source. They are candidates,
+  not pending updates to embedded patches.
+
+### 21 December 2026 rolling-week Mistral performance review
+
+This review covers 20 open PRs, including the subsequently added SSD prefill PR #1457. GitHub's
+open-PR API and fetched heads were checked on 21 December. The API reported
+#1465 as non-draft; the author subsequently marked it ready. Main remains `dd23541a`.
+The original 19 PRs' complete base-to-head diffs were checked independently against Edge
+`6bf27de5` using `git apply --check` and reverse-check; none of the full diffs
+was already present. Forward application alone does not establish compatibility
+with the locally implemented Mistral native batch evaluator or other PRs.
+See the Mistral performance ledger for measurements and dependencies.
+
+| PR | GitHub | Integration | Observed head | Applies independently | Scope |
+| --- | --- | --- | --- | --- | --- |
+| [#1426](https://github.com/antirez/ds4/pull/1426) | open | merge-local | `a5a14917f363` | yes | Concurrent decode dispatches, SSD overlap and snapshot sizing |
+| [#1429](https://github.com/antirez/ds4/pull/1429) | open | partial-local | `4221456af38c` | adapted | Continued scalar disk checkpoint restore and cancellation (0068) |
+| [#1432](https://github.com/antirez/ds4/pull/1432) | open | not-applied | `42466df41cb9` | no | Avoid speculative stop-token rewind; existing 0053/0065 covered, forced CPU/Metal tests passed |
+| [#1433](https://github.com/antirez/ds4/pull/1433) | open | not-applied | `d3b21a595c8f` | no | Visible-prefix continuation separator |
+| [#1434](https://github.com/antirez/ds4/pull/1434) | open | merge-local | `e3103b296b46` | adapted | Materialize logits after greedy GPU inference |
+| [#1435](https://github.com/antirez/ds4/pull/1435) | open | merge-local | `ad22d167b29c` | yes | Prefill expert, attention and router kernels |
+| [#1438](https://github.com/antirez/ds4/pull/1438) | open | merge-local | `45e10d63c4f5` | yes | Residual and GDP dispatch optimization |
+| [#1443](https://github.com/antirez/ds4/pull/1443) | open | merge-local | `573c36fcd795` | yes | F16 Metal attention and indexer caches |
+| [#1444](https://github.com/antirez/ds4/pull/1444) | open | merge-local | `e43a903f5e86` | adapted | Long-context DSA scoring; Ultra split selector through 64 rows, Max cutoff remains 16 |
+| [#1447](https://github.com/antirez/ds4/pull/1447) | open | merge-local | `d50eae0dc689` | yes | Concurrent shared/routed FFN; stacked on #1426 |
+| [#1453](https://github.com/antirez/ds4/pull/1453) | open | merge-local | `78b9adf02340` | yes | Paired-head split attention |
+| [#1454](https://github.com/antirez/ds4/pull/1454) | open | merge-local | `3cbfcf0b81cf` | yes | Optional zero-weight expert row pruning |
+| [#1456](https://github.com/antirez/ds4/pull/1456) | open | merge-local | `50a1764680dc` | adapted | Verified history-based greedy draft |
+| [#1457](https://github.com/antirez/ds4/pull/1457) | open | merge-local | `96566febaa4e` | adapted | SSD expert reuse across paired prefill chunks |
+| [#1465](https://github.com/antirez/ds4/pull/1465) | open | partial-local | `8d096bde1870` | yes | Expert kernels, DSA and on-demand KV growth |
+| [#1466](https://github.com/antirez/ds4/pull/1466) | open | merge-local | `d45a66a04731` | adapted | Larger DSA tiles and shared mixer/indexer FFN scratch |
+| [#1468](https://github.com/antirez/ds4/pull/1468) | open | merge-local | `143256846b4b` | adapted | Pair value/index-key projections; earlier dense-prefix change overlaps #1438 |
+| [#1470](https://github.com/antirez/ds4/pull/1470) | open | merge-local | `c09f8d26d27e` | adapted | Quality-mode verification parity |
+| [#1471](https://github.com/antirez/ds4/pull/1471) | open | merge-local | `2ead80184370` | adapted | Single-write cache checkpoints |
+| [#1430](https://github.com/antirez/ds4/pull/1430) | open | merge-local | `8c9ce845e2cf` | adapted | Metal vision projector and layer batching; actual image speed measured. |
+| [#1464](https://github.com/antirez/ds4/pull/1464) | open | merge-local | `b92663016f57` | adapted | Four-query attention tile sharing; exact reference test. |
+| [#1463](https://github.com/antirez/ds4/pull/1463) | open | merge-local | `7cd76fb8ff1c` | adapted | Direct CPU-reference attention regression including group boundary and tails. |
+| [#1440](https://github.com/antirez/ds4/pull/1440) | open | merge-local | `fa09c824eb73` | adapted | F32 BF16 activation staging corrects pre-existing encoder precision/overflow; actual Nano CPU parity. |
+| [#1475](https://github.com/antirez/ds4/pull/1475) | open | merge-local | `2beadec21d69` | yes | F16-aware quad prefill; stacked on #1435 and #1443 |
+| [#1477](https://github.com/antirez/ds4/pull/1477) | open | merge-local | `661e6c7c1313` | adapted | Visible-only tool-turn KV reuse; stacked on #1433 |
+
+## 9 December 2026 Edge update
+
+`update-807d81ac` integrates upstream `807d81ac` into Edge from `1d024d40`.
+Upstream updated Qwen4 n-gram reads, sampled MTP, and Metal, CUDA and ROCm
+kernels. It also closes imported Qwen assistant turns once and exposes the
+`--perplexity-file` scorer.
+[Upstream changes](https://github.com/antirez/ds4/compare/83356ca9...807d81ac)
+
+| Steps | Replay decision |
+| --- | --- |
+| 0001 | Kept both the upstream prompt-prefix and local tokenizer fixture build dependencies, plus upstream ROCm grouped-attention parity and Edge's Metal attention-path coverage. The MTP prefill reference now passes the Edge MoE helper its non-deferred mode. |
+| 0002 | Reapplied the same pinned #1328 range unmodified. Its resulting tree matched the three-way replay. |
+| 0003–0019 | Replayed all remaining fixes and features in order, including V4.1 decode, Metal shader repairs, native embeddings, vision and KV reuse, prompt ordering, scheduler and dashboard. |
+
+All five tracked PR head pins match the fetched refs. The table below records
+the 8 December GitHub status snapshot. The retained fix mappings remain in
+[LOCAL_FIXES.md](LOCAL_FIXES.md).
+
+The rebuilt source matched the reviewed Edge tree. The model-free maintenance,
+Qwen n-gram and MTP policy, prompt-prefix, and CLI checks passed. The Qwen
+Metal kernel and synthetic SSD expert and reuse tests passed on the M5 Max.
+The MTP prefill test built successfully. Full-model parity and throughput, CUDA
+and ROCm, and distributed runtime checks remain unverified.
+
+## 8 December 2026 Edge rebase
+
+Edge was rebased from `25af7254` onto upstream `83356ca9`. The base includes
+Qwen4-35B-A3B (`279e37a4`), Qwen Metal n-gram overlap (`94d3cb0a`), and V4.1
+SSD read-ahead and shared-expert overlap (`a6463583`, `3df94e10`).
+[Upstream changes](https://github.com/antirez/ds4/compare/b3f50180...83356ca9)
+
+| PR | GitHub state | Edge integration | Audited head |
+| --- | --- | --- | --- |
+| [#1328](https://github.com/antirez/ds4/pull/1328) | Open | merge-local. Full range, including returning SSD expert reservations on failure and waiting for command completion before retiring cache marks. | `2d48e3b7e165` |
+| [#1322](https://github.com/antirez/ds4/pull/1322) | Open | merge-local. Retained pre-image text checkpoint fallback. | `15b721628e9c` |
+| [#1323](https://github.com/antirez/ds4/pull/1323) | Open | merge-local. Retained last-user cold-store anchor. | `78ec082e4b57` |
+| [#1312](https://github.com/antirez/ds4/pull/1312) | Closed without merge | partial-local. Kept the local gate with the latest model-free policy and compact-dispatch checks. The PR's Metal runtime checks remain separate. | `c8a953899fea` |
+| [#1343](https://github.com/antirez/ds4/pull/1343) | Open | merge-local. Retained image-conditioned disk checkpoints and image identity checks. | `fffc283ef093` |
+
+| Step | Rebase decision |
+| --- | --- |
+| 0001 | Retained the experimental bundle and local fixes. Kept upstream's token-ID-ranked Qwen4 tokenizer and the existing merge-table tokenizer. Retired redundant Qwen MTP boundary calls and tail copies, plus two kernel tests that were byte-identical to upstream's. |
+| 0002 | Advanced #1328 to the current head. |
+| 0003–0004 | Kept pre-image text reuse and last-user anchoring. Their fallbacks still apply when a full image checkpoint is unavailable. |
+| 0005 | Retained queued V4.1 decode and logits alongside upstream's SSD-specific overlap. |
+| 0006 | Kept the existing model-free gate and added tokenizer, KV, and policy coverage. |
+| 0007 | Kept the Metal shader repairs and restored the upstream IQ2_XXS projection used by the merged runtime. |
+| 0008–0009 | Retained native embeddings and the vision batch client. The client is now tracked on Edge. |
+| 0010–0012 | Retained the scheduler, image-conditioned checkpoints, and preference for deeper text checkpoints. |
+| 0013–0014 | Kept stable tool sorting and ordered system/developer turns. Updated the Qwen4-35B renderer to preserve literal chat markers and append a live tool tail after the existing end token. |
+| 0015–0018 | Kept prefill rotation, caps and defaults, exclusive scheduling and request logging, and the performance dashboard. |
+| 0019 | Added the tracked Edge documentation and ignore entries to the recipe and matched the vision client's executable bit. |
+
+The model-free server, tokenizer, session-state, KV, and Qwen policy checks
+passed during the rebase. The Metal SSD fixture exposed an IQ2_XXS
+shader export that the previous Edge tree also lacked. Step 0007 restores
+the upstream shader with Edge's slot mapping. The shader repair has no
+runtime result. No new performance figures were collected.
+
+## 2 December 2026 image KV integration
+
+[PR #1343](https://github.com/antirez/ds4/pull/1343) is **open** on GitHub at
+`fffc283ef0931743c2b35b0bd268f10a869c2ecb` and **merge-local** in recipe step 0011.
+The adaptation checks disk image checkpoints ahead of the local text
+snapshot, preserves scheduled model access and validates image identities
+before loading. It also handles Qwen vision wrappers and lifts the live
+text matcher's 16-image cap to the server's existing image limit.
+
+The PR reports a GLM Metal restart replay with 3,625 of 3,639 tokens
+reused. Local model-free tests cover image identity round trips, different
+images, marker stability, and partial image boundaries. Swift/Qwen restart
+timing remains unmeasured locally.
+
+## 24 November 2026 targeted follow-up
+
+Reviewed the current Qwen/vision leads and the new Qwen decode profiling issue.
+The local checkout remains pinned to `origin/main` at
+`b3f50180ec2c7324892be1f50bc83555ccb8d5e7`; a network `git ls-remote` check
+could not resolve GitHub, so a newer upstream main SHA could not be confirmed.
+The GitHub pages still show #1343, #1344 and #1345 open. No recipe code or pins
+were changed, and no tests or builds were run.
+
+- [#1343](https://github.com/antirez/ds4/pull/1343) is the strongest new
+  ds4-vision candidate. Its M5 Max GLM vision run reports 2,540–3,632 of about
+  3,600 prompt tokens reused after restart, with answers matching the right
+  images. This is a concrete repeated-prefill reduction, but Qwen, DeepSeek
+  vision and TP are explicitly untested. Its image-identity disk format and
+  live-cache changes overlap local #1322/#1323 adaptations and the local
+  multimodal safeguards; adapt and review those interactions before importing.
+- [#1344](https://github.com/antirez/ds4/pull/1344) addresses the Qwen image
+  LRU limit, but its 123.3 s → 0.4 s example changes `--ctx` from 32768 to
+  393216 and was run in a fork containing #1343 too. The cache budget reaches
+  6.2 GiB in that example. That result does not isolate #1344 or justify the
+  memory cost as a default; defer pending same-context measurements and a
+  bounded policy.
+- [Issue #1365](https://github.com/antirez/ds4/issues/1365) adds an M5 Max
+  Qwen3.8 per-kernel decode profile, but no implementation patch. The issue
+  estimates limited bandwidth headroom, finds dense GEMVs near bandwidth
+  saturation, and reports forced MTP depth 3 slower than auto at temperature
+  1. The n-gram proposal remains simulation-only; no new code candidate.
+- [#1345](https://github.com/antirez/ds4/pull/1345) targets V4.1 resumable
+  prefill checkpoints rather than Qwen or vision. Its cache-reuse opportunity
+  is plausible but it is not a kernel-performance result; defer from this
+  focused pass.
+
+Next candidate to revisit: #1343, after reconciling its checkpoint identity
+format with the local image-cache adaptations. #1344 is not ready for import.
+
+## 23 November 2026 targeted follow-up
+
+Checked current GitHub pages for the highest-value Qwen Metal and vision
+candidates, then rebuilt the active eight-step recipe offline to inspect the
+actual target tree (`797c6029f85b90ce06241571db74082ce92138cd`). This is a
+targeted update to the 19 November inventory, not a refresh of every PR head.
+
+The user's `git fetch -a -p` pruned several `origin/pr/*` topic branches, but
+`origin/main` stayed at `b3f50180ec2c7324892be1f50bc83555ccb8d5e7`. Topic-branch
+deletion is not PR closure: GitHub still lists #1154, #1175, #1278, #1286,
+#1322, #1323 and #1328 as open. #1056 and #1147 are merged. No upstream rebase
+is indicated by this fetch.
+
+| PR / issue | GitHub now | Local state and decision |
+| --- | --- | --- |
+| [#1184](https://github.com/antirez/ds4/pull/1184) | **closed 19 November, withdrawn by author; not merged** | Selective M4 Qwen gates are already present in the active recipe tree (including MXFP4 specialization, Q4_K decode dispatch, HC reuse and MoE tile policies), but the current tree has since diverged and also includes newer M6/legacy tuning. The remaining PR hunks do not apply cleanly; do not replay the withdrawn three-commit head over them. Keep #1184 as partially represented and revisit the remaining M4 gates with runtime validation on M4. Independent M5 testing was flat. Performance evidence below. |
+| [#1343](https://github.com/antirez/ds4/pull/1343) | **open** | Still absent as a full image-identity disk-cache path. The local #1322 adaptation only enables cache use for image requests; it does not persist/reload image-conditioned checkpoints. PR evidence shows thousands of prompt tokens reused after restart, a request-latency opportunity rather than a kernel-throughput result. Reconcile image identity, nonce normalization and local cache safeguards before importing. |
+| [#1344](https://github.com/antirez/ds4/pull/1344) | **open** | Still absent. Addresses Qwen/GLM vision re-encoding after the current small RAM cache evicts conversation images. The PR's very large cache budget is ctx-dependent (576 MiB at default context, 1.6 GiB at 100K in its example); reported latency also changes context between A/B, so size and speed benefit are not isolated. Require same-context A/B plus memory-pressure and multi-session checks. |
+| [#1278](https://github.com/antirez/ds4/pull/1278) | **open; its `origin/pr/1278` branch was pruned** | **partial-local:** added an image-only batch client as recipe step 9. It omits #1276 per-image budget fields and #1277 video handling to match the current server parser; its 1024-token/image estimate only sizes request packs. The persistent disk cache remains absent. Performance evidence below. |
+| [issue #1365](https://github.com/antirez/ds4/issues/1365) | **open issue, not a PR** | New M5 Max Qwen3.8 decode profiling, not an available patch. Forced MTP depth 3 is −2.5% at temperature 1, while auto is +5% on a small synthetic sample. Concurrent weight prefetch tested negative. Treat n-gram speculation as a +5–10% simulation estimate only; the author has not proposed code. Performance evidence below. |
+
+### Performance follow-up
+
+- [#1184](https://github.com/antirez/ds4/pull/1184) — **closed / M4-only candidate**;
+  PR-reported M4 Max mean across 2K–64K: Qwen Q4 decode +9.9% and prefill
+  +9.1%; Qwen Q2 decode +7.3% and prefill +10.8%; V4 Flash 0731 decode
+  +2.7%. The withdrawn series is not a clean local import; hardware validation
+  on M4 is still needed. An independent M5 Qwen run measured −0.09%, within
+  noise, so do not generalize the gain beyond M4.
+- [#1278](https://github.com/antirez/ds4/pull/1278) — **open / partial-local**;
+  PR-reported image workflow: about 40 s/image with one image per request
+  versus 2.7 s/image with 24 images per request (about 15× higher per-image
+  throughput). Model, hardware and quantization were not specified in this
+  result. It measures request batching, not the persistent image-cache code;
+  reproduce on the target vision model and compare output quality before
+  treating the rate as expected locally.
+- [issue #1365](https://github.com/antirez/ds4/issues/1365) — **open issue,
+  profiling only**; M5 Max, third-party mixed Q8/Q4 Qwen3.8 quant, 1K context.
+  At temp 1, auto MTP reports +5% and forced depth 3 −2.5% over no MTP from
+  four synthetic prompts (pooled n=14). The proposed n-gram drafter's +5–10%
+  is simulation-only; no patch or real implementation benchmark exists.
+
+The image-only #1278 batch client is now the final recipe step; the disk-cache
+engine changes remain unimported. No engine files were changed. The remaining
+performance candidate is reconciling #1184 Qwen M4 gates that are not yet represented;
+several are already present in the recipe tree, while the remaining hunks conflict
+with newer tuning. Revisit with M4 runtime validation. Keep the #1278 batch-client throughput claim separate from the
+persistent-cache benefit. #1343 is a correctness-backed repeated-request/restart
+latency opportunity; #1344 needs controlled memory and same-context timing
+before adoption. The user's fetch confirms the pinned `origin/main`; no tests
+or builds were run for this import while the engine is running.
+
+## 19 November 2026 live review
+
+Reviewed GitHub metadata, PR bodies, file diffs and available comments on
+19 November 2026 (Australia/Sydney). Upstream `main` remains
+`b3f50180ec2c7324892be1f50bc83555ccb8d5e7`, identical to the active recipe base:
+**no upstream rebase is needed**. This review changes documentation only; no
+candidate was imported, no recipe pin changed and no upstream PR state changed.
+
+Coverage: all 16 distinct PR heads explicitly pinned by the active and
+31 October recipes, plus the three additional locally integrated/partially
+integrated PRs in the status inventory (#1153, #1185, #1284). The 100 most recently
+updated PRs cover the period since the 9 November recipe base audit; relevant
+new correctness and optimization candidates were inspected separately. This is
+not a claim to have reviewed every historical unintegrated PR or every old PR
+comment. Current GitHub state is separate from local code presence. Earlier
+sections below remain dated historical snapshots.
+
+### Previously integrated PR head checks
+
+| PR | GitHub now | Local integration now | Head / assessment |
+| --- | --- | --- | --- |
+| [#1328](https://github.com/antirez/ds4/pull/1328) | open | **partial-local** | Pinned `fcbd38ff2f10`; current `2d48e3b7e165`. One missing commit: return failed-load reservations across ordinary and handshake paths, wait for actual command-buffer completion before retiring in-flight marks, detect lost slots and fall back safely. Recommend updating after resolving the baseline shader-test failure. Performance: ledger below. |
+| [#1312](https://github.com/antirez/ds4/pull/1312) | closed, not merged | **partial-local** | Pinned `eb2e95548a13`; current `c8a953899fea`. Closed voluntarily on 15 November, not rejected on a demonstrated defect. Latest gate adds Linux/Qwen memory and MTP/device-policy tests, eight Metal tests and compact-dispatch scanning. Retain the local gate; adapt useful coverage additions. |
+| [#1212](https://github.com/antirez/ds4/pull/1212) | open | **merge-local** | Old `a05decc495c8`; current `5cc8f274762a`. Rebased onto current main, same functional fix, standalone fixture replaced by in-server tests. Local generalized recorder already sets `token_text_disk_key = qwen_chat_replays_reasoning && !visible_continuation`. No new production fix to import; optional test refresh. |
+| [#1056](https://github.com/antirez/ds4/pull/1056) | merged 3 November | **upstream** | Old tracked `8d543ecc9560`; current `9eb4a12f2534` is an ancestor of current main (GitHub compare: behind 74, ahead 0, no file diff). Do not import its 153-commit old-to-new comparison: that includes upstream history. Local reconciliations remain relevant. Performance: ledger below. |
+| [#1147](https://github.com/antirez/ds4/pull/1147) | merged 3 November | **upstream** | Head unchanged `7172b249a8bb`; no PR-head update. |
+| [#1059](https://github.com/antirez/ds4/pull/1059) | open | **merge-local** | Unchanged `0e4d448b1fd2`. |
+| [#1153](https://github.com/antirez/ds4/pull/1153) | open | **merge-local** | Unchanged `ca9df3af2735`. |
+| [#1154](https://github.com/antirez/ds4/pull/1154) | open | **upstream** | Unchanged `a3f3744c3299`; already present in the audited base. |
+| [#1156](https://github.com/antirez/ds4/pull/1156) | open | **merge-local** | Unchanged `f63ae1d8b691`; carried by archived recipe provenance. |
+| [#1169](https://github.com/antirez/ds4/pull/1169) | open | **merge-local** | Unchanged `83b3e88ab81b`. |
+| [#1175](https://github.com/antirez/ds4/pull/1175) | open | **merge-local** | Unchanged `4e113c7a742b`. |
+| [#1177](https://github.com/antirez/ds4/pull/1177) | open | **merge-local** | Unchanged `71268a1e988b`. |
+| [#1185](https://github.com/antirez/ds4/pull/1185) | open | **partial-local** | Unchanged `777f4e30624e`; prior incomplete integration is not resolved by a new head. |
+| [#1200](https://github.com/antirez/ds4/pull/1200) | open | **merge-local** | Unchanged `06d48c0dcff4`. |
+| [#1206](https://github.com/antirez/ds4/pull/1206) | open | **merge-local** | Unchanged `c7a0d8aac82a`. |
+| [#1284](https://github.com/antirez/ds4/pull/1284) | open | **partial-local** | Unchanged `138cb394cbba`; retain the existing compatibility warning. |
+| [#1286](https://github.com/antirez/ds4/pull/1286) | open | **merge-local** | Unchanged `ecfa7a1e060e`. |
+| [#1322](https://github.com/antirez/ds4/pull/1322) | open | **merge-local** | Unchanged `15b721628e9c`. |
+| [#1323](https://github.com/antirez/ds4/pull/1323) | open | **merge-local** | Unchanged `78ec082e4b57`; related checkpoint fixes below are separate PRs. |
+
+19 PRs: upstream 3, merge-local 12, partial-local 4. Four heads changed;
+only #1328 introduces a clearly missing production follow-up among those four.
+#1312 has useful missing test coverage; #1212 is a functional equivalent;
+#1056 is already upstream.
+
+### Recent candidate validity and need
+
+All PRs in this table are GitHub-open at review time. Integration labels refer
+to the complete candidate, not loosely related code. Performance evidence is
+kept in the model-grouped ledger below.
+
+| PR / current head | Local integration | Verdict and remaining work |
+| --- | --- | --- |
+| [#1357](https://github.com/antirez/ds4/pull/1357) `4c7ff6897a8e` | **not-applied** | **High priority, valid.** Undefined Huffman tables, oversubscribed codes and unchecked bit requests remain in the local decoder; local TP timeout statics and volatile Metal stop flag also match the reported races. Applies cleanly. Independent malformed-JPEG regression fails on the local baseline and passes with the patch. IDCT widening bounds corrupt-input arithmetic. This does not fix the separate luma out-of-bounds issue assigned to #1112. |
+| [#1355](https://github.com/antirez/ds4/pull/1355) `5f38c1d9737a` | **not-applied** | **High priority, valid.** Final parser can identify quoted markers as plain text after live streaming has withheld the tail. Existing local parser-recovery fixes do not close this wire-projection gap. Tests reproduce 81 failures locally; all server tests pass with the candidate. Small context adaptation needed at the test insertion. |
+| [#1358](https://github.com/antirez/ds4/pull/1358) `dcf77c4c934e` | **not-applied** | **Recommended for disk-cache deployments.** Local store does fflush/close/rename without fsync. Pre-rename file barriers and failure cleanup are sound by inspection and apply cleanly. Protects kernel/power-loss durability, not a normal process-crash regression. No payload checksum, directory durability or trailer-update atomicity is added. Measure synchronous store latency; fault-injection and Linux validation remain outstanding. |
+| [#1346](https://github.com/antirez/ds4/pull/1346) `8461f5bdeeaf` | **not-applied** | **Recommended for DeepSeek, with cache migration.** Current splitter treats non-ASCII punctuation as letters and misses staged HF split boundaries. Adapted isolated build passes all 241 supplied vectors. Preserve local length-bounded `bpe_tokenize_span` from the tokenizer work; do not overwrite it with the PR's strlen-only entry point. New Unicode tables can still differ from HF on newer/unassigned codepoints. Validate real-model fixtures and invalidate/rebuild affected old DeepSeek disk checkpoints when deploying. |
+| [#1020](https://github.com/antirez/ds4/pull/1020) `9cbf7e590c31` | **not-applied** | **Useful companion, incomplete migration protection.** Hashes vocab/merges and behavioral probes before accepting stamped checkpoints. Existing unstamped files remain trusted, and finite probes cannot detect every tokenizer change; current probes do not explicitly cover all #1346 seams. Add those probes and an explicit legacy-cache policy before relying on it for tokenizer migration. |
+| [#1125](https://github.com/antirez/ds4/pull/1125) `6c41f9bbf9c9` | **not-applied** | **High-priority cache correctness follow-up.** Local global prune can repeatedly select an in-flight entry that clear_entry refuses to remove; error paths also lose reservations. Addresses more paths than #1328. Reconcile both patches together rather than stacking overlapping cleanup helpers. PR-reported normal-load parity is not fault-injection proof. |
+| [#1345](https://github.com/antirez/ds4/pull/1345) `dce4fb116245` | **not-applied** | **Recommended for V4.1 continued checkpoints.** Current session sync clears checkpoint_valid before chunk callbacks, so intermediate stores cannot stage valid payloads. Computing boundary logits makes nondeferred layer-major chunks saveable. Costs extra output-head evaluations for listeners; benchmark long prefill and store cadence, and check error handling. |
+| [#1342](https://github.com/antirez/ds4/pull/1342) `88ac7a15fd91` | **partial-local** | **Do not import wholesale.** Local `ds4_kvstore_continued_store_target` already uses the same step-bucket comparison. Review the separate disk-hit frontier seeding and add targeted coverage if missing. It does not replace #1345. |
+| [#1340](https://github.com/antirez/ds4/pull/1340) `702d273fdba8` | **not-applied** | **Low need here.** Its fixed default-interval alignment addresses the modulo predicate already replaced locally by bucket crossing. Prefer the general rule over changing a default merely to fit today's chunk sizes. |
+| [#1347](https://github.com/antirez/ds4/pull/1347) `2f0a0aaed55d` | **not-applied** | **Optional measured tuning.** Changes keepalive default from 1000 to 250 ms; same effect is already available through DS4_METAL_QUEUE_KEEPALIVE_MS. Pair with #1357's atomic stop fix; measure idle latency/power on the deployment machine. |
+| [#1343](https://github.com/antirez/ds4/pull/1343) `fffc283ef093` | **not-applied** | **Useful if vision sessions must survive restart/eviction.** Current tree only persists text before the first image (#1322), not full image KV identities. Candidate extends format and keying; carefully reconcile local visible keys, nonce normalization and multimodal safeguards. Needs real-model restart/changed-image tests. |
+| [#1344](https://github.com/antirez/ds4/pull/1344) `481e07c4c7e2` | **not-applied** | **Useful for image-heavy sessions.** Local cache remains 32 entries/128 MiB. Context/session-sized budget prevents repeated re-encoding but may grow to GiB; validate admission memory and multiple sessions. The reported A/B changes ctx and includes #1343, so it is not an isolated benchmark. |
+
+### Performance ledger additions and reassessment
+
+All speed numbers below are **PR-reported, not independently reproduced here**.
+Independent correctness checks are recorded separately afterward. Gains against
+different bases, models and hardware must not be added together.
+
+#### DeepSeek / V4
+
+- [#1261](https://github.com/antirez/ds4/pull/1261), open / **partial-local**:
+  M5 Ultra 256 GiB, V4.1 1017 IQ2_XXS-Q2_K, resident Metal: reported
+  27.4 -> 38.0 t/s at 4K, versus per-layer drains; later Engram refinements
+  add roughly 1-2% in specific workloads. **The large headline is not a new
+  available gain for this tree**: queued decode and per-layer flush already
+  exist locally, including a second Engram buffer for whole-token scheduling
+  and batched row buffers. The generic scalar path still drains at layer 13.
+  Assess only the missing Engram scheduling delta with local A/B and parity.
+- [#1262](https://github.com/antirez/ds4/pull/1262), open / **partial-local**:
+  M5 Ultra 256 GiB, V4.1 1017 IQ2, resident Metal: 1M-context decode
+  19.09 -> 27.14 t/s on a #1261 baseline; 4K unchanged. Local top-512 prefix
+  merging already exists, as do other candidate-scoring optimizations, but
+  the PR's compact candidate-row list is absent. Candidate for long-context
+  work; establish the missing delta and test ties, restored sessions,
+  copied-row paths and SSD/TP exclusions. No claim of the full reported gain.
+- [#1345](https://github.com/antirez/ds4/pull/1345) and
+  [#1342](https://github.com/antirez/ds4/pull/1342): checkpoint reuse can avoid
+  repeated prefill; this is request-latency improvement, not faster kernels.
+  #1342 reports a V4 Flash stateless 32.9K history reducing the repeated suffix
+  from 12.4K tokens to 135 tokens / 0.6 s; hardware/quantization are unspecified
+  in that PR body. The bucket predicate already exists here; saveable V4.1
+  boundaries still need #1345 and local measurement.
+- [#1339](https://github.com/antirez/ds4/pull/1339), open / **not-applied**:
+  Strix Halo gfx1151 128 GB, ROCm 7.14, V4 Flash 0731 mixed Q2/IQ2:
+  reported +58-73% prefill at 2K-16K, decode unchanged, against main plus
+  a required ROCm build fix. Relevant only for that backend; parity/quality
+  evidence is PR-reported. Local ROCm compilation and hardware tests pending.
+
+#### Qwen
+
+- [#1328](https://github.com/antirez/ds4/pull/1328), open / **partial-local**:
+  M4 Pro 48 GB, Qwen3.8 Q2 SSD, main `b3f5018` baseline: 4K decode
+  17.4-18.2 -> 19.5-19.7 t/s, steady 18.7-19.5 -> 20.6-20.9;
+  2K-16K sweep mean 15.8 -> 16.0, MTP roughly neutral. These describe the
+  overall PR already mostly integrated here, **not an incremental speed
+  claim for the missing cleanup/completion commit**. Need local updated
+  synthetic parity, failure recovery and model/hardware timings.
+- [#1056](https://github.com/antirez/ds4/pull/1056), merged / **upstream**:
+  comments report M4 Max 64 GB, Qwen Q2 resident, `8d543ec` versus old main
+  `fc80bd6`: median +8.1% generation / +1.4% prefill. Already part of the
+  upstream/local lineage, not a new gain. `DS4_QWEN4_MTP_PREFILL=auto`
+  improved combined wall time 4.7% versus `on` across three requests on that
+  machine, but one high-acceptance request was 2.4% slower. Current upstream
+  already includes later MTP work; remeasure rather than importing old tuning.
+- [#1238](https://github.com/antirez/ds4/pull/1238), open / **not-applied**
+  (no complete integration claimed): M5 Max, Qwen Q2 Metal, reported
+  decode 48 -> 54-56 t/s versus that PR's main baseline; prefill regresses
+  4-7% above about 14K. Some local prefetch/tuning overlaps exist. Hold a
+  wholesale import; isolate missing kernels and evaluate long-prompt cost.
+- [#1184](https://github.com/antirez/ds4/pull/1184), closed / **partial-local**:
+  M4 Max, Qwen Q4/Q2, reported prefill +9.1/+10.8%, decode +9.9/+7.3%
+  over main; V4 Flash 0731 decode +2.7%. Hardware-specific gate tuning,
+  not demonstrated on this M5 Max. No urgent M5 import; test on M4 if targeted.
+
+#### GLM and other families
+
+- [#1343](https://github.com/antirez/ds4/pull/1343), open / **not-applied**:
+  M5 Max 128 GiB, GLM 5.3 Flash IQ2 variant + vision: after restart,
+  2540/3605 and 3625/3639 prompt tokens reused versus zero on main in the
+  first failing step. Correctness/reuse evidence, not a kernel speed claim.
+- [#1344](https://github.com/antirez/ds4/pull/1344), open / **not-applied**:
+  same model family/hardware, fork with #1343: image follow-up 123.3 -> 0.4 s,
+  but ctx changed 32768 -> 393216, so causal contribution is not isolated.
+  Need same-context A/B, memory-pressure and multi-session tests.
+- [#1337](https://github.com/antirez/ds4/pull/1337), open / **not-applied**:
+  CUDA GLM staged decode fails above 12,032 selected rows; global score scratch
+  fixes that limit. PR reports A40/H100/H200 kernel and model validation.
+  Relevant correctness fix for long CUDA GLM MTP; no Metal benefit established.
+- [#1338](https://github.com/antirez/ds4/pull/1338), open / **not-applied**:
+  H200, GLM 5.3 Flash Q2, main baseline 3.2 -> 36 t/s by copying fitting
+  weights into discrete VRAM instead of PCIe mapped reads. Integrated GPUs
+  keep their path. Strong platform-specific candidate; CUDA validation pending.
+- [#1353](https://github.com/antirez/ds4/pull/1353), open / **not-applied**:
+  M1 Max 32 GiB, Kimi K3 Q2 SSD, 44-token prompt: prefill 180.819 -> 102.796 s
+  against `bb4ae3e9`, decode 41.488 -> 28.379 s/step against `8ba3fac3`.
+  Different incremental bases, two prefill runs/one decode pair, optional
+  ~59 GiB sidecar. Useful Kimi work; long-context/sustained checks missing.
+- [#1360](https://github.com/antirez/ds4/pull/1360), open / **not-applied**:
+  distributed Kimi K3.1, M3 Ultra + M5 Ultra 512 GB each, reported prefill
+  3.88 -> 69.93 t/s and decode 0.09 -> 5 by queue warming. Short-context
+  idle-stall fix, not a general DeepSeek/Qwen gain; quantization is indicated
+  only by the linked IQ2_XXS-Q2_K model. Two-node validation pending.
+- [#1349](https://github.com/antirez/ds4/pull/1349), open / **not-applied**:
+  Recursive Flint new-family support, M4 Pro 48 GB, 22.6 GB INT4 checkpoint;
+  reported decode near rec and faster prefill. Real 16-32 GB streaming field
+  measurements are explicitly sought. Treat as a separate feature project.
+
+#### Engine-wide
+
+- [#1347](https://github.com/antirez/ds4/pull/1347), open / **not-applied**:
+  M5 Ultra 256 GB, V4.1 mixed Q4/IQ2/Q2, ctx196608: 1 s keepalive sometimes
+  yields 3-11 s latency spikes; 250/500 ms did not in short idle trials.
+  Decode 56.8 versus 56.6 t/s, effectively unchanged. Idle power unmeasured.
+- [#1358](https://github.com/antirez/ds4/pull/1358), open / **not-applied**:
+  M5 Max 128 GiB, macOS, Qwen3.8 SSD: internal-NVMe 167-218 MiB checkpoint
+  barriers reportedly add 16.7-51.6 ms; external-APFS fork stores about 4 ms.
+  Inference-only benchmark changes are noise and do not exercise the store.
+  This is a durability/latency tradeoff, not a throughput optimization.
+- [#711](https://github.com/antirez/ds4/pull/711), open / **not-applied**:
+  removes shared fixed SWA payload cost from eviction-density scoring.
+  Plausible under disk-budget pressure; no reproducible end-to-end speed
+  figure or full hardware/quantization details supplied in the current body.
+  Needs workload replay and checks against local prefix-protection behavior.
+- [#752](https://github.com/antirez/ds4/pull/752), open / **not-applied**:
+  response-ID continuation reports host-ingress median about 4.86 -> 0.50 ms
+  using a V4 tokenizer/token-only engine stand-in; hardware unspecified in
+  the body. Text-only, bounded state, no model-backed end-to-end timing.
+  Separate API feature project, not required to refresh the existing recipe.
+
+### Independent review checks
+
+Temporary copies under `/tmp/ds4-review-20261119` used committed HEAD code plus
+this workspace's current `ds4_server.c`; user edits were not overwritten.
+
+- #1357: patch applies cleanly; `make tests/test_image_decode` and the test pass.
+  Same new tests against the old decoder fail: oversubscribed Huffman accepted.
+  PR's full corpus, sanitizer and race claims were not rerun.
+- #1355: context-adjusted patch builds; `./ds4_test --server` passes. The same
+  added tests without the implementation changes yield exactly 81 failures.
+  Tests cover all three streaming protocols, quoted markers, reasoning, real
+  tool calls and error finishes; live-model behavior was not rerun.
+- #1346: temporary adaptation keeps the local span tokenizer and dispatches
+  JoyAI pieces through its length-bounded interface; 241/241 supplied vectors
+  pass. Official vectors were not regenerated; model logprob fixtures pending.
+- #1328: clean patch application and SSD regression binary build pass.
+  Runtime on Apple M5 Max 128 GiB reaches a missing shader function
+  `kernel_qwen4_moe_mid_iq2xxs`; the unpatched baseline fails with the same missing function. This is a
+  pre-existing shader integration defect, not introduced by the follow-up. No fresh parity/performance claim is made.
+- #1358: clean application and store/control-flow inspection only; no power-loss
+  fault injection. PR metadata/diffs and old/current head comparisons are
+  saved in that temporary review directory for this session.
+
+Recommended order: resolve baseline Qwen shader coverage; reconcile #1328 and
+#1125 cache fixes; integrate #1357 and #1355; decide #1358's store-latency policy;
+then DeepSeek tokenizer/cache migration (#1346/#1020), V4.1 checkpoint boundary
+support (#1345), and selective #1312 test coverage. Vision, long-context kernels
+and backend-specific optimizations should each have separate model validation.
+
+
+## 10 November 2026 recipe integration update
+
+These four PRs were added to the active recipe after the 31 October inventory below.
+Their source heads were fetched from GitHub, pinned in `series.json`, and applied to
+the 9 November audited base. GitHub state and local integration are distinct.
+
+| PR | GitHub | Local integration | Pinned head | Method |
+| --- | --- | --- | --- | --- |
+| [#1328](https://github.com/antirez/ds4/pull/1328) | open | **merge-local** | `fcbd38ff2f10` | Exact five-commit base-to-head diff, step 2 |
+| [#1322](https://github.com/antirez/ds4/pull/1322) | open | **merge-local** | `15b721628e9c` | Adapted image disk KV reuse, step 3 |
+| [#1323](https://github.com/antirez/ds4/pull/1323) | open | **merge-local** | `78ec082e4b57` | Adapted last-user cold KV anchor, step 4 |
+| [#1312](https://github.com/antirez/ds4/pull/1312) | open | **merge-local** | `eb2e95548a13` | Adapted model-free CI gate, step 6 |
+
+The Metal shader merge repair is step 7. The native embedding patch is step 8 and
+therefore remains the final code step.
+Model-free builds and tests passed in the integration checkout; model and hardware
+performance were not measured here. The older snapshot below retains its original
+counts and status date.
+
+GitHub PR listing fetched 31 October 2026. Window: updated since 24 October 2026 00:00 UTC. GitHub state and local integration status are separate: an open PR may already have its code in `main`. Older still-open PR statuses are tracked in a separate addendum; performance results are grouped by model after the status inventory.
+
+- `upstream`: latest PR code is in the audited `main` tree.
+- `merge-local`: latest relevant PR code is in this experimental branch, directly or through a documented adaptation.
+- `partial-local`: related code is here, but the latest PR head is not fully integrated.
+- `not-applied`: this PR is outside the current patch recipe; no integration is claimed.
+
+## Rolling-week PR status
+
+| PR | GitHub | Integration | Updated (UTC) | Head | Notes | Title |
+| --- | --- | --- | --- | --- | --- | --- |
+| [#1299](https://github.com/antirez/ds4/pull/1299) | open | **not-applied** | 2026-10-30T17:00 | `c1c12a251777` | Outside current recipe | Accept new-format V4.1 DSpark drafters without dspark.target_architecture |
+| [#1034](https://github.com/antirez/ds4/pull/1034) | open | **not-applied** | 2026-10-30T15:49 | `3459d5546b6a` | Provenance conflict: the PR is open; an Oct 30 comment says “Merged upstream `ee7e840`,” but this head is not pinned in the audited base. | metal: reduce decode synchronization for DeepSeek V4.1 Flash SSD streaming |
+| [#1033](https://github.com/antirez/ds4/pull/1033) | open | **not-applied** | 2026-10-30T15:49 | `f3c8f8f12c1b` | Provenance conflict: the PR is open; an Oct 30 comment says “Merged upstream `ee7e840`,” but this head is not pinned in the audited base. | metal: add opt-in slab residency for DeepSeek V4.1 Flash （M2 192GB 0.25tk/s -> 13tk/s) |
+| [#1238](https://github.com/antirez/ds4/pull/1238) | open | **not-applied** | 2026-10-30T15:15 | `694620956b81` | Outside current recipe; see Qwen performance ledger below. | Qwen3.8 Flash Next: faster Metal decode (bit-exact) |
+| [#1198](https://github.com/antirez/ds4/pull/1198) | open | **upstream** | 2026-10-30T08:28 | `1fbcf8b3a40f` | Exact PR patch is in the audited base; see Qwen performance ledger below. | Metal: reuse Q4_K raw loads in Qwen NAX prefill |
+| [#1175](https://github.com/antirez/ds4/pull/1175) | open | **merge-local** | 2026-10-30T08:28 | `4e113c7a742b` | Latest server code sourced; tests reconciled locally | server: honor rewritten history in live tool continuations |
+| [#1200](https://github.com/antirez/ds4/pull/1200) | open | **merge-local** | 2026-10-30T08:28 | `06d48c0dcff4` | Current single-commit code adapted locally | Metal: retain bounded Qwen Responses prompt checkpoints |
+| [#1169](https://github.com/antirez/ds4/pull/1169) | open | **merge-local** | 2026-10-30T08:28 | `83b3e88ab81b` | Latest test commit sourced; prior code adapted | Preserve exact tool-call replay across KV checkpoint restores |
+| [#1206](https://github.com/antirez/ds4/pull/1206) | open | **merge-local** | 2026-10-30T08:28 | `c7a0d8aac82a` | Current single-commit code adapted locally | server: preserve Qwen Responses final-answer cache reuse |
+| [#1154](https://github.com/antirez/ds4/pull/1154) | open | **upstream** | 2026-10-30T08:28 | `a3f3744c3299` | Both PR commits are in the audited base; see Qwen performance ledger below. | Metal: overlap Qwen3.8 PLE reads with prefill |
+| [#1035](https://github.com/antirez/ds4/pull/1035) | closed | **not-applied** | 2026-10-30T07:44 | `ce0c5373bdab` | Closed without merge | engram: parallelize DeepSeek V4.1 Flash decode reads on macOS |
+| [#1304](https://github.com/antirez/ds4/pull/1304) | open | **not-applied** | 2026-10-30T02:38 | `5fb2ce1d5a09` | Outside current recipe | server: accept OpenAI token-ID prompt arrays in /v1/completions |
+| [#121](https://github.com/antirez/ds4/pull/121) | open | **not-applied** | 2026-10-30T02:05 | `aa47b2c1405b` | Outside current recipe | cuda: skip ordered f16 matmul on Blackwell |
+| [#1303](https://github.com/antirez/ds4/pull/1303) | open | **upstream** | 2026-10-30T00:00 | `48a9f8005bf3` | Exact PR patch in main | fix(jpeg): validate SOS spectral parameters in progressive scans |
+| [#1191](https://github.com/antirez/ds4/pull/1191) | open | **not-applied** | 2026-10-29T19:02 | `b58cbc0294a3` | Outside current recipe | Add qwen35moe CPU support for Qwen3.6 and Ornith |
+| [#1285](https://github.com/antirez/ds4/pull/1285) | open | **not-applied** | 2026-10-29T16:52 | `ff7f29d99216` | Outside current recipe | metal: bf16 V4.1 index cache with tensor score path |
+| [#1298](https://github.com/antirez/ds4/pull/1298) | open | **not-applied** | 2026-10-29T16:51 | `b097ea846eea` | Outside current recipe | Add opt-in V4.1 decode timing breakdown (DS4_V41_STEP_TIMING, DS4_V41_LAYER_TIMING) |
+| [#1273](https://github.com/antirez/ds4/pull/1273) | open | **not-applied** | 2026-10-29T16:29 | `c46467b689c9` | Outside current recipe | v4.1 vision: require the sidecar to match the language checkpoint's revision |
+| [#1184](https://github.com/antirez/ds4/pull/1184) | closed | **partial-local** | 2026-10-29T03:32 | `2c0d1efc96ff` | Several Qwen M4 gates are present; remaining upstream hunks conflict with newer tuning. | Enable measured M4 Metal choices: Qwen decode +7% to +10%, prefill +9% to +11%, V4 Flash decode +2.7% |
+| [#1300](https://github.com/antirez/ds4/pull/1300) | open | **not-applied** | 2026-10-29T03:15 | `d625411c8398` | Outside current recipe | docs: add Jetson AGX Thor platform guide |
+| [#1275](https://github.com/antirez/ds4/pull/1275) | open | **not-applied** | 2026-10-28T17:25 | `3537409478ff` | Outside current recipe | server: advertise the image modality in /v1/models |
+| [#1278](https://github.com/antirez/ds4/pull/1278) | open | **not-applied** | 2026-10-28T17:25 | `deb67646769e` | Outside current recipe | server: persistent vision embedding cache; tools: batch vision client |
+| [#1276](https://github.com/antirez/ds4/pull/1276) | open | **not-applied** | 2026-10-28T17:25 | `2a38b7afa262` | Outside current recipe | vision: dynamic image token budgets for DeepSeek V4.1 |
+| [#1277](https://github.com/antirez/ds4/pull/1277) | open | **not-applied** | 2026-10-28T17:24 | `284cfb44d3ee` | Outside current recipe | server: opt-in video input, file:// media, and WebP/GIF images via ffmpeg |
+| [#1274](https://github.com/antirez/ds4/pull/1274) | open | **not-applied** | 2026-10-28T17:24 | `dbc251a712a7` | Outside current recipe | vision: tiled flash attention for the DeepSeek ViT encoder |
+| [#1282](https://github.com/antirez/ds4/pull/1282) | open | **not-applied** | 2026-10-28T17:24 | `1e2e5630e0e4` | Outside current recipe | V4.1: pack compressed KV rows to 4 bits (bit-exact, a quarter of fp16) |
+| [#1279](https://github.com/antirez/ds4/pull/1279) | open | **not-applied** | 2026-10-28T17:24 | `7be4ead9c36f` | Outside current recipe | V4.1: store compressed KV rows as fp16 (bit-identical, half the memory) |
+| [#1296](https://github.com/antirez/ds4/pull/1296) | open | **upstream** | 2026-10-28T17:00 | `a087703e3020` | Exact PR patch in main | server: render blank reasoning as absent (fixes full re-prefill after reasoning-free turns) |
+| [#1283](https://github.com/antirez/ds4/pull/1283) | open | **not-applied** | 2026-10-28T17:00 | `2439edea56a3` | Outside current recipe | v4.1: rewind sessions with images in the kept prefix |
+| [#1295](https://github.com/antirez/ds4/pull/1295) | open | **not-applied** | 2026-10-28T10:06 | `8b2814840fd6` | Outside current recipe | Agent: save exact token ids with KV sessions |
+| [#1293](https://github.com/antirez/ds4/pull/1293) | open | **not-applied** | 2026-10-27T17:03 | `5ade82f76699` | Outside current recipe | Add experimental native V4.1 weights for Metal SSD inference |
+| [#1288](https://github.com/antirez/ds4/pull/1288) | open | **not-applied** | 2026-10-27T11:16 | `02523717f040` | Outside current recipe | Server: mask GLM and Qwen chat renderers |
+| [#1291](https://github.com/antirez/ds4/pull/1291) | open | **not-applied** | 2026-10-27T08:18 | `7da766a68dcc` | Outside current recipe | Add IQ1_M as a routed-expert tensor type |
+| [#1289](https://github.com/antirez/ds4/pull/1289) | open | **not-applied** | 2026-10-27T08:01 | `db17bd3a8923` | Outside current recipe | CUDA: 10x speedup for DeepSeek-V4 on RTX 3090 (via Antigravity AI agent) & statistical metrology (LMM/TOST) |
+| [#1232](https://github.com/antirez/ds4/pull/1232) | closed | **not-applied** | 2026-10-27T05:56 | `676297ca61c7` | Closed without merge | download_model: accept the 1017 ds41f-q2 file |
+| [#1059](https://github.com/antirez/ds4/pull/1059) | open | **merge-local** | 2026-10-27T05:51 | `0e4d448b1fd2` | Latest follow-up reconciled locally | server: find token-text disk stores by the request's rendered tokens |
+| [#197](https://github.com/antirez/ds4/pull/197) | open | **not-applied** | 2026-10-27T05:36 | `f682659e8a2c` | Outside current recipe | fix: sanitize user content against special-token injection in chat prompt rendering |
+| [#196](https://github.com/antirez/ds4/pull/196) | open | **not-applied** | 2026-10-27T05:32 | `06e84e50512d` | Outside current recipe | docs: explain why README recommends openai-completions for Pi agent client |
+| [#1212](https://github.com/antirez/ds4/pull/1212) | open | **merge-local** | 2026-10-26T23:17 | `a05decc495c8` | Current single-commit code adapted locally | Fix Qwen Chat tool-turn disk keys for reasoning-echo histories |
+| [#1290](https://github.com/antirez/ds4/pull/1290) | open | **not-applied** | 2026-10-26T23:03 | `14de426156dd` | Outside current recipe | Metal: reuse f16 weight rows for 2-8 decode rows |
+| [#1093](https://github.com/antirez/ds4/pull/1093) | open | **not-applied** | 2026-10-26T16:34 | `458fbcace04d` | Outside current recipe | server: keep the GLM live checkpoint across tool turns |
+| [#1287](https://github.com/antirez/ds4/pull/1287) | open | **not-applied** | 2026-10-26T15:13 | `700166779cf2` | Outside current recipe | MiniMax M3.1 Flash: experimental Metal support with SSD streaming |
+| [#1261](https://github.com/antirez/ds4/pull/1261) | open | **not-applied** | 2026-10-26T14:17 | `1e6a0e960219` | Outside current recipe | Pipeline V4.1 single-host decode command buffers |
+| [#1284](https://github.com/antirez/ds4/pull/1284) | open | **partial-local** | 2026-10-26T13:08 | `138cb394cbba` | Earlier marker protection is local; latest tracked-mask follow-up is incompatible and absent | Server: do not let chat content inject control tokens |
+| [#1286](https://github.com/antirez/ds4/pull/1286) | open | **merge-local** | 2026-10-26T11:46 | `ecfa7a1e060e` | Current single-commit code adapted locally | metal: reuse q8_0 weight loads for 2-8 decode rows |
+| [#1036](https://github.com/antirez/ds4/pull/1036) | open | **not-applied** | 2026-10-26T08:56 | `815e8fb6194f` | Outside current recipe | ROCm: add DeepSeek V4.1 Flash support for Strix Halo (gfx1151) |
+| [#583](https://github.com/antirez/ds4/pull/583) | closed | **not-applied** | 2026-10-26T03:44 | `d5c285c91d49` | Closed without merge | README: add dark-mode logo variant |
+| [#1089](https://github.com/antirez/ds4/pull/1089) | open | **not-applied** | 2026-10-25T23:26 | `bfd9928fe5b0` | Outside current recipe | v4.1: rewind live sessions instead of rebuilding them |
+| [#1281](https://github.com/antirez/ds4/pull/1281) | open | **not-applied** | 2026-10-25T23:26 | `296a5123d45b` | Outside current recipe | server: a short live prefix no longer hides a longer disk-cache hit |
+| [#1280](https://github.com/antirez/ds4/pull/1280) | open | **not-applied** | 2026-10-25T22:15 | `caad877de078` | Outside current recipe | server: continued KV checkpoints that actually land during a long read |
+| [#1272](https://github.com/antirez/ds4/pull/1272) | open | **not-applied** | 2026-10-25T16:15 | `93b92977ba42` | Outside current recipe | Prefill: make the V4.1 decoder suffix bit-identical to full prefill |
+| [#1254](https://github.com/antirez/ds4/pull/1254) | open | **not-applied** | 2026-10-25T09:22 | `9796a4b9ca02` | Outside current recipe | Link the ROCm MXFP4 and GLM tests against ROCm compat and stub |
+| [#1222](https://github.com/antirez/ds4/pull/1222) | open | **not-applied** | 2026-10-25T09:22 | `f7b89ccd5768` | Outside current recipe | ROCm: cheaper IQ2_XXS sign expansion (decode gate/up and MMQ prefill) |
+| [#1220](https://github.com/antirez/ds4/pull/1220) | open | **not-applied** | 2026-10-25T09:22 | `389d59ca53ee` | Outside current recipe | ROCm: make paired Q8_0 decode bit-exact; release test model maps |
+| [#1218](https://github.com/antirez/ds4/pull/1218) | open | **not-applied** | 2026-10-25T09:22 | `23d85e5ae0c5` | Outside current recipe | ROCm: tile the Q8_0 -> F16 transpose cache kernel |
+| [#1210](https://github.com/antirez/ds4/pull/1210) | open | **not-applied** | 2026-10-25T09:22 | `b0a50ab73286` | Outside current recipe | ROCm 10.1: fix build, Q8_K rounding, prefill and DSpark BLAS selections |
+| [#1270](https://github.com/antirez/ds4/pull/1270) | open | **not-applied** | 2026-10-25T07:51 | `d9f2d15b4019` | Outside current recipe | glm: bridge MTP verification across the indexed attention boundary |
+| [#1125](https://github.com/antirez/ds4/pull/1125) | open | **not-applied** | 2026-10-25T07:41 | `6c41f9bbf9c9` | Outside current recipe | Metal: fix SSD-streaming expert cache slot leaks, in-flight recycling and prune hang |
+| [#1147](https://github.com/antirez/ds4/pull/1147) | open | **merge-local** | 2026-10-25T07:36 | `7172b249a8bb` | Remote commit sourced and carried locally; see GLM performance ledger below. | Recover GLM Metal prefill speed with validated selection prefixes |
+| [#1205](https://github.com/antirez/ds4/pull/1205) | open | **not-applied** | 2026-10-25T07:27 | `636bba7d4ffa` | Outside current recipe | Rewind the live GLM-5.3 KV to a snapshot instead of rebuilding the prompt |
+| [#1244](https://github.com/antirez/ds4/pull/1244) | open | **upstream** | 2026-10-25T06:05 | `542b1ca3abbc` | Exact PR patch in main | metal: fix session memory leak on /ctx |
+| [#1234](https://github.com/antirez/ds4/pull/1234) | open | **upstream** | 2026-10-25T07:31 | `7a698dedba4b` | Exact PR patch in main | metal: use exact divisions in the V4.1 FP4 activation quantizer |
+| [#1128](https://github.com/antirez/ds4/pull/1128) | open | **not-applied** | 2026-10-25T06:05 | `fa7bc8aa421d` | Outside current recipe | Metal: reject unsupported shapes in five kernels (BF16 partial blocks, head groups, visual mask, Qwen4 n_rot, tile maxima) |
+| [#822](https://github.com/antirez/ds4/pull/822) | closed | **not-applied** | 2026-10-25T05:32 | `b26a33cef323` | Closed without merge | perf: optimize resumed streaming prefill boundaries |
+| [#811](https://github.com/antirez/ds4/pull/811) | closed | **not-applied** | 2026-10-25T05:32 | `2b7c1591ab33` | Closed without merge | fix: preserve OpenAI Chatbox KV continuation across tool replay |
+| [#1269](https://github.com/antirez/ds4/pull/1269) | open | **not-applied** | 2026-10-25T05:31 | `6387759fea2a` | Outside current recipe | metal: preserve image embeddings during short streaming prefill |
+| [#1073](https://github.com/antirez/ds4/pull/1073) | open | **not-applied** | 2026-10-24T23:21 | `72ccf363174c` | Outside current recipe | Speed up DeepSeek V4.1 Flash on Metal |
+| [#1265](https://github.com/antirez/ds4/pull/1265) | open | **not-applied** | 2026-10-24T17:13 | `44ac8ae9934b` | Outside current recipe | Nvidia discrete gpu fixes |
+| [#1262](https://github.com/antirez/ds4/pull/1262) | open | **not-applied** | 2026-10-25T14:09 | `5fd33a4e53e2` | Outside current recipe | Optimize V4.1 long-context decode |
+| [#1267](https://github.com/antirez/ds4/pull/1267) | open | **upstream** | 2026-10-25T14:09 | `01ba4edb480e` | Same source changes in main; patch context differs | Score four indexer rows per SIMD group |
+| [#1179](https://github.com/antirez/ds4/pull/1179) | draft (open) | **not-applied** | 2026-10-24T01:47 | `79c914cd434c` | WIP 18-commit series; still draft | Speed up Qwen3.8 Flash Next on Metal |
+
+## Older open PR status
+
+These were not updated in the rolling week, but remain relevant to the model optimization review. Integration status is relative to this experimental patch recipe, not GitHub's open/closed state.
+
+| PR | GitHub | Integration | Head | Notes | Title |
+| --- | --- | --- | --- | --- | --- |
+| [#1153](https://github.com/antirez/ds4/pull/1153) | open | **merge-local** | `ca9df3af` | Opt-in image-prefix snapshot is carried in the local recipe; model-level quality differences were reported for some prompts because split-prefill schedules can differ. | server: --image-prefix-snapshot reuses the text before a request's image |
+| [#1056](https://github.com/antirez/ds4/pull/1056) | open | **merge-local** | `8d543ecc9560` | Tracked and locally adapted in `docs/QWEN1056-LOCAL.md`; local real-model performance comparison remains pending. | Metal: add Qwen3.8 SSD expert streaming and optimize inference |
+| [#1177](https://github.com/antirez/ds4/pull/1177) | open | **merge-local** | `71268a1e988b` | Exact router optimization is carried through the local-equivalent recipe step; see GLM performance ledger below. | metal: run the GLM-5.3-Flash prefill router on the tuned BF16 tensor-unit matmul |
+| [#1185](https://github.com/antirez/ds4/pull/1185) | open | **partial-local** | `777f4e30624e` | Partial integration; reconcile with the current batched Qwen path. | Qwen3.8 Flash Next exact MTP: draft from the sampled token, defer the residual, allow depth 3 |
+
+## Counts and attention
+
+Rolling-week inventory: 71 PRs — upstream 7, merge-local 8, partial-local 1, not-applied 55. The older status addendum adds four distinct PRs — three merge-local and one partial-local.
+
+- #1284 latest follow-up assumes a tracked-mask implementation; this branch escapes chat markers in content. Its direct cherry-pick conflicts and refers to mask functions absent here.
+- #1184 has one-host M4 Max measurements; independent M4 validation and two-machine TP coverage remain open. #1238 is a new Qwen decode series outside this baseline.
+- #1033/#1034 remain GitHub-open and not applied in the pinned recipe despite the PR descriptions' “Merged upstream `ee7e840`” wording. In this checkout, verify the pinned base and source history before changing that integration label.
+
+## Performance tracking by model
+
+PP means prompt prefill throughput; TG means token generation/decode
+throughput. Rates and percentages below are reported in the linked PR or its
+discussion, not independently reproduced in this checkout. Percentages are
+kept tied to their own hardware, quantization, context, and baseline; don't add
+them together unless the source measured them cumulatively.
+
+### DeepSeek V4 / V4.1
+
+- [#1033](https://github.com/antirez/ds4/pull/1033) — **open / not-applied**;
+  V4.1 Flash SSD streaming, M2 Ultra. In a short 8-token TG comparison, the
+  option-off runs were 0.29/0.26 t/s and option-on runs 10.66/10.67 t/s; the
+  reported steady on-arm rate was about 13.96 t/s. This shows a short-run
+  residency cliff, not a sustained-rate estimate. Its upstream provenance
+  conflict remains unresolved above.
+- [#1034](https://github.com/antirez/ds4/pull/1034) — **open / not-applied**;
+  V4.1 Flash SSD streaming, M2 Ultra. A separate 512-token TG comparison with
+  slabs disabled in both arms reports +15.7% and byte-identical outputs. Do not
+  attribute the combined #1033/#1034/#1234 run to this patch alone; its
+  provenance conflict is also unresolved.
+- [#1285](https://github.com/antirez/ds4/pull/1285) — **open / not-applied**;
+  V4.1 Flash on M5 Ultra. At 1M context, TG rises 14.60→22.10 t/s (+51%) and
+  first-token latency falls 105.2→71.4 ms; PP is reported flat. At 4K/32K TG
+  was effectively unchanged.
+- [#1262](https://github.com/antirez/ds4/pull/1262) — **open / not-applied**;
+  V4.1 long-context Metal on M5 Ultra. At 1M, the PR-alone result is 22.27 TG
+  t/s; with #1261 pipelining the comparison is 19.09→27.14 t/s (+42%). PP is
+  unchanged. The compact candidate path is disabled for SSD streaming, TP,
+  CUDA and ROCm; keep the #1261 baseline separate.
+- [#1290](https://github.com/antirez/ds4/pull/1290) — **open / not-applied**;
+  V4.1 DSpark batches on M5 Ultra. The PR reports +2.7–3.4% total TG across
+  four 4K/40K prose/code cases; proposal time falls about 20%, while verify
+  time changes by under 1.3%.
+- [#1073](https://github.com/antirez/ds4/pull/1073) — **open / not-applied**;
+  broad V4.1 Metal series. The PR reports about 2.2× plain TG on one M3 Ultra
+  and a further 14% across two Macs over Thunderbolt RDMA. Treat these as
+  series-level results until individual commits are isolated and reproduced.
+- [#1289](https://github.com/antirez/ds4/pull/1289) — **open / not-applied**;
+  DeepSeek V4 CUDA on RTX 3090. The PR reports 1.02→10.35–11.74 TG t/s and
+  byte-exact output; its 15-commit bundle needs component-level reproduction.
+- [#1184](https://github.com/antirez/ds4/pull/1184) — **closed / partial-local**;
+  its separate V4 Flash 0731 Q2 result on one M4 Max is +2.7% TG over the
+  2K–64K sweep. This same PR's Qwen results are listed below.
+- [#1279](https://github.com/antirez/ds4/pull/1279) and
+  [#1282](https://github.com/antirez/ds4/pull/1282) — **open / not-applied**;
+  V4.1 compressed-KV storage falls from 5.0 GiB/session to 2.5 GiB with F16 and
+  0.8 GiB with packed 4-bit rows at 1M context. These are capacity results;
+  no end-to-end PP/TG gain is reported.
+- [#1293](https://github.com/antirez/ds4/pull/1293) — **open / not-applied**;
+  native V4.1 Metal SSD weights are an enablement path; the PR reports no
+  speed comparison.
+- [Issue #1240](https://github.com/antirez/ds4/issues/1240) — patch lead, not a
+  PR. It attributes roughly a quarter of decode time to serial Engram reads
+  and reports 28 TG t/s after batching. Keep it out of PR status counts until
+  reviewed and compared with current Engram read-ahead.
+
+### Qwen3.8 Flash Next
+
+- [#1238](https://github.com/antirez/ds4/pull/1238) — **open / not-applied**;
+  M5 Max Q2 PR measurement: TG 48→54–56 t/s (+10–17%) at 2K–32K; PP +4–23%
+  through 8K, then −4–7% from 14K up. Absolute PP rates are not reported and
+  the long-context regression remains under investigation. A separate Q4 fork
+  integration reports cold-start 400-token TG 64.8→69.4 t/s (+7.1%); PP was
+  +1.1% at 6.6K, +0.9% at 13K and −2.8% at 25.8K, described as within drift.
+  Keep the Q2 PR and Q4 fork results separate.
+- [#1056](https://github.com/antirez/ds4/pull/1056) — **open / merge-local**;
+  its broad Metal/SSD series has selected, non-comparable reports: M1 Max Q4
+  SSD, 8.6K prompt/MTP off, PP 154.31→161.49 t/s (+4.65%) and TG −0.21%
+  within variation; a separate M6 Q2 SSD report gives PP +16–25%, with TG not
+  stated. These do not define one expected gain for the locally adapted head;
+  local real-model performance comparisons remain pending.
+- [#1184](https://github.com/antirez/ds4/pull/1184) — **closed / partial-local**;
+  one M4 Max, mean over a 2K–64K context sweep: Q4 PP/TG +9.1%/+9.9% and Q2
+  PP/TG +10.8%/+7.3%. With embedded MTP, reported TG gains are Q4 +9.2–9.4%
+  and Q2 +4.7–5.0%. These are relative-only, one-host results; absolute t/s
+  and two-machine TP were not reported or tested.
+- [#1185](https://github.com/antirez/ds4/pull/1185) — **open / partial-local**;
+  M5 Max exact-sampling MTP leaves PP unchanged. Default adaptive depth reports
+  +1.3–3.4% TG on short prompts. Forced depth 3 reports +11% code and +15%
+  near-deterministic list, with prose roughly flat to −1.3%. An independent
+  retest measured TG 70.61→78.04 t/s (+10.5%) on code, 61.47→60.03 (−2.3%) on
+  a free-text list, and 56.95→55.37 (−2.8%) on prose. Thinking-on results were
+  about +6%/+2%/−1%, respectively, over two runs per arm. Keep depth 3
+  workload-specific and opt-in; reconcile the partial patch with batched Qwen.
+- [#1154](https://github.com/antirez/ds4/pull/1154) — **open / upstream**;
+  M5 Max Q4, fresh 16K PP: 1,376.94→1,431.25 t/s (+3.94%, primary 8-run A/B);
+  separate transplant smoke 1,366.63→1,452.29 (+6.27%). A 1K append after an
+  8K prefix was +0.31%. TG guard was 53.08→53.49 t/s in four runs, consistent
+  with flat/no decode regression. Exact logits.
+- [#1198](https://github.com/antirez/ds4/pull/1198) — **open / upstream**;
+  M5 Max Q4, fresh 16K PP gains +2.376% on warmed text and +2.274% on C source;
+  TG changed −0.061%/−0.622%, effectively flat, with exact full-frontier
+  logits. Both arms include #1154, so this is an incremental result, not an
+  independent percentage to add to #1154.
+- [#1153](https://github.com/antirez/ds4/pull/1153) — **open / merge-local**;
+  repeated Qwen3.8 Q2 image requests with a shared 1,734-token prefix fell
+  from 9.21 to 4.86 seconds/photo across 50 M3 Max requests. This is request
+  latency/cache reuse, not PP or TG throughput; split/full prefill had some
+  near-tie output differences.
+- [#1179](https://github.com/antirez/ds4/pull/1179) — **draft / not-applied**;
+  the 18-commit WIP combines verify, MTP, batching, decode and prefill. No
+  single comparable PP/TG estimate is assigned until it is split into focused
+  changes.
+
+### GLM-5.3 Flash
+
+- [#1177](https://github.com/antirez/ds4/pull/1177) — **open / merge-local**;
+  M5 Max PP at 41K: author 364.1→382.8 t/s (+5.2%); independent Q2 retest
+  408.2→426.1 t/s (+4.4%). An 8-run retest measured TG +0.3%, within noise;
+  no absolute TG rate was reported. A separate fork with extra GLM changes
+  reports +7.3% PP and uses a different baseline. BF16 router math is not
+  bit-exact; the independent short greedy output matched byte for byte.
+- [#1147](https://github.com/antirez/ds4/pull/1147) — **open / merge-local**;
+  M5 Max resident GLM-5.3-Flash-Q2 continued PP: independent runs report
+  389.4→415.6 t/s (+6.7%) at 8K→16K and 379.7→408.8 (+7.7%) at 16K→24K.
+  TG was not measured; the dispatch is prefill-only. These are not cold-PP
+  rates; the reported logits were bit-exact.
+- [#1093](https://github.com/antirez/ds4/pull/1093) and
+  [#1205](https://github.com/antirez/ds4/pull/1205) — **open / not-applied**;
+  live-KV checkpoint preservation across GLM tool turns may avoid repeated
+  prompt processing, but no comparable PP/TG t/s result is reported.
+
+### Mistral 5 (21 December 2026)
+
+PR figures below are author-reported unless identified as local. The local Nano measurements are
+recorded separately; model-backed parity remains unverified. Most upstream
+end-to-end measurements use a single session.
+
+| PR / candidate | Reported hardware and quantization | Reported result and basis | Integration / validation |
+| --- | --- | --- | --- |
+| [#1438](https://github.com/antirez/ds4/pull/1438) | M5 Ultra, resident Flash Q8_0/MXFP4 | Short greedy code TG 32.39 → 35.15 t/s and MTP 43.96 → 46.90 on first revision; later wide-residual kernel 35.64 → 37.07 and 47.50 → 49.12. | Open / merge-local. Last head has pipeline fallback. Native session GDP convolution and dense-prefix DSA skip adapted; retest on Nano. Dense-prefix index skip overlaps #1468. |
+| [#1426](https://github.com/antirez/ds4/pull/1426) | M4 Pro, streamed Nano Q8_0/MXFP4, context 2,048 | TG 29.13 → 35.26 with overlap and concurrent dispatches; reported PP roughly unchanged. | Open / merge-local in 0046. Snapshot and SSD/MTP parity passed. Native large batches and attention barriers preserved; no isolated local TG gain claimed. |
+| [#1447](https://github.com/antirez/ds4/pull/1447) | M5 Ultra, resident Flash Q8_0/MXFP4 | TG 35.18 → 36.18; MTP 48.69 → 50.30 on top of #1426. | Open / merge-local in 0047, incremental commit `d50eae0` on #1426. MTP and SSD parity passed. The concurrent section is limited to one/two rows; native larger batches retain their kernels. |
+| [#1435](https://github.com/antirez/ds4/pull/1435) | M4 Pro, streamed Nano Q4K/MXFP4 | 12,978-token PP 369.0 → 390.6 and 353.6 → 385.0 t/s; 14,336 context sweep 365.98 → 412.98. | Open / merge-local. Nano's router shape qualifies for the F32 tiled path. Test resident Q8/MXFP4; combine F16-cache work only with #1475 fix. |
+| [#1444](https://github.com/antirez/ds4/pull/1444) | M5 Ultra resident Flash Q8/MXFP4; separate M5 Max microbench | TG at 65,536 live context 27.87 → 30.48, at 262,144 20.58 → 29.24; M5 Max at 65,536 keys scores 184 → 41.4 µs and selection 217.2 → 33.2 µs. | Open / merge-local in 0031, updated to e43a903f5e86. M5 Max split cutoff remains 16 and exact 63/64/65-row fixture passed; Ultra cutoff is 64 but Ultra runtime speed is unmeasured. |
+| [#1443](https://github.com/antirez/ds4/pull/1443) | M5 Ultra Flash Q8/MXFP4, 1M context | KV allocation 32.56 → 16.31 GiB; at 65,536 PP 379.75 → 392.16 and TG 27.87 → 27.98. | Open / merge-local in 0049. Native typed cache, MTP and snapshot parity passed. Nano 65,000-context planned KV 1.42→0.73 GiB; quality mode stays FP32, disk M5S1 retained. |
+| [#1453](https://github.com/antirez/ds4/pull/1453) | M5 Ultra Flash Q8/MXFP4; M5 Max attention microbench | Short greedy TG about +0.55%, MTP +0.84%; 65,536-key F32 split kernel 57.44 → 32.83 µs for one row. | Open / merge-local. May improve per-session attention within our native batch; measured full-model gain small. |
+| [#1454](https://github.com/antirez/ds4/pull/1454) | M5 Ultra Flash Q8/MXFP4 | Optional sparse-up map gives ~1–1.4% TG on two short tasks. Combined stack #1426/#1438/#1443/#1444/#1447/#1453/#1454 reported code MTP 48.33 → 58.42 t/s for eight raw code prefixes. | Open / merge-local in 0043. GPU unit test passed; local Nano retains one sparse bank (4 MiB) and completed 12 requests with zero errors, 213.47 active TG t/s. The flag is opt-in; native one/two-row target uses it and wider grouped routes retain their measured implementation. |
+| [#1456](https://github.com/antirez/ds4/pull/1456) | M5 Ultra resident Flash Q8/MXFP4 | Greedy MTP on 20 code-prefix tasks 46.60 → 48.54; repetitive records +7.36%, new functions flat. | Open / not-applied. Greedy-only, repetition-dependent; extend to native batch only with verified per-session acceptance. |
+| [#1457](https://github.com/antirez/ds4/pull/1457) | M5 Max local synthetic Metal SSD-streaming fixtures | Identical generated output and expert reads 213→144, 96→74, 126→94, 123→88 across chunk 64/97 and 16–32-slot caches (23–32% reductions). | Open / merge-local in 0048. Opt-in `DS4_M5_SSD_PAIR=1`; real streamed Nano PP not measured. |
+| [#1465](https://github.com/antirez/ds4/pull/1465) | M1 Max Nano Q8_0/MXFP4/Q2_K, resident | PP +16.4% on 2,318-token code prompt; TG +11.59% at 65,536 and +55.28% at 196,608 live tokens. Earlier revision on M5 Ultra resident Flash PP 574.23 → 618.28. | Open / partial-local in 0051. Requested progressive allocation imported, preserving local measured kernels. F16 and FP32 growth at 8,193 tokens and mixed-capacity native batch passed. Nano initial KV 0.12 GiB/session at 8,192 rows, bounded by 65,000. Competing M1/M5 Ultra kernel experiments deferred. |
+| [#1466](https://github.com/antirez/ds4/pull/1466) | M5 Ultra resident Flash Q8/MXFP4, long indexer | 1M-key, 256-query indexer with cap 4096: 100.25 → 38.84 ms; with #1444 36.02 → 26.04. At ~20K real PP unchanged. | Open / merge-local in 0045, updated to d45a66a04731. Nano 4,096 × 262,144 score logits (4 GiB) byte-identical; GPU state passed. 12cc A/B at 256K context/cap4096: 4K/1 PP −2.48% within control variation; reverse mixed active TG +4.9%, E2E +4.5%, all zero errors. |
+| [#1468](https://github.com/antirez/ds4/pull/1468) | M5 Ultra resident Flash Q8/MXFP4 | Short-prefix MTP +~1.5–1.8%, little change after dense cutoff. | Open / merge-local in 0044, current head `143256846b4b`. Earlier dense-prefix skip overlaps #1438; pair value/index key on single-session Metal outside the dense prefix. Mistral parity passed. |
+| [#1477](https://github.com/antirez/ds4/pull/1477) / [#1432](https://github.com/antirez/ds4/pull/1432) | M5 Ultra resident Flash, Chat tools/vision | Visible-only image tool result 3.398 → 0.367 s with cache reuse; separate 16-request stop test eliminated six rewinds (~23.7 s total). | Open / not-applied. #1477 includes #1433; adapt stop logic to native Mistral batch. Agent latency, not raw PP/TG rates. |
+
+Quality and compatibility prerequisites: [#1434](https://github.com/antirez/ds4/pull/1434)
+addresses greedy-to-sampled logits, [#1429](https://github.com/antirez/ds4/pull/1429)
+addresses checkpoint restore, and [#1470](https://github.com/antirez/ds4/pull/1470)
+reports exact quality-mode single/two-row logits and GDP state with ~1.5% TG
+cost. [#1475](https://github.com/antirez/ds4/pull/1475) fixes the typed-cache
+interaction between #1435 and #1443. Integrated as 0050; typed pair and quad Metal kernel tests and Nano native batching passed.
+
+#### Local Nano measurements (21 December 2026)
+
+User-reported AIPerf and server timing on M5 Max, resident Nano
+Q8_0/MXFP4, 12 resident sessions, approximately 1,000 input tokens. The
+following are observed timing windows, not controlled speedup ratios.
+Acceptance, active session count, prompt content and output length vary.
+
+| Local optimization | Observed result | Decision |
+| --- | --- | --- |
+| 0034–0037, batched MTP predictor and cache advance | About 120–132 aggregate TG t/s; 12-session profile 24 target rows, draft 7.65 ms, target 116.10 ms, sample 12.31 ms, advance 1.21 ms, 62.5% acceptance, 142.0 emitted t/s | Retain independent cache state and stage profiling. |
+| 0038, packed DSA projection | Target 118.19 ms in a 24-row window; no clear gain | Available via DS4_M5_BATCH_DSA_PROJECTIONS; user later obtained similar paired-expert rates with both settings. |
+| 0039, ARM sampling | Sample 12.47 → 1.73 ms; one window 160.6 emitted t/s | Retain. |
+| Concurrent GDP experiment | Target 118.89–134.89 ms with 24 rows, emitted 135.3–141.1 t/s | Omit from Edge. |
+| 0040, adaptive MTP | Plain 12-row target 70.32–78.65 ms, 152.2–169.3 emitted t/s in forced-plain comparison. Adaptive selected plain when it was faster. | Retain. |
+| 0041, paired MXFP4 routes | Mostly plain, 9–11 active sessions, target 52.52–55.73 ms, 179.5–205.7 emitted t/s. DSA enabled and disabled both reached roughly 200 t/s. | Retain; model-backed numerical parity remains unverified. |
+| Padded Q8 TensorOps experiment | Mostly speculative, 12 active sessions, target 95.67–109.40 ms, 152.3–174.1 emitted t/s. | Combined with 0041: at 12 active sessions target 76.33–76.90 ms, emitted 223.3–225.1 t/s, policy preferred speculation at about 60–62% acceptance; 11-session plain windows around 200–202 t/s. Retain the combination. |
+| 0041, four-route MXFP4 extension | Synthetic alternating kernel launches with four/eight routes showed 16–17% lower up-projection time and 25% lower down-projection time, with bit-identical outputs. User Nano profile at 12 sessions reached 227.1–233.4 emitted t/s, target 74.81–75.25 ms, versus prior 76.33–76.90 ms. | Folded into 0041; small full-model gain, acceptance varied. |
+| Three-route MXFP4 experiment | Local 12-request A/B with 1,000 input and 1,024 output tokens: 205.10 → 191.78 active TG t/s; target ~77.8 → 85.9 ms at full verify width. Subsequent control 205.98 t/s. | Exclude from Edge. |
+| Paired padded Q8 experiment | Bit-identical synthetic Q/K at 12/24 rows, 0.1780/0.1740 → 0.1313/0.1318 ms. Full 12-request A/B: 205.98 → 200.00 active TG t/s; full-width target ~76.6 → 75.2 ms. | Mixed result; keep isolated. |
+| [#1454](https://github.com/antirez/ds4/pull/1454), 0043 | Exact signed-zero sparse GPU test passed. One actual Nano bank qualified, 4 MiB order map; 12-request AIPerf with opt-in 213.47 active TG t/s and 0% errors. | Retain as optional; no controlled evidence of speedup at 12 sessions. |
+| PRs #1454, #1468, #1466, #1426, #1447, #1457 (0043–0048) | Local Nano 12-request AIPerf: 201.38 active aggregate TG, 167.14 E2E TG, 0% request errors, full-width timing windows 214.9–229.4 emitted t/s. Control runs 205.10 and 205.98 active TG. GPU session state, Metal kernels, synthetic Mistral parity including SSD, MTP, TP, vision and snapshots passed (optional NumPy calibration fitting skipped). | Retain upstream features; observed throughput variability, no separate resident speedup established. |
+| PRs #1443, #1475, #1465 (0049–0051), integrated nine-PR stack | Nano 12-request AIPerf, 1,000 input / 1,024 output max: active TG 218.50, E2E TG 180.51, TTFT 11.21 s, 0% errors. Full-width 12-session windows 229.9–235.1 t/s, target 74.90–75.97 ms; controls 205.10 and 205.98 active TG. Planned KV per session 1.42→0.73 GiB, initial 0.12 GiB, shared 12-session context workspace estimate 17.94→9.45 GiB. | Retain: full Mistral parity, typed Metal kernels, session state, cross-F16/F32 snapshots and 8,193-token growth passed; optional NumPy calibration fitting skipped. |
+
+#### Local prefill optimization (21 December 2026)
+
+| Candidate | Result and decision |
+| --- | --- |
+| Prefill chunk sweep, resident Nano, 12 requests, 4096 input / 1 output | Active PP 1176.58 / 1108.64 / 1100.15 t/s at requested 2048 / 4096 / 8192 (actual cap 6553). TTFT 41.76 / 44.32 / 44.66 s, identical 50,143 prompt tokens, 0% errors. Retain 2048. |
+| 0052 direct MXFP4 SIMD fragment prefill | Synthetic Nano expert dimensions 2048 rows/512 experts, staged→direct 13.55→12.66 ms up and 16.90→15.17 ms down at four tiles, bit-identical. Model-backed 4K PP 1176.58→1282.33 t/s (+9.0%), TTFT 41.76→38.31 s. Seed-controlled 1K/1024 A/B PP 930.82→1038.45 (+11.6%), active TG 204.13→206.63, E2E TG 166.65→170.95, 0% errors. Full-width target timing comparable; completion lengths varied under adaptive MTP. Permanent GPU up/down parity test passed. Retain. |
+| 0052 route-width specialization (folded) | Exact Nano synthetic 1024 rows 21.136→18.201 ms, 2048 rows 36.295→30.764 ms, bit-identical. Model 4K PP 1138.66→1147.33; 1K forward 1021.93→1031.57 and reverse 1073.66→1096.26, zero errors. Retain. |
+| Compact indirect expert dispatch (local trial) | Microbenchmark 1024 rows 18.753→18.887 ms and 2048 rows 32.937→33.489 ms. Model 4K PP 1140.35 comparable to 1138.66 control. Reject. |
+| Native multi-session PP (local trial) | GPU parity passed including continuation and cancellation. Complete short suffix packing PP-only 1047.30→1164.57 (+11.2%), but mixed workload active TG 174.44 versus prior 206.63 and 4K PP 1039.19 versus 1138.66. Leave isolated. |
+| GDP prepared scan (local trial) | GPU bit-exact output, recurrent state and snapshot at 64/257/2048 rows; synthetic 2048-row scan 13.438→9.824 ms. Real 4K PP forward 1153.02→1096.64 and reverse 1001.07→851.07, zero errors. Reject. Host load drifted during these experiments; reverse order confirms regression. |
+| 0053 Mistral speculative EOS boundary | Live Nano tool turns at 51,162 and 57,991 tokens stalled for approximately 42 and 49 seconds after decoded EOS; process sampling confirmed a full prefix re-prefill from server_generation_rewind. Retain exactly the already committed closing EOS when checkpoint and block match. Focused server tests cover valid and invalid boundaries. |
+| 0053 live long-context validation (21 Dec 2026, 256K launcher) | Actual user model log `/tmp/ds4-bench-logs/mistral5-nano-20261221-222213-18573.log`: 28 decoded EOS tool turns over 50K tokens, all complete within the same logged second; 27 next same-slot requests start at the exact EOS-inclusive prefix, one later request has a different prefix. Example req 76 closes at 133213, req 77 starts at 133213. Previously 42–49 s replay. |
+| Plan phase 0 mixed fresh control | 12 requests, seeded 1000/1024, 65000 context, MTP, 2048 PP chunk: active TG 203.10, E2E TG 172.80, active PP 1173.73 t/s, TTFT 9.929 s, 0% errors. Logs `/tmp/ds4-bench-logs/plan-phase0-mixed-12.IE0eZW`. |
+| Plan phase 0 4K PP fresh control | 12 requests, seeded 4096/1, active PP 915.95 t/s, input throughput 915.91 t/s, TTFT 53.642 s, zero errors. Host load and absolute throughput varied; use contemporaneous control pairs. Logs `/tmp/ds4-bench-logs/plan-phase0-pp4k-12.OX9VCE`. |
+| Plan GDP four-column recurrence (isolated `9d5b96b1`) | Actual Nano 24x128x64: 1/24/64/257/2048 rows exact output/state/snapshot where requested. 2048 micro 9.981→5.738 ms. Model 4K PP forward 1316.82→1243.47 and reverse 1254.89→1230.43, all zero errors. Reject: lower real PP despite micro gain. Results `/tmp/ds4-bench-logs/plan-gdp-cols-ab.console`. Next try shared threadgroup normalization without reducing occupancy. |
+| Plan GDP shared threadgroup normalization (isolated `3d7c4496`) | Reuses normalized Q/K and gates locally across four SIMD groups while keeping original two value columns, exact 1/24/64/257/2048 outputs/state/snapshots. 2048 micro 11.330→6.582 ms. Real model 4K PP 1294.70→1265.99 and reverse 1277.65→1230.86, zero errors. Reject. Dense affine parallel composition requires 128x128 transition matrices per head/segment for three Householder updates, increasing work and scratch; tested low-overhead tiled and fused alternatives did not improve end-to-end. `/tmp/ds4-bench-logs/plan-gdp-shared-ab.console`. |
+| Plan Nano TensorOps 64x32 expert kernel (isolated `790e5ee5`, runtime MSL lvalue correction `3900ce89`) | Actual 768/4096 dimensions, T67/131 and route tile partitions 2/4 pass bounded-error up/down fixture. 4K PP forward 1316.01→1140.52, reverse 1210.24→1089.53, zero errors. Reject single-buffer staging; double-buffer variant `5f4ca384` next. Logs `/tmp/ds4-bench-logs/plan-expert-pp-ab.console`. |
+| Plan route8 MXFP4 (isolated `61840629`, exact fixture correction `651d2586`) | T1–32 route counts/tails, both Nano projections, bit-identical to current pair/quad; staged reference has max relative error 0.0000195 in fixture. T24 12-launch micro up 7.103→7.235 ms, down 7.183→7.223 ms. Real 12cc 1K/1024 active TG forward 202.69→202.96, reverse 196.47→198.42; E2E 169.44→169.16 and 164.10→164.48, zero errors. Neutral within variance and micro slightly slower; reject. `/tmp/ds4-bench-logs/plan-expert-route8-ab.console`. |
+| [#1469](https://github.com/antirez/ds4/pull/1469) (open, not applied) | Current Edge 0039 already vectorizes finite/max scan. Adapted PR lane-ID scan `1c2e35d3`; isolated 262144-logit CPU comparison exact with masked inputs, tied maxima and tail lengths, 1000 iterations old 49.96/50.68 ms versus PR 92.28/93.70 ms. Reject overlapping PR; retain existing faster local vectorization. |
+| [#1461](https://github.com/antirez/ds4/pull/1461) (open, existing local equivalent) | Edge `ds4_session_payload_bytes` already computes Mistral-specific header, token, logits and tensor payload lengths. Live 256K snapshots succeeded. No duplicate import. |
+| Plan snapshot NEON conversion (isolated `9b764fc3`) | Exhaustive 65,536 half and 262,144 F32 inputs including rounding/tails/saturation matched scalar bits. CPU 65,536 values x80 F16→F32 1.80→0.42 ms, F32→F16 6.43→1.54 ms. Actual model cache timing and compatibility pending. |
+| [#1471](https://github.com/antirez/ds4/pull/1471) (open) | Write payload once in cache directory and backfill length, avoiding temporary payload plus final file write. Adapt to current eviction and trailer accounting; model snapshot timing pending. |
+| [#1439](https://github.com/antirez/ds4/pull/1439) and [#1470](https://github.com/antirez/ds4/pull/1470) (open) | Candidate correctness fixes for clamped activation/extreme router and quality split-attention with one-row scratch, PR source adaptations in `/tmp/ds4-pr-fixes-plan`. Pending Metal parity and model test. |
+| Plan phase 4/5 synthetic GPU screens | Batch predictor argmax actual V262144×12 exact, sequential 6.490→batched 3.015 ms (single measured pass, model A/B pending); fused pair norm and independent padded QKV overlap exact. `/tmp/ds4-bench-logs/plan-mtp-parity.log`. |
+| Plan MTP batched generic argmax (isolated `a4b383ad`) | 12cc 1K/1024 model active TG 206.64→202.70, reverse 201.49→201.96; E2E 173.88→171.87, reverse 168.23→167.30, zero errors. No gain, reject generic batch sort. New two-pass direct argmax `159ffd31` / `ff5705df` avoids sort/merge ladder for single and batched Mistral. Pending GPU test. Logs `/tmp/ds4-bench-logs/plan-mtp-argmax-ab.console`. |
+| Shared generic MXFP4 failure diagnosis | `tests/test_mxfp4_metal` fails baseline with MPP down, passes with `DS4_METAL_DISABLE_MXFP4_MM_ID_MPP=1`, confirmed `/tmp/ds4-bench-logs/plan-mxfp4-no-mpp.log`. Existing source path bug isolated to MPP down; correction under investigation. |
+| Plan direct Metal shared-buffer snapshot (`3d46d941` with NEON `9b764fc3`) | Synthetic Mistral snapshot F16 continuation, F32 import and CPU round-trip passed with both flags enabled. Actual 256K growing-context control started; compare actual serialized sizes, save times and restored cache compatibility. |
+| Plan starting-source 256K growing conversation control | Real prompts 1398 / 15894 / 66085 / 129134 / 239934; exact live cached previous prefixes 0 / 1399 / 15895 / 66086 / 129135. Incremental PP 1185 (14495/12.23s) / 1167 (50190/43.02s) / 1048 (63048/60.14s) / 899.38 (110799/123.20s) t/s. At 240089 tokens, cached 240062, only 27 PP in 0.120s, 128 TG at 72.34 t/s; 240217-token 4724 MiB disk save 1326.2 ms, peak sampled RSS 53.77 GiB (not full GPU resident accounting). Zero failures. Logs `/tmp/ds4-bench-logs/plan-long-control.GyRLWc`. |
+| Snapshot benchmark timing correction | Existing Edge `save_t0` starts after `ds4_session_stage_payload`, so its printed `save=` excludes serialization/staging. The PR #1471 timer includes serialization. Use diagnostic control `622cfec8` with timer before stage for fair complete-checkpoint comparison; same-state payload save/restore fixture `ed8d59a2` isolates conversion cost. |
+| PR #1439/#1470 correctness screen | Extreme Mistral squared ReLU and router exact; one-row quality split attention exact; #1470 retained as 0054. Generic fused MXFP4 MoE test `bout` fails identically on baseline and PR candidate (max_abs=1.08545), separate investigation underway. Model regression test pending. |
+
+| 0055 Mistral NEON/direct snapshot | Real Nano 32768-token checkpoint, 703922228 bytes, exact logits and subsequent token after restores. Scalar save 45.862/46.307 ms, restore 77.561/76.408 ms; NEON 16.682/16.796 and 43.459/45.762; direct + NEON 11.898/11.749 and 41.693/39.813. Retain both on Apple Mistral; original M5S1 bytes preserved. `/tmp/ds4-bench-logs/plan-real-kv-perf.log`. |
+
+| PR #1471 complete-timer A/B (0056) | Actual 66K growing Nano, matching snapshots, exact cached follow-up 66213/66240 and 128 output both; 32K save 234.8→105.2 ms, 42K 320.6→124.7 ms, shutdown 363.7→262.0 ms. Control `plan-kv-fair-control.PIjcxe`, PR `plan-kv-fair-pr.zkHnic`; both conversion flags off to isolate disk path. CPU near-tail cache regression passed. Retain single-write checkpoint. |
+
+| 0057 shared Metal MPP scratch bug | Upstream main already has allocation defect: non-packed MXFP4/IQ2 MPP selected while `mm_id_mpp_active` only marked Q4, allocated 8KiB instead of 12KiB for double A/B staging. Correct selected-pipeline flag, no shape downgrade. T48/T64 Nano dimensions exact F16 mids, per-route max 1.67e-6, summed 3.10e-6. Previously failing generic fused MoE max 1.08545 now 1.19e-7, PASS. `/tmp/ds4-bench-logs/plan-mpp-fix.log`. |
+| Phase 2 DSA warmed exact screen | Tiled selector exact at actual 64K/262K, H4/8 T1/2/16, 2.18–3.36→1.53–2.72 ms. Shared H4/T2 16K 1.89→1.75, 64K 1.83→1.87, 128K 2.04→2.33 ms. Query-first H4/T128 32K 2.87→1.73, 64K 3.22→3.33 ms with exact causal scores and selected IDs. Real model evaluation next. Logs `plan-dsa-warmed.log`, `plan-dsa-query-parity.log`. |
+| Phase 4 MTP direct argmax screen | Warm V262144 T12 exact including ties: original 1.30–1.55 ms, generic batched 0.93–0.94, direct two-pass 0.173–0.182. Real model A/B underway. `/tmp/ds4-bench-logs/plan-pairbatch-parity.log`. |
+| Phase 6 native prefill parity | Synthetic F32 mini Mistral MoE/MTP fixture passed both standard and quality packed independent continuation, max logits difference below 1e-5. Model benchmarks pending. `plan-native-parity.log`. |
+
+| Phase 4 direct argmax 12cc mixed (512 max) | Warm micro 8x faster, but A/B active TG 213.45→210.02 and reverse 212.79→211.35, E2E 152.76→152.96 and 153.44→154.26, all zero errors. Full-width draft ~5.7→4.7 ms offset by target variation. No 12cc end-to-end gain established; evaluate smaller single/6-session path before decision. `plan-argmax2-*`. |
+
+| Phase 1 double-buffer TensorOps MXFP4 (5f4ca384) | Actual Nano 12cc 4K PP: forward 1208.34→1050.07, reverse 1256.03→1071.98 t/s, zero errors. Exact/bounded kernel parity passed, but both real orders regress 13–15%. Reject. Logs `plan-expert-double-*`. |
+
+| Phase 2 real 66K DSA screen | Exact same 66085-prompt and 66260 cached follow-up, 256 output, control/tiled/query-first 50K incremental prefill 40.958/40.988/41.374 s; cached TG 84.62/84.60/84.35 t/s. No real 64K gain despite micro selector improvement. Profile at 16K: 72 PP calls score 118.44 ms, select 44.62 ms, attention 793.79 ms; 304 decode calls 52.46/59.91/54.94 ms respectively (diagnostic wall time includes barriers). Attention is main PP stage; inspect traffic, test near-256K cached decode separately. Logs `plan-dsa-long-*`, `plan-dsa-stage-profile.*`. |
+
+| Phase 6 initial-only native short pack (4096 scratch/budget) | Actual 12cc PP 1K/1: baseline PP1 1127.57, PP4 1201.10, candidate PP4 1228.45 t/s, one 2077-row group at 1505 t/s. Mixed 1K/512 PP 1165.50→1099.34, active TG 222.98→220.21, E2E 162.85→158.74, all 0 errors. Candidate only packs the first group because first prefill completion registers a generation before any decode actually runs. New bounded initial-burst guard `02ec6c58` permits pack while no generation has taken a decode turn and no grace is configured; server tests pass, retest. Logs `plan-native-short-*`, `plan-native-mixed-*`. |
+
+| Phase 6 initial-burst policy (02ec6c58) | Real 12cc: 1K/1 PP 1319.18 (PP4 same-cap control 1201.10, PP1 1127.57), four groups at 1374–1496 t/s. 1K/512 mix PP 1165.50→1232.31, active TG 222.98→228.12, E2E 162.85→168.69. Reverse full 1K/1024 mix PP 1119.13→1252.57, TTFT 10428.66→9285.87 ms, active TG 212.71→211.50, E2E 178.11→180.15, zero errors. Candidate long 4K/1 PP 1299.49, matched long control and staggered tests running. Logs `plan-native-burst-*`. |
+
+| 0058 native initial-burst prefill final gates | Matched 4K/1 long scalar control 1316.20 vs candidate 1299.49 (−1.27%, within observed run spread). Actual 12-worker staggered 24 requests, short 130 and long 6466-token prompts, wall 70.47→67.90 s, aggregate 15.64→16.05 completion t/s, TTFT 17.63→17.58 s, all requests successful. Some second-turn greedy lengths differ after alternative chunking; synthetic packed normal/quality logits bounded <1e-5. Retain bounded feature, no native packing once a current generation has executed a decode turn. Cancellation and integrated tests pending. `plan-native-staggered-*`. |
+
+| Vision upstream #1430/#1464/#1463 screen | Weight-free grouped-query attention passes 27/255/256/259/1531 rows, 2–16 heads, max error 5.61e-7. Actual embedded Nano CPU/Metal embedding fixture fails at 140x112 both starting Edge relL2 0.009646167 and #1430/combined 0.009655713, smaller cases within 0.0011. Upstream #1440 fixes BF16 matrix activation staging using half, including overflow above 65504 in vision FFN; adapting with scaled-row regression before accepting vision changes. Actual full-image A/B underway. Logs `plan-vision-parity*`. |
+| PR #1439 + 0057 correctness | Shared generic fused MXFP4 fixture fully passes with both fixes, previously failed before 0057. Model regression screen remains. `plan-pr1439-final-parity.log`. |
+| Phase 1 bulk expert host encoding | Candidate `a8e8d6a1` grouped up/down with preserved geometry and intervening barrier passed complete GPU session-state test including exact actual Nano-shaped fixture, actual model pending. `plan-expert-bulk-parity.log`. |
+
+| Vision real-image baseline (embedded Nano) | Seven encodes per fixture (one warmup, six median), 1000×800 text 9805.73 ms, spatial 9872.11, 1200×700 diagram 10406.02, 1400×900 screenshot 20258.78, 512×507 earth 1862.36. Every image repeat byte-identical. Live process sample confirms CPU `m5_vis_mm_mt` dominates projector time. PR1430-only and full candidate next. `plan-vision-bench-ds4-edge-m5-vision-baseline.log`. |
+
+| PR #1430 actual isolated projector | Text 9805.73→6230.11 ms, spatial 9872.11→6226.93, diagram 10406.02→6616.10, screenshot 20258.78→14655.85, earth 1862.36→809.45; 28–57% lower full-file encode latency. Each candidate repeat byte-identical, but baseline and candidate hashes differ (GPU projector arithmetic), CPU/Metal 140×112 reference still has baseline drift until #1440. Full fixed candidate in progress. `plan-vision-bench-ds4-edge-m5-vision-pr1430-only.log`. |
+
+| Full upstream vision chain #1430+#1464+#1440, actual embedded Nano | Text 3190.41ms (baseline 9805.73), spatial 3104.78 (9872.11), diagram 3454.11 (10406.02), screenshot 6285.83 (20258.78), earth 589.74 (1862.36). Repeated embedding hashes are identical within each variant; approximately 67–69% latency reduction for all five fixtures. Actual CPU/Metal reference and finite screenshot gate in progress. `plan-vision-bench-ds4-edge-vision-pr1430-1464.log`. |
+
+| Vision #1440 validated correctness and retained #1430/#1464/#1463 | Actual 140×112 embedded Nano CPU/Metal worst relative L2 starting Edge 0.009646167, pre1440 stack 0.009655713, final F32 0.000187914; smaller cases 8.82e-6 or better, full and truncated layer tests pass. Scaled BF16 input >65504 regression plus GLM KDA GPU test passes. Actual screenshot fixed encoder 6100.79 ms, nonfinite=0, repeated hash `9d4a0ed6a36f5aaf`. Retain PRs as 0059–0062; raw float exponent finite assertion added for fast-math test. `plan-vision-f32-final-parity.log`. |
+
+| PR #1434 correctness (0063) | GPU session-state fixture passed; actual Metal synthetic mini Mistral server greedy `ignore_eos` MTP vs plain exact text/finish/completion count (6 tokens). Correct upstream fixture comparison to expected committed row. Retain to materialize stale host logits before stop filtering, sampling, logprob/copy and snapshot. Full Python suite initially lacked `ds4` in candidate worktree; targeted server case ran and passed, integrated full suite pending. `plan-pr1434-gpu-state.log`, `plan-pr1434-ignore-eos.log`. |
+| Vision attribution and numerical check | Pre-1440 grouped attention screenshot 6192.92 ms versus PR1430-only 14655.85, same candidate hash `85b63fba4fa0936f`. #1440 fixed hash and reference quality; raw-exponent scaled fixture passes even with fast-math. `plan-vision-pre1440-screenshot.log`, `plan-vision-raw-finite.log`. |
+| NEON saturation follow-up | Alternative numeric SIMD clamp bit-exact on CPU including qNaN/sNaN, ±0, infinities, tails and saturation, but 1.26 vs retained 1.27 ms at 80×262144 values; no benefit. Shared F32 staging is required for F32→F16 restore, existing direct writes already skip tensor copy. Reject. |
+| Phase 2 eight-head shared attention first fixture | `5da04617` failed bitwise comparison at actual Nano H16/D256/T32/top-k2048. Investigating before any real-model benchmark; no import. `plan-dsa-oct-parity.log`. |
+
+| PR #1439 real model screen | 12cc 1K/512 integrated control vs PR: active PP 1194.38→988.55, active TG 212.19→170.69, E2E 158.05→128.35, full-width target ~78→100ms; 0 errors and extreme numerical fixture passes. Reject this implementation as-is. New isolated safety-preserving `e3726d45` uses one-pass unsigned local candidate selection plus branchless positive activation, tests pending; retain only if correctness and throughput recover. `plan-pr1439-integrated-*`. |
+
+| Phase 4 direct argmax single/small | 6cc 512 active TG 120.68→119.89, E2E 92.84→94.92 (neutral); 1cc/512 active 70.75→72.23, E2E 60.54→61.68; reverse 1cc/1024 active 86.72→87.36, E2E 80.45→81.08, zero errors. Scoped candidate `04957ead` keeps native batched path, uses two-pass GPU reduction for sequential M5 predictor/verification only; integrated fixture and model checks pending. `plan-argmax1-*`, `plan-argmax6-*`. |
+| Phase 5 batch pair normalization | Actual 12cc 512 control→pair active TG 183.11→185.71, E2E 135.56→131.53, zero errors; exact fixture, no useful mixed improvement. Reject pair-normalization candidate. `plan-fusion-pairs.oYXbtn`. |
+| 0064 batch QKV overlap | Exact T24/E3072 GPU fixture; full-width target from ~92–93 to ~87–89ms forward. Actual 12cc 512 forward active TG 183.11→191.70, E2E 135.56→135.49; reverse active TG 206.21→212.87, E2E 149.35→154.47, all zero errors. Retain on M5 12–31 Q8 rows with independent outputs; `DS4_M5_BATCH_QKV_OVERLAP=0` opt-out. Logs `plan-fusion-*`. |
+| Phase 6 cancellation test refinement | 25-token native packed run completed all ten exact clients and follow-up and trace contained one prefill cancellation and one generation cancel after 3 tokens; shared trace interleaving invalidated per-request block parser. First 1K rerun warmed a disk checkpoint via reference request and tested after-restore cancellation instead of packed prefill. Driver corrected to omit warmup, rerun with min checkpoint > prompt. `plan-native-cancel.KpH4h7`, `plan-native-cancel1k.IIR0yU`. |
+| Phase 2 oct mismatch diagnostics | 121686 bit differences across 131072 float values, no nonfinite, max absolute 1.49e-8, first 0.00316209137 vs 0.0031620909. Tiny cross-kernel floating rounding. Expand bounded fixture and evaluate real model before retaining. `plan-dsa-oct-diagnostic.log`. |
+
+| PR #1477 actual 47K visible tool continuation (0065) | Both initial calls same 47130 prompt tokens, 91 completion, one tool, ~38.8s. Original visible-only replay cached 40960 and regenerated 6189 prompt tokens, 6.270s total. Candidate preserves 47222 EOS-inclusive tokens and evaluates only 9 new tokens, PP 0.042s, total 0.562s (42 output vs previous 57). Retain PR's own source commit with suffix starting after EOS; stacked #1433 rewind is unnecessary and omitted. Server tests passed. `plan-pr1477-tool-control.UrXyqW`, `plan-pr1477-tool-candidate.ky3wZr`. |
+| Phase 6 actual cancellation | Corrected trace parser and cold driver: 25-token 12cc all ten exact greedy successes, both real prefill and TG cancellations and exact fresh follow-up. 1025-token 12cc packed case all ten clean length=128, both cancellation stages confirmed, exact follow-up; 4/10 hashes identical to reference, six share a coherent alternate continuation, consistent token counts. Investigate same uninterrupted control to isolate batch numerical variation. `plan-native-cancel-short-final.ETNmH5`, `plan-native-cancel-cold1k-candidate.XQVfOx`. |
+| Phase 2 expanded oct fixture | Five F16/F32 quality dense/sparse shapes (T32/33/48, K0/1/257/2048), max absolute <=8.94e-8, RMS <=4.56e-9, zero nonfinite. Bounded parity passes after measuring actual floating-point drift; real long PP next. `plan-dsa-oct-bounded.log`. |
+
+| Phase 6 cancellation and greedy variation control | Actual 1025-token canceled scalar control: 10 successful, 9/10 exact, two response hashes `6cee2abe…`/`c7c1e027…`; same two hashes in native packed canceled case (4/10 reference exact), same exact follow-up hash `6cee2abe…`. Uninterrupted native 12-request burst also produces two coherent alternatives (one shared hash), all same length/usage and no cancellation markers. Thus strict cross-slot text equality is not stable even without native packing or cancellation; cancellation lifecycle itself passes (short exact, 1K both real cancellation stages and successful clients, exact follow-up vs scalar). Keep strict diagnostic reporting variant; no hidden failure. `plan-native-cold1k-control-repeat.87ww9u`, `plan-native-cold1k-uninterrupted.ebjXQZ`. |
+
+| Moved PR #1466 new head `d45a66a04731` | Added FFN scratch reuse for GDP and DSA aux when 10980 floats/row fit MAX_FF 12288. Nano saves 85.78 MiB at 2048 rows, 171.56 MiB at 4096 (independent of context). Agent adapted existing SSD scratch budget and unified allocator/estimator with CPU fixture. Actual Nano same-binary 4096×262144 F32 quality logits (4GiB) separate/shared byte-identical SHA256 `b9ef77c941e08fc73c5588ef7d82e4e0daa2a4d26b3b54a9736683e4cecacecf`; CPU and GPU session state pass. Server throughput and owning 0045 reroll pending. `plan-pr1466-nano-alias.log`, `plan-pr1466-gpu-state.log`. |
+| PR1456 Mistral history draft adaptation | 8 repeated greedy edit turns 1cc exact text/reasoning/counts, 57.45→62.80 aggregate t/s (+9.3%), 85 matches/81 bypass/76 accepted/5 rejected/4 stop fallbacks. 4cc 32 requests all exact, 84.19→84.96 (+0.9%); per-slot bypass acceptance 94–96%. Less repetitive long comparison pending, preserve greedy-only verified state. `plan-lookup-1-*`, `plan-lookup-4-*`. |
+| Phase 1 bulk expert encode | Actual 12cc 4K PP 1275.79→1159.11 (−9.1%); reverse mixed 512 active TG 179.17→187.58, E2E 128.49→134.19, PP 876.10→906.56. Exact kernel parity. Refine to resident decode only (`2031bbfc`) to avoid PP regression, measure same binary. `plan-expert-bulk-*`. |
+| PR1439 refined correctness | One-pass `e3726d45` reverse real 12cc active TG 203.11→213.26, E2E 152.40→158.00, PP 1170.24→1174.67, zero errors; extreme fixture exact. Further nonfinite selected weight correction `763625c8` mixed +Inf/finite/−Inf/NaN, all−Inf, allNaN GPU fixtures all exact; final model screen pending. `plan-pr1439-fast-*`, `plan-pr1439-nonfinite-parity.log`. |
+| Phase 4 scoped direct argmax integrated screen | Specific M5 one/two-row V262144 exact GPU fixture incl +Inf/NaN/ties passed, 12cc native path active 202.73 vs recent control 203.11, full-width target similar. Single final candidate 78.54 vs same-binary control85.93 in one ordering, contradicts small original 2.1%/0.7% gains. Retest before retention. `plan-single-integrated-*`. |
+
+| Phase 2 oct attention real-model screen | Actual 1-session 66K growing Nano: 14.5K incremental PP 11.436→13.164s; 50.2K 44.138→51.573s, cached TG 75.33→71.48 t/s, all successful. F16/F32 bounded parity passes but doubled head-group footprint likely reduces occupancy. Reject oct. `plan-dsa-oct-long-control.iZVVee`, `plan-dsa-oct-long-candidate.sNTtxM`. |
+
+| PR1456 generic long greedy comparison | Actual 2-session 16K growing-context output, all six response hashes/usage exact against baseline. Long prefill+decode 29.18/28.92→29.34/28.95s; cached 256 output requests 5.31/5.48→5.45/5.67s. Only 21 matches/19 accepted, long cached decode 2.7–3.5% slower. Retain repeated-edit optional mode only (single repeat +9.3%, normal sampled path untouched); integrated source adaptation and tests pending. `plan-lookup-long-control.3IoBQg`, `plan-lookup-long-candidate.XmvcfR`. |
+
+| PR #1439 final adaptation (0066) | Original regression corrected with one-pass unsigned expert scan, bounded branchless activation, and finite normalization for selected NaN/−Inf or wholly degenerate rows. GPU squared ReLU/router/ties/mixed nonfinite/all−Inf/allNaN exact. Final 12cc 1K/512 candidate→control order: active TG 192.72→200.29, E2E 140.72→144.21, PP 1004.12→989.89 (−1.4%), all zero errors. Earlier one-pass reverse also 203.11→213.26. Retain adapted PR, no supplemental patch. `plan-pr1439-safe-final.ZxNRcu`, `plan-pr1439-safe-control.C99rHL`, `plan-pr1439-nonfinite-parity.log`. |
+| Phase 4 context policy first pass | Actual 2cc 16K MTP on/off, cached 256 tokens: existing adaptive 5.05/5.07s, context-aware 4.90/4.97s, plain no MTP 5.49/5.62s. Five of six response hashes identical; one cached output differs with verified schedule while token usage remains exact. Reverse-order policy comparison pending. `plan-mtp-context-*`. |
+
+| PR #1456 retained as 0067 | Repeated 1/4cc exact model evidence and generic long exact with modest slowdown led to explicit opt-in only. Source cleanly adapted over 0063 logit coherency, 0058 native prefill, 0064 QKV overlap and retained EOS. Integrated CPU session test passes; final GPU/repeated-edit check pending. |
+
+| Phase 1 resident-only bulk expert encoding refinement | Actual 12cc 1K/512 same-source control→candidate active TG 200.92→199.28, E2E 144.94→143.50, PP 996.35→986.08. Neutral/slightly slower after earlier broad mixed apparent gain and real 4K PP regression. Reject. `plan-expert-tg-only-control.FDuBMs`, `plan-expert-tg-only-candidate.9mMZHY`. Phase 1 distinct TensorOps, route reuse and bulk encoding avenues exhausted with model evidence. |
+
+| Final scoped single argmax candidate reject | Actual same-binary 1cc/1024 direct candidate vs control 78.54 vs85.93 active TG, E2E 72.97 vs79.70; retry direct75.48 vs76.28, E2E70.03 vs71.08. Original isolated 0.7–2.1% apparent wins did not reproduce on current integrated source. Direct kernel exact and low micro latency, but no repeatable model gain. Reject. `plan-single-integrated-*`. |
+
+| Phase 4 context policy reverse | 2cc 16K cached 256-token decode candidate 4.930/4.939s, default control 4.859/5.005s (neutral). First-order +2–3% not repeated; MTP-off first-order 5.492/5.617s confirms ordinary MTP benefit. Reject new context bucket policy, retain existing adaptive schedule. `plan-mtp-context-reverse-*`. |
+
+| Integrated PR1456 validation | Candidate rebuilt with 0063/0064/0065, GPU session-state and server unit tests pass. Real repeated 1cc eight turns all exact vs original control, 62.61 vs57.45 completion t/s (+9.0%), confirms opt-in benefit after integration. `plan-history-integrated-gpu.log`, `plan-history-integrated-repeat.lajU1h`. |
+
+| Moved #1466 actual server A/B | Same binary forced separate/shared, 262144 configured context, 4096 prefill, 12cc. 4K/1 active PP 1216.44→1186.31 (−2.48%, within observed control variability). Reverse 1K/512 active TG 193.08→202.52, E2E 139.89→146.23, PP 981.03→1012.29. Both actual allocation paths logged `floats=10980 capacity=12288 rows=4096`; 171.56 MiB savings per full prefill workspace, exact actual 4GiB logits, all zero errors. Retain updated head in owning 0045; rerolled in original owner steps. `plan-pr1466-shared-*`. |
+| Moved #1444 new `e43a903f5e86` | Live head extends M5 Ultra split DSA selector cutoff 32→64 and adds exact 63/64/65 boundary test. M5 Max cutoff remains 16, other devices remain 2; adapt owning 0031 and test Metal fixtures. No M5 Ultra hardware present, performance on that device unmeasured. |
+
+| Integrated starting-source control, actual 256K configured context | Source `548eb532`, 2048 prefill cap, PP1, 1K/1024 mixed. 1cc active TG 75.69, PP 1031.27, E2E TG 70.52, TTFT 0.970s; 6cc TG 150.82, PP 1070.02, E2E 131.71, TTFT 5.415s; 12cc TG 185.95, PP 1070.78, E2E 157.06, TTFT 10.891s. All requests successful. Fresh control replaces cross-time comparison for final 256K configuration. `plan-final-baseline-mixed-1.q3n9OG`, `plan-final-baseline-mixed-6.M8tkQc`, `plan-final-baseline-mixed-12.Jih8Sn`. |
+| Moved #1444 GPU validation | Updated 64-row Ultra cutoff fixture builds and `./ds4_test --metal-kernels` passes on actual M5 Max (`plan-pr1444-metal-kernels.log`); Max cutoff remains 16, Ultra runtime speed unmeasured. Owning 0031 rerolled. |
+| Integrated starting-source short/medium PP controls | 256K configured context, 2048 cap, PP1, OSL1: 12cc 1K/4K active PP 948.79/1056.18 t/s, TTFT 12.625/46.516s; 16K 1cc/12cc PP 1079.01/1088.05 t/s, TTFT 15.184/180.674s. All zero request errors. Logs `plan-final-baseline-pp-1000-12.xXTrpG`, `plan-final-baseline-pp-4096-12.GOaCjE`, `plan-final-baseline-pp-16384-1.NunHco`, `plan-final-baseline-pp-16384-12.k2mmRs`. 32K 1cc/12cc active PP 1045.68/1032.71 t/s, TTFT 31.336/380.732s, zero request errors, logs `plan-final-baseline-pp-32768-1.RRyxLJ`, `plan-final-baseline-pp-32768-12.ZM1JT6`. |
+| Integrated final default mixed, 1/6cc | Source tree `1e90c0be97ba`, 256K context, cap4096, PP4/native burst, OSL1024. 1cc TG74.16/PP1005.01/E2E69.07/TTFT0.995s vs control 75.69/1031.27/70.52/0.970s. 6cc TG150.48/PP1095.00/E2E131.89/TTFT5.271s vs 150.82/1070.02/131.71/5.415s. All zero request errors. `plan-final-edge-mixed-1.sAAMtJ`, `plan-final-edge-mixed-6.Oi3hlr`. |
+| Integrated final default 12cc mixed and short PP | 1K/1024 active TG 198.96 (+7.0%), E2E TG 167.27 (+6.5%), active PP1060.93 (−0.9%), TTFT10.992s (+0.9%). 1K/1 active PP1232.56 (+29.9%), TTFT9.716s (−23.0%). All zero request errors. `plan-final-edge-mixed-12.2vgKTJ`, `plan-final-edge-pp-1000-12.n7OkoT`. |
+| Integrated final 4K/12cc and 16K/1cc PP | 4K/12 active PP1259.11 (+19.2%), TTFT39.017s (−16.1%); 16K/1 active PP1292.15 (+19.8%), TTFT12.680s (−16.5%). All zero request errors. `plan-final-edge-pp-4096-12.opaeRD`, `plan-final-edge-pp-16384-1.IHGHfP`. |
+| Integrated final 16K/12cc PP | Active PP1252.74 (+15.1%), TTFT156.921s (−13.1%), zero request errors. `plan-final-edge-pp-16384-12.B3QBcB`. |
+| Integrated final 32K/1cc PP | Active PP1269.67 (+21.4%), TTFT25.808s (−17.6%), zero request errors. `plan-final-edge-pp-32768-1.qcxPCt`. |
+| Integrated final 32K/12cc PP | Active PP1243.19 (+20.4%), TTFT316.270s (−16.9%), zero request errors. `plan-final-edge-pp-32768-12.09QLGK`. Final short and medium suite passed all 9 runs. |
+| Final CPU build guard correction | Owning 0001.52 (#1156) declared GGUF-type test inside GPU-only guard, leaving CPU test dispatch with undeclared symbol. Isolated CPU build failed before relocation, then `make -j4 cpu ds4_test_cpu` and `./ds4_test_cpu --gguf-types` passed. Full 120-step replay tree `7fac8e338a7aa78ce75ca8b307fb9d680296f244`; only test-file declaration/wrapper relocation vs benchmarked source. All 67 live PR heads and upstream main checked at `f58b7046`, zero moved/missing. |
+| Integrated 256K growing conversation and first restart diagnostic | Actual 1398/15894/66085/129134/239934 prompt tokens; live prefix reuse exact 0/1399/15895/66086/129135. Incremental PP 14495/12.04s, 50190/40.61s, 63048/56.31s, 110799/110.347s (1004.09 t/s vs control 899.38, +11.6%). Final cached turn reused 240062/240089, PP 27/0.104s, TG128/1.541s (83.09 vs control72.34, +14.9%). First disk hit 235631 tokens, 4859932915 bytes, 348.6ms; strict response/usage failed because driver saved payload referencing mutable message list, appended terminal assistant response after request. Server log confirms terminal assistant converted to user, prompt 240064 vs intended239934. Reproduced driver aliasing; corrected `completion_payload` list snapshot and reconstructed original artifact from validated exact appended response, preserving failed artifact. Replay corrected request with cloned same cache prefix next. `plan-final-edge-restart240k.jTH2bL`. |
+| Corrected actual 240K disk restart | Identical original prompt239934 and output128, exact content/reasoning/response hashes, finish and usage counts, dashboard 1 KV hit/4859932915 bytes, restored235631 tokens in445.1ms with 4303 suffix PP in4.358s, TG128 at78.73 t/s, full request6.449s. `plan-final-edge-restart240k-exact.MR1DCP/restore.json` passed every check. Benchmark-only cache trimmed to selected prefix for isolated same-prefix DSA trials. |
+| Phase 2 near-240K same-binary DSA A/B | Final-source candidate `2c7d87b6`, exact tiled/shared/query-first fixtures passed on M5 Max. Six isolated copy-on-write replays from identical 235631-token prefix, original 239934/128 request: all exact response/usage/disk-hit checks pass. Control A/B TG82.11/82.06, tiled A/B79.48/79.62 (−3.1%), shared80.40 (−2.1%), query-first82.17 (neutral). Suffix PP3.977–3.986s control, 3.963–3.966s candidates; full E2E5.984–6.035s, no actionable gains. Reject all three variants, retain measured #1444/#1466 owning patches. `plan-final-dsa240-*` fixtures and runs. |
+| Final long tool-turn starting control | 7000 source lines rendered167130 tokens, accepted one tool call, completion91, first request158.976s. Visible-only assistant/tool continuation prompt167149 restored163840 from disk (374.5ms), replayed3309 PP in3.374s, generated64, request5.436s. `plan-final-baseline-tool-long.EYR9Zf`. Final integrated comparison running. |
+| Integrated 167K accepted EOS/tool continuation | Same first prompt167130 and generation91, one tool call, first request157.062s. Visible-only follow-up reused resident167222 of167231, prefilled only9 tokens in0.049s, generated51 and accepted stop in0.732s vs baseline5.436s (−86.5% request latency, PP3309→9; finish/length differ due retained hidden prefix). No disk lookup or full-prefix rewind, correct usage and tool lifecycle. `plan-final-edge-tool-long.xmdvP5`. |
+| Final 64K multi-session PP, 2cc | Configured262144, actual66706/66757 prompt tokens, active PP1163.53, TTFT112.642s, zero errors. Peak sampled process RSS53.13 GiB (does not measure all GPU residence), memory free48% near finish. `plan-final-edge-pp-65536-2.fOnFWQ`, `plan-final-64k-memory.log`. 6/12 running. |
+| Final 64K multi-session PP, 6cc | Actual aggregate 399799 prompt tokens (mean66633.17), active PP1154.95, TTFT340.439s, zero errors. Peak sampled process RSS56.57 GiB. `plan-final-edge-pp-65536-6.WsYGfJ`, `plan-final-64k-memory.log`; 12cc running. |
+| Final 64K multi-session PP, 12cc | Actual aggregate799269 prompt tokens (mean66605.75), active PP1155.39, TTFT680.638s, zero errors. Peak sampled RSS61.52 GiB; across sweep min system free41%, min disk free89.34 GiB vs initial141.12, with benchmark cache automatically removed. `plan-final-edge-pp-65536-12.izKdeZ`, `plan-final-64k-memory.log`. Full context plan 35.35GiB shared context buffers/51.37GiB resident model, progressive actual allocation lower; observed disk budget restricts larger concurrency with continued snapshots. |
+| Final actual Nano image-conditioned disk restart | Three fresh Metal servers with native batching1 and MTP, 8192 context, real `text.png` followed by changed `earth.jpg`. Initial4113 prompt/16 output; identical request restored all4113 from disk-vision in10.2ms, zero new PP, exact message/reasoning and canonical usage. Changed image correctly rejected disk-vision and reused only1998 pre-image text tokens, canonical usage3382/16. `plan-final-image-kv.console`, `/tmp/ds4-nano-vision-kv-restart.6_m2qtln/report.json`; reproducible driver `bench-mistral-vision-restart.py`. |
+| Actual near-240K DSA stage profile | Final-source instrumentation `4fb44084`, no checkpoint writes, 13384 stage samples across actual 1398→15894→66085→129134→239934 + cached240089. PP score/selection/attention percentages of synchronized DSA stage wall time: <16K 12.9/4.7/82.4; 16–64K 33.1/14.0/52.9; 64–128K 46.5/21.6/31.9; 128–192K 57.8/18.7/23.5; 192–240K 60.9/19.9/19.2 (8803/2882/2776ms); near240K TG 43.1/29.7/27.2. Profile overhead includes barriers, only stage attribution. `plan-final-dsa-stage-profile.IE952R`, `plan-final-dsa-stage-profile-aggregate.csv`. High-width score dominates; evaluate longer high-context query-first PP A/B independent of profiler before final rejection. |
+| High-width query-first PP real A/B | Same final-source binary, no disk IO, actual growing context 16/64/128/240K. Stage request seconds control→candidate10.654→11.196,38.434→39.392,55.566→53.242,106.566→106.245; cached generation1.619→1.626. All six response hashes and full usage identical. Near240K +0.3%, overall neutral, reject query-first even for longer high-width PP. `plan-dsa-highpp-query-0.cTXfR2`, `plan-dsa-highpp-query-1.Ey6crD`. Investigate distinct Q64 intermediate score tile (high-width score tiles often divisible16 but not32, current Q32 fallback). |
+| Upstream #1432 review and forced-stop regression | Live head `42466df41cb9` still open. Existing 0053 retained committed EOS and 0065/#1477 visible-history reuse address the old speculative-stop rewind, preserving accepted pair work. Isolated fixture `36f924a7` verifies accepted EOS, rejected EOS and accepted non-stop pair on CPU and Metal, exact output/finish/count and accepted-EOS trace; all passed. No additional production patch needed. `plan-pr1432-forced-stop-metal.log`. |
+| Upstream #1429 isolated scalar checkpoint candidate | Live head `4221456af38c`, candidate `a2bbea52`; relative cap chunking on resumed scalar suffix misaligns original boundary (17→33 instead of32), and progress callbacks previously lacked valid logits. Candidate aligns cap frontier, makes coherent text checkpoint before callback, preserves aligned SSD pair dispatch, vision wrapper compatibility and native batching. Actual Nano Metal fixture cap16 cancellation at absolute32, staged payload restore and exact continuation top logits/argmax passed. `plan-pr1429-scalar-checkpoint.log`; actual server interrupted-prefill A/B pending. |
+| Final 128K/2cc capacity test | Actual133402/133488 input, 266890 aggregate prompt tokens, active PP1160.81, TTFT225.819s, zero errors. Peak sampled process RSS54.46GiB, min system memory free46%, sampled disk free132.66→96.24GiB (36.42GiB checkpoint growth before shutdown). `plan-final-edge-pp-131072-2.jVH6am`, `plan-final-128k-memory.log`. Six 128K requests extrapolate ~109GiB pre-shutdown snapshot growth + ~15GiB final snapshots, against ~133GiB free, leaving <10GiB for OS and write temporaries; twelve exceed disk capacity. Likewise two near240K would approach available space (single240K checkpoint set used ~60GiB). Tested default checkpoint policy at highest safe measured long concurrency: 12×64K, 2×128K, 1×240K; no claim for larger simultaneous contexts. |
+| Phase 2 distinct high-width Q64 scoring candidate | `7f3116c4` opt-in `DS4_M5_DSA_SCORE_Q64=1` uses intermediate query tile when Q128 cannot evenly divide T but Q64 can (H4 16 query rows, H8 8); existing path otherwise. Exact causal/tie/selected-ID H4/T272 and H8/T264 at width240K F16 plus existing cases passed M5 Max `--mistral5-dsa-exact`. `plan-dsa-q64-exact.log`. Actual high-context PP same-binary A/B running. |
+| Phase 2 Q64 actual model A/B | Same binary `7f3116c4`, no disk writes, full identical 16/64/128/240K sequence, all six exact response hashes and usage. Request seconds control→Q64 10.056→10.858,38.735→39.333,53.676→54.056,104.821→105.852; cached1.628→1.628. High-width PP −1.0%, no measured gain; reject distinct intermediate tile. Ultra query-first override would also require an additional mid-tile guard before any adoption; no change shipped. `plan-dsa-highpp-q64-0.Y5EGvu`, `plan-dsa-highpp-q64-1.X30PoL`. Phase 2 complete after exact tiled/shared/query-first/octet/Q64 alternatives and current upstream DSA updates. |
+| #1429 actual server harness diagnostic | First interrupted-prefill A/B control rendered16140 tokens and did persist continued checkpoint10240 despite CLI interval2048; harness incorrectly waited for store after2048 and then for a missing scalar-prefill `client disconnected` log (actual cancellation trace uses `cancelled during prefill`). Stopped the owned test process after store/connection close, preserved logs; no candidate inference or comparative claim. `plan-pr1429-scalar-ab.console`, `/var/folders/6w/tgkcg9k96gjdrvkt8q7bmp8w0000gn/T/ds4-m5-scalar-ab-8x04dxbi/control-interrupted.log`. Correct harness to cancel at equal actual frontier and verify trace. Direct actual Nano checkpoint fixture already passed. |
+| Upstream #1446 buffered image-tool retry actual A/B | Live head `f98b224c98e9`; model-free CPU/Metal server helper tests passed. Diagnostic-only build `57ab85b6`, forced one parsed tool rejection. First 64 output budget truncated reasoning before call (no actual retry; `plan-pr1446-actual-ab.console`). Repeated same real earth image + 9651-token prompt with512 budget: both produce valid `describe_image` tool calls. Control restored from start0/images0 for retry prompt9773, lost image match; request17.450s. Fixed start9755/images1, appends18, keeps image fingerprint, request11.453s (−34.4%). Tool description differs as expected from loss vs retained conditioning. Complete server logs/requests/traces/timing `/tmp/ds4-pr1446-actual-ab-512-20261222`. Retain production request-aware sync only, no diagnostic hooks. #1437 streaming and #1472 no-think closure are distinct current gaps identified by live PR triage. |
+| Final native cancellation rerun | Actual12cc, 25-token and1025-token cold workloads at256K context, cap4096 native initial burst. Both passed 10/10 exact successful responses/usage, two client cancellations covering prefill and decode, exact fresh follow-up, trace counts. Long run min-disk-cache2048 avoids cached prefill. Earlier cross-slot variation remains documented; both final runs were exact. `plan-final-edge-cancel-short.hEqCGI`, `plan-final-edge-cancel-1k.FZidAx`. |
+| #1429 actual equivalent-frontier cancellation A/B | Corrected harness uses trace cancellation and same completed4096 frontier. Real16140-token prompt, old store0/hit0/replay16140, candidate store4096/hit4096/replay12044, exact response/finish/canonical usage vs cold control for both. Restore11.732→8.916s (−24.0%), actual direct Nano fixture also passed. `plan-pr1429-scalar-ab-v2.console`, `/tmp/ds4-pr1429-actual-ab-v2/result.json`. Retained narrow upstream adaptation as 0068/PR1429 source `62504e44`; no blanket image rejection or paired-SSD downgrade. |
+| #1446 production integration | Direct request-aware multimodal sync simplified to12 inserted/4 deleted source lines, model-free server suite passed and separate forced actual diagnostic proved preserved image context. Retained 0069/PR1446 source `3d3615ab`; excludes all diagnostic hooks and test-only abstraction. |
+| #1452 actual Nano preprocessing/migration integration | Upstream `688d7c17fd0c` + Mistral-only image fingerprint domain `mistral-common-area-v1`. Independent actual area reference passed, Metal/CPU relative L2 max0.000187914, zero nonfinite. Same-row 3962-token old image cache rejected, new exact repeat hit all prompt rows, different image same-row missed, exact candidate canonical response/usage. Two same-size1044-image-token real medians baseline→candidate text2619.671→2710.667ms (+3.5%), spatial2674.302→2815.409ms (+5.3%). Changed embedding hash expected from corrected area preprocessing; eliminates full CHW temporary. Retain for reference correctness and cache safety, no speed claim. Source `fbd103be`, 0070. Logs `plan-pr1452-actual-vision-parity.log`, `plan-pr1452-vision-{baseline,candidate}.log`, `plan-pr1452-cache-migration.console`, `/tmp/ds4-m5-vision-cache-migration-logs-20261222`. |
+| Integrated 0068–0070 regression and replay | Rebuilt root Metal binary, 123/123 sequential source steps matched named Edge history and target tree `7ce65551dcdb0383e56a2abf524008fab3abc296`, 70 tracked heads verified. Actual integrated Nano scalar direct checkpoint fixture and three-lifecycle native1/MTP image disk restart/changed-image invalidation passed again (`plan-integrated-pr1429-checkpoint.log`, `/tmp/ds4-nano-vision-kv-restart.0vir6qoj/report.json`). `plan-pr1452-root-replay.log`. Reverse short mixed/PP runs started. |
+| Integrated reverse mixed 1cc | Final then starting source, same 256K benchmark protocol. Active TG87.35 vs87.29, PP1122.35 vs1112.25, E2E81.04 vs80.93, TTFT0.891 vs0.899s, zero errors. Neutral TG, confirms earlier single-session small variation is not a reproducible regression. `plan-final-reverse-edge-mixed-1.JmyNPb`, `plan-final-reverse-baseline-mixed-1.cRcn6R`. |
+| Integrated reverse mixed 6cc | Final then starting source: active TG166.60 vs143.05 (+16.5%), active PP1318.52 vs926.77, E2E147.49 vs122.51, TTFT4.382 vs6.262s, zero errors. Prior same-protocol 6cc comparison nearly neutral TG and +2.3% PP; host/load variation visible, report both rather than attribute full reverse change to source. `plan-final-reverse-edge-mixed-6.6ia4z6`, `plan-final-reverse-baseline-mixed-6.RB2EQv`. |
+| Integrated reverse mixed 12cc | Final then starting source: active TG187.56 vs196.47 (−4.5%), E2E159.88 vs162.55 (−1.6%), active PP1121.59 vs992.28 (+13.0%), TTFT10.376 vs11.757s (−11.7%), per-user16.90 vs17.88, zero errors. Completion tokens11348 vs11168. Full12 MTP profile emitted199–212 vs199–219; target timing variable. Earlier A/B TG185.95→198.96 (+7.0%); reverse shows no reproducible aggregate TG gain across complete stack yet, mixed E2E within observed variation. Retained individual kernel wins remain documented. `plan-final-reverse-edge-mixed-12.5ulibw`, `plan-final-reverse-baseline-mixed-12.Z9aCNY`. |
+| Integrated reverse 12cc short PP | 1K/1 final1139.08 vs control1050.01 (+8.5%), TTFT10.498 vs11.408s (−8.0%); 4K/1 final1157.42 vs control1156.24 (+0.1%), TTFT42.446 vs42.488s. All zero errors. Previously A/B +29.9%/19.2%; short1K gain reproduced in reverse, 4K result varies with host. `plan-final-reverse-edge-pp-1000-12.vpDEgl`, `plan-final-reverse-baseline-pp-1000-12.jONy67`, `plan-final-reverse-edge-pp-4096-12.z6R2l2`, `plan-final-reverse-baseline-pp-4096-12.E6gT9M`. |
+| Integrated reverse 16K/1cc PP | Final1388.13 vs starting1367.68 (+1.5%), TTFT11.803 vs11.979s, zero errors. Earlier A/B +19.8%; reverse shows smaller gain under faster host conditions. `plan-final-reverse-edge-pp-16384-1.M3ongP`, `plan-final-reverse-baseline-pp-16384-1.WRztuN`. |
+| Integrated reverse 16K/12cc PP | Final1192.29 vs starting1190.92 (+0.1%), TTFT164.879 vs165.067s, zero errors. Prior A/B +15.1%; reverse neutral, so cumulative medium PP gain is configuration/host dependent and not consistently quantified by these runs. `plan-final-reverse-edge-pp-16384-12.3R6MhA`, `plan-final-reverse-baseline-pp-16384-12.BbDX3u`. |
+| #1472 actual no-think correctness and latency | Seven identical Nano greedy requests (`think:false`, `reasoning_effort:none`, buffered/streamed plain and tools). Control four replies had explicit reasoning bytes864 total, three streamed contained raw think markers, both tool prompts exhausted96-token limit without a call. Candidate zero reasoning/markers on all7, valid buffered and streamed tool calls, total completion533→105, sum request9.033→2.507s (−72.2%, semantic fix, not raw TG rate); retained-EOS no-think checkpoint fixture and CPU server tests pass. Retained0071 source `d2381ae7`. Full SSE/body/report `/tmp/m5-nothink-1472/result.json`, `plan-pr1472-nothink-ab.console`, reproducible `bench-mistral-nothink-ab.py`. |
+| #1437 actual streamed malformed-tool recovery | Three-mode diagnostic forced one real parsed Nano tool call rejection. Retry-disabled legacy ends stop/no tool at13.443s; text retry loses image/starts0/replays9799, valid call at18.427s; fixed multimodal retains one image, reuses9781, appends18, valid Africa image description at10.729s (−41.8% vs text retry). No raw malformed block leaked, distinct valid arguments allowed. CPU/server and synthetic Mini retry fixtures pass. Retain0072 source `a811522e`, diagnostic-only hooks excluded. Full raw SSE/trace/logs `/tmp/ds4-pr1437-stream-ab-20261222`, `plan-pr1437-stream-ab.console`. |
+| Integrated #1472/#1437 server and retained-EOS regression | Root Metal build and server unit suite pass; 125/125 named source steps replay and match target tree `a823d0efee34134aaa458e66f548c913b45eb730`, 72 tracked refs. Actual35130-token prompt generated90 and one tool call; visible tool continuation reused35221/35230, only9 PP in42ms, completed64 tokens in0.801s. No full-prefix replay. `plan-pr1472-1437-root-{build,server,replay}.log`, `plan-pr1472-1437-integrated-tool-turn.tWy73k`. |
+| Integrated reverse 32K/1cc PP | Final1295.50 vs starting1035.79 (+25.1%), TTFT25.294 vs31.636s (−20.0%), zero errors. Earlier A/B +21.4%; 32K single gain reproduced. `plan-final-reverse-edge-pp-32768-1.dsQg2q`, `plan-final-reverse-baseline-pp-32768-1.VvXYfB`. 12cc running. |
+| Integrated reverse 32K/12cc PP | Final1035.28 vs starting1065.69 (−2.9%), TTFT379.788 vs368.955s, zero errors. Prior A/B +20.4%; reverse shows multi-session medium PP gain is not reproducible at that magnitude. Host build activity was observed during this pair; no GPU workload overlapped. `plan-final-reverse-edge-pp-32768-12.lF4EY5`, `plan-final-reverse-baseline-pp-32768-12.Do1JEZ`. All 18 starting/final short/medium first-order runs and 18 reverse-order runs succeeded. |
+| #1431 scoped atomic-marker parser | Head `d0ac9dae59a1`, source commits a4660de7/c3c7264f. Server parser treats markers as executable only when sampled atomic IDs match, skips quoted controls inside complete JSON, resets/prunes offsets on retry/truncation. CPU and Metal-linked server fixtures cover literal marker text, adjacent calls, JSON embedded marker, thinking/stream projection. Actual Nano four requests each: buffered/streamed none finish stop, low finish length; visible content, reasoning and usage matched, zero calls. Model sampled atomic marker9/32 inside reasoning but did not reproduce literal BPE case; typed fixtures are the exact regression evidence. `plan-pr1431-metal-server-fixture.log`, `/tmp/ds4-m5-literal-controls-ab`, `plan-pr1431-literal-ab.console`. Retained0073 source `f9854b5c`; defer ce7adde and remaining renderer/schema/image-placement/agent compaction changes, which alter prompt/token/cache semantics outside this scoped performance/parser plan and need separate reference/model/cache review. |
+
+#### Local native batching research
+
+Live Nano dashboard observation on the 12-slot configuration: 135 aggregate
+TG t/s with nine decoding requests, and 132 t/s with 12; zero KV disk hits
+for 12 submitted requests. These are instantaneous observations, not a
+controlled benchmark or proof of actual GPU batch width.
+
+1. Batch the MTP predictor and accepted-draft predictor cache advance across
+   sessions. Patch 0029 batches target rows, but it calls
+   `m5_graph_mtp_predict_ex` separately for every member. The Nano 262,144 ×
+   3,072 output projection alone contains 805M weights; sharing its reads
+   across draft rows can matter substantially.
+2. Add an adaptive MTP policy by width and acceptance, analogous to
+   `qwen4_batch_spec_next`. Compare ordinary and speculative cost at the same
+   batch width with greedy and sampled workloads. Speculate when observed
+   extra accepted tokens repay draft and verification time.
+3. Create packed mixer views once per batch (as Qwen does), batch the DSA
+   query/key/weight projections, leave cache writes and attention/GDP state
+   independent, and explore concurrent stateful dispatches with barriers.
+4. Benchmark small-batch expert weight reuse: our target path uses direct
+   MoE kernels for up to 32 rows, whereas the grouped route-list path starts
+   at 64 rows on Metal. Compare actual small-batch throughput with lower
+   thresholds and exact-row Q8 projections from PR #1286.
+5. Extend native row grouping to independent prefill chunks. The current
+   scheduler rotates one prompt slice per GPU turn, so concurrent prompt
+   processing cannot aggregate rows into the grouped expert path. Keep
+   per-session histories and consider a shared prefill scratch arena to
+   reduce 12-slot memory pressure.
+
+Suggested measurement: fixed synthetic 1,000-input/512-output token runs
+at concurrency 1, 2, 4, 8, 12; repeat ordinary and MTP decode, native enabled
+and disabled, temperature 0 and production temperature, then a 32K/65K live
+history sweep. Record aggregate TG, per-request decode speed, TTFT, TPOT,
+error count, actual batch width and MTP accept rate. Measure A/B alternately
+on the same weights and startup profile, with no other GPU work. No new speed
+result is established by patch applicability or the live dashboard samples.
+
+### Other model families
+
+No additional isolated model-family benchmarks in this review.
+
+### Engine-wide
+
+- [#1286](https://github.com/antirez/ds4/pull/1286) — **open / merge-local**;
+  Metal Q8_0 batched decode reports +10–49% for larger 2–8-row outputs, with
+  bit-identical rows and no change to ordinary one-row TG.
+- [#1280](https://github.com/antirez/ds4/pull/1280) and
+  [#1281](https://github.com/antirez/ds4/pull/1281) — **open / not-applied**;
+  KV checkpoint and disk-cache selection changes can avoid repeated prompt
+  work across models, but no comparable end-to-end PP/TG rates are available.
+- [#1278](https://github.com/antirez/ds4/pull/1278) — **open / not-applied**;
+  persistent vision embeddings may save repeated image encoding; no timing
+  result is reported.
+- ROCm candidates [#1222](https://github.com/antirez/ds4/pull/1222),
+  [#1218](https://github.com/antirez/ds4/pull/1218) and
+  [#1220](https://github.com/antirez/ds4/pull/1220) target shared backend
+  kernels, but this audit has no comparable end-to-end model PP/TG result for
+  them yet.
+
+## Suggested follow-up order
+
+1. DeepSeek V4.1: compare #1285 and #1262 together for 1M-context scoring,
+   then review #1290's DSpark row batching. Reproduce on the same M5 hardware
+   and include short-context controls.
+2. Reconcile the “Merged upstream `ee7e840`” comments on #1033/#1034 against
+   their open GitHub state and the pinned base before changing either status.
+3. Qwen: reproduce #1238's 14K+ Q2 PP regression and the separate Q4 fork
+   result as distinct runs. Use the current base with #1154/#1198 already in
+   it; then finish real-model performance checks for local #1056.
+4. Test #1185 with exact-sampling distribution, thinking-on prompts and
+   concurrency before choosing any adaptive/depth-3 policy.
+5. Independently validate #1184's M4 Max gates if M4 coverage is a target;
+   keep the two-machine TP gap visible.
+6. Split #1073 and #1289 into focused changes before reviewing their broad
+   Metal/CUDA series. Keep draft #1179 on hold until it is split.
+
+## Mistral performance goal final verification — 22 December 2026
+
+Starting source `548eb532`, 106 steps, 256K configured context for the matched integrated comparisons. Final source tree `b984cbc304d7142def1b3f14c39ea5f49bcc3c1a`, 126 sequential steps. The final default launcher uses 262144 context, 12 resident sessions and request gate, PP4, native initial burst and 4096 scratch/batch budget. Starting controls use PP1 and a 2048 prefill cap. Both use the same Nano GGUF, MTP, seeds, prompt corpus, output limits and AIPerf 0.13.0. Report the two observed run orders independently because host load and completion lengths varied. Aggregate active TG includes periods with differing active batch widths. E2E TG below is the AIPerf per-user E2E measure.
+
+| Sessions | Order | Active TG t/s | Active PP t/s | E2E TG t/s/user | TTFT ms | Completion tokens total |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | Starting → final | 75.69 → 74.16 | 1031.27 → 1005.01 | 70.54 → 69.08 | 969.68 → 995.01 | 1024 → 1024 |
+| 1 | Reverse | 87.29 → 87.35 | 1112.25 → 1122.35 | 80.96 → 81.07 | 899.07 → 890.99 | 1024 → 1024 |
+| 6 | Starting → final | 150.82 → 150.48 | 1070.02 → 1095.00 | 23.57 → 23.41 | 5414.66 → 5270.89 | 5667 → 5667 |
+| 6 | Reverse | 143.05 → 166.60 | 926.77 → 1318.52 | 22.24 → 26.28 | 6261.59 → 4381.54 | 5383 → 5667 |
+| 12 | Starting → final | 185.95 → 198.96 | 1070.78 → 1060.93 | 14.12 → 14.57 | 10891.45 → 10992.18 | 11049 → 11666 |
+| 12 | Reverse | 196.47 → 187.56 | 992.28 → 1121.59 | 14.51 → 14.17 | 11757.47 → 10376.44 | 11168 → 11348 |
+
+All 36 first/reverse mixed and PP runs passed without request errors. The aggregate 12-session TG result varies across the two orders (+7.0% and −4.5%); the cumulative TG gain is not a reproducible point estimate. Individual retained kernel gains have separate A/B evidence above.
+
+| PP workload | First-order starting → final t/s | Reverse starting → final t/s | First / reverse gain |
+| --- | ---: | ---: | ---: |
+| 1K / 12 | 948.79 → 1232.56 | 1050.01 → 1139.08 | +29.9% / +8.5% |
+| 4K / 12 | 1056.18 → 1259.11 | 1156.24 → 1157.42 | +19.2% / +0.1% |
+| 16K / 1 | 1079.01 → 1292.15 | 1367.68 → 1388.13 | +19.8% / +1.5% |
+| 16K / 12 | 1088.05 → 1252.74 | 1190.92 → 1192.29 | +15.1% / +0.1% |
+| 32K / 1 | 1045.68 → 1269.67 | 1035.79 → 1295.50 | +21.4% / +25.1% |
+| 32K / 12 | 1032.71 → 1243.19 | 1065.69 → 1035.28 | +20.4% / −2.9% |
+
+The 1K/12 and 32K/1 PP improvements reproduced in reverse. Other integrated medium PP gains vary across hardware/load conditions. No broad raw TG speedup is claimed from the no-think fix, which removes unintended reasoning and recovers intended tool calls. Actual long capacity, cache/turn, and no-think measurements are independent of the short throughput averages.
+
+| Actual long workload | Observed outcome |
+| --- | --- |
+| 64K PP 2/6/12 sessions | 1163.53 / 1154.95 / 1155.39 aggregate t/s; peak sampled RSS 53.13 / 56.57 / 61.52 GiB; zero errors |
+| 128K PP 2 sessions | 1160.81 aggregate t/s; peak sampled RSS 54.46 GiB; zero errors |
+| 240K live incremental PP | 899.38 → 1004.09 t/s (+11.6%), with matched prior prompt lengths |
+| 240K live cached TG | 72.34 → 83.09 t/s (+14.9%), 128 output and only 27 PP tokens |
+| 240K actual disk restart | 235631 restored tokens in 445.1ms, suffix PP4303, exact response/reasoning/finish/canonical usage |
+| 167K visible tool continuation | 5.436 → 0.732s, 3309 → 9 PP tokens; accepted closing EOS retained. Output length differs |
+| Scalar interrupted prefill #1429 | Equal4096 frontier, 0 → 4096 restored; 11.732 → 8.916s, exact cold response both |
+| Buffered image-tool retry #1446 | 17.450 → 11.453s, 9773 → 18 PP tokens, image identity retained |
+| Streamed image-tool retry #1437 | Legacy drops rejected tool; retained-image retry10.729s vs text re-prefill18.427s, valid SSE tool output |
+| Explicit no-think #1472 | Seven requests 9.033 → 2.507s, completion533 → 105, zero reasoning/markers, both requested tool calls recovered |
+| Final actual vision | CPU/Metal reference max relative L2 0.000187914; image medians text2599.876, spatial2855.631, diagram2964.414, screenshot6507.435, earth651.906ms; zero nonfinite; old/changed image cache invalidated, new exact repeat hit |
+
+The default cache's sampled disk growth limits simultaneous long workloads; measured 12×64K, 2×128K, 1×240K. No unmeasured multi-session near-256K claim. RSS is sampled process memory, not a complete GPU residency total. M5 Ultra-only selector performance remains unmeasured on this M5 Max.
+
+### Source provenance added during this goal
+
+| Step | PR or local patch | Source commit |
+| --- | --- | --- |
+| 0054 | #1470 quality split attention | `9f3624a800d7` |
+| 0055 | `0055-mistral-neon-snapshot-conversion.patch` | `0ddb40919db5` |
+| 0056 | #1471 direct KV checkpoint | `ba56e678481f` |
+| 0057 | `0057-metal-mpp-threadgroup-scratch.patch` | `d8f86f2a25ec` |
+| 0058 | `0058-mistral-native-initial-burst-prefill.patch` | `f7d4e8c0238d` |
+| 0059 | #1430 Metal vision projector | `94e5b01e0a27` |
+| 0060 | #1464 grouped vision attention | `274435e961f1` |
+| 0061 | #1463 vision attention reference | `45a6ca8a8cef` |
+| 0062 | #1440 BF16 F32 activation tiles | `d6375cb7bb6a` |
+| 0063 | #1434 MTP logit coherency | `2c2fb8b2ea64` |
+| 0064 | `0064-mistral-batch-qkv-overlap.patch` | `24c38856dc1f` |
+| 0065 | #1477 visible tool continuation | `5da293943cab` |
+| 0066 | #1439 finite activation/router | `5e366d2f63e7` |
+| 0067 | #1456 verified history drafts (opt-in) | `fb7cb5baa19b` |
+| 0068 | #1429 scalar checkpoint frontiers (partial adaptation) | `62504e440212` |
+| 0069 | #1446 buffered image tool retry | `3d3615abc6d2` |
+| 0070 | #1452 reference image preprocessing | `fbd103be311d` |
+| 0071 | #1472 no-think closure | `d2381ae7cd22` |
+| 0072 | #1437 streamed tool retry | `a811522e13c2` |
+| 0073 | #1431 atomic sampled controls (partial adaptation) | `f9854b5ca932` |
+
+Existing owning steps updated without follow-on patch layers: 0031/#1444 `0cea2b7c035b` current head `e43a903f5e86`, 0045/#1466 `741fd812df34` head `d45a66a04731`, 0001.52/#1156 `37ed1710a255` CPU test guard. Dependent 0048/#1457, 0049/#1443, 0051/#1465 were rerolled for context in the updated chain. No extra root source commits for rejected experiments or diagnostic hooks. #1432 was verified covered by existing retained-EOS behavior, and the broader #1431 renderer/schema/agent changes are explicitly outside this scoped parser adaptation.
+
+### Final correctness and maintenance evidence
+
+Final root suite ran serially on source `b984cbc3`. All 20 recorded commands exited successfully: root Metal build, CPU/GPU session state, server suite, GGUF type fixture, Metal kernels, QKV overlap, MXFP4 Metal + MPP scratch, GLM53 KDA, grouped vision reference, SSD expert tests, actual scalar checkpoint, actual vision preprocessing/reference and CPU/Metal parity, five-image benchmark, actual image disk restart, quant library build, complete synthetic Mistral parity using NumPy calibration, `python3 tp-patches/maintain.py --offline`, Metal linkage. The parity run includes CPU/Metal/SSD/2-rank TCP TP, MTP and ignore-EOS, F16/F32 KV growth and restore, packed independent prefill/cancellation, streamed tool retry, invalid image/logits and IQ2/Q2 calibration. Logs `plan-final-check-*.log`. Current remote main `dd23541a2df726dae82fbba1cbb4fb233a6e5f02` matches recipe, 73 refs found and exact (66 open, 6 closed, 1 merged); full 126-step replay matches source tree and labeled linear source commits. Final actual mixed/tool/no-think and endpoint results follow.
+
+### Final source clean 12-session checks and restored launcher
+
+All agent builds and other GPU workloads had completed before these four runs. Final source `b984cbc3`, same AIPerf 1K/1024 workload and explicit concurrency12, 256K context.
+
+| Order | Active TG t/s | Active PP t/s | E2E aggregate TG t/s | Active TG t/s/user | TTFT ms | Completion tokens |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| base-a.0L3htd | 203.91 | 1183.68 | 172.83 | 18.52 | 9844.99 | 11245 |
+| edge-a.YBPPS8 | 206.35 | 1155.18 | 174.02 | 18.70 | 10075.72 | 11321 |
+| edge-b.BQbA75 | 204.79 | 1161.23 | 173.32 | 18.40 | 10035.08 | 11441 |
+| base-b.eB6Hna | 200.47 | 1072.39 | 167.36 | 18.35 | 10872.19 | 11122 |
+
+Mean starting→final active TG 202.19→205.57 (+1.7%), active PP 1128.04→1158.20, aggregate E2E TG 170.10→173.67, active TG/user 18.44→18.55, TTFT 10.359→10.055s. Zero request errors across all four runs; final two active TG results 205.57 mean are consistent within 1% of each other. This is a small raw TG improvement on the already optimized starting source; first/reverse wider matrix variation remains recorded above. Artifacts `/tmp/ds4-bench-logs/plan-final-clean-mixed12-*`.
+
+Final source actual 7-request no-think diagnostic passed again with zero reasoning markers and valid buffered/streamed calls (`/tmp/m5-final-nothink-1431/result.json`). Actual final 35130-token tool turn produced one valid call/90 completion tokens, subsequent visible continuation reused35221/35230 and prefilled9 in40ms, request0.774s (`plan-final-actual-tool-turn.QwyEHl`). Final all tests passed including full NumPy calibration and real image cache restart, maintenance 126 source steps, 73 live refs and current source tree.
+
+Restored the actual local Nano launcher with `CONCURRENT=12 ./init.d/mistral5-nano.sh --mtp --mtp-timing` without wiping the user cache. PID44543, `/v1/models` HTTP success, advertised `mistral-5-nano` text/image and context262144. Startup confirms Metal, resident_sessions12, concurrent_tg12, concurrent_pp4, polite scheduler, prefill cap4096, MTP enabled in native batching and embeddings disabled. Existing `/Users/valerio/.ds4/kvcache` preserved and server left running on port8000. Startup log `/tmp/ds4-bench-logs/mistral5-nano-20261222-033836-44543.log`. Root tracked source clean, user-local `init.d/` and archive retained.
