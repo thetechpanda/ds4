@@ -238,6 +238,65 @@ static bool json_raw_value(const char **p, char **out) {
 /* Tekken v15 emits one or more adjacent calls, terminated by EOS.
  * Consuming a complete JSON value keeps delimiters in string arguments
  * (including source code containing another [TOOL_CALLS]) literal. */
+#ifdef DS4_JSON_MISTRAL_SERVER_OFFSETS
+/* Byte offsets survive reallocations of the generated text buffer. Mistral
+ * control spellings in sampled output are executable only when their token ID
+ * was one of Tekken's atomic control tokens. */
+typedef struct {
+    size_t *v;
+    size_t len, cap;
+} mistral_offsets;
+
+static void mistral_mark(mistral_offsets *marks, size_t pos) {
+    if (marks->len == marks->cap) {
+        marks->cap = marks->cap ? marks->cap * 2 : 8;
+        marks->v = xrealloc(marks->v, marks->cap * sizeof(*marks->v));
+    }
+    marks->v[marks->len++] = pos;
+}
+
+static bool json_mistral_header_marked(const char **p, const char **name, size_t *len,
+                                       const char *base, const size_t *marks) {
+    json_ws(p);
+    if (marks[0] != (size_t)(*p - base)) return false;
+    if (!json_lit(p, "[TOOL_CALLS]")) return false;
+    json_ws(p);
+    const char *start = *p;
+    while (**p && **p != '[' && !isspace((unsigned char)**p)) (*p)++;
+    size_t n = (size_t)(*p - start);
+    json_ws(p);
+    if (marks[1] != (size_t)(*p - base)) return false;
+    if (!n || !json_lit(p, "[ARGS]")) return false;
+    json_ws(p);
+    *name = start;
+    *len = n;
+    return **p == '{';
+}
+
+static bool json_mistral_call_marked(const char **p, char **name, char **args,
+                                     const char *base, const mistral_offsets *controls,
+                                     size_t *next) {
+    const char *start;
+    size_t n;
+    if (*next + 1 >= controls->len ||
+        !json_mistral_header_marked(p, &start, &n, base, controls->v + *next) ||
+        !json_raw_value(p, args)) return false;
+    /* A marked control inside the complete JSON value is part of that
+     * argument.  Advance past it before looking for the next call. */
+    *next += 2;
+    while (*next < controls->len && controls->v[*next] < (size_t)(*p - base))
+        (*next)++;
+    *name = xmalloc(n + 1);
+    memcpy(*name, start, n);
+    (*name)[n] = 0;
+    json_ws(p);
+    return true;
+}
+#endif
+
+#ifndef DS4_JSON_MISTRAL_SERVER_OFFSETS
+/* Agent parsing consumes its own already-structured text and keeps the
+ * original helper contract. The server uses the marked variant above. */
 static bool json_mistral_header(const char **p, const char **name, size_t *len) {
     json_ws(p);
     if (!json_lit(p, "[TOOL_CALLS]")) return false;
@@ -263,5 +322,6 @@ static bool json_mistral_call(const char **p, char **name, char **args) {
     json_ws(p);
     return true;
 }
+#endif
 
 #endif

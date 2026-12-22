@@ -7800,6 +7800,8 @@ static bool test_generate_chat_turn(ds4_engine *engine, ds4_session *session,
     bool saw_tool_start = false;
     bool saw_tool_end = false;
     bool decode_ok = true;
+    mistral_output mistral = {0};
+    thinking_state thinking = thinking_state_from_prompt(r);
     dsml_decode_tracker tracker;
     dsml_decode_tracker_init(&tracker);
     tracker.model_syntax = r->model_syntax;
@@ -7822,22 +7824,34 @@ static bool test_generate_chat_turn(ds4_engine *engine, ds4_session *session,
         size_t piece_len = 0;
         char *piece = ds4_token_text(engine, token, &piece_len);
         buf_append(&text, piece, piece_len);
-        free(piece);
-        if (r->has_tools) {
+        if (r->model_syntax == SERVER_MODEL_SYNTAX_MISTRAL5) {
+            const int atomic_control = ds4_mistral5_control_at(engine, piece);
+            if (token == atomic_control) {
+                mistral_note_control(&mistral, piece, text.len - piece_len,
+                                     thinking.inside);
+                if (ds4_token_is_thinking_control(engine, token))
+                    thinking_state_feed(&thinking, piece, piece_len);
+            }
+        } else if (r->has_tools) {
             dsml_decode_tracker_update(&tracker, text.ptr, text.len);
             observe_tool_markers(&tracker, text.ptr ? text.ptr : "",
                                  &saw_tool_start, &saw_tool_end, NULL);
             if (saw_tool_end) {
                 finish = "tool_calls";
+                free(piece);
                 break;
             }
         }
+        free(piece);
     }
 
     turn->raw = buf_take(&text);
     turn->finish = finish;
+    if (r->model_syntax == SERVER_MODEL_SYNTAX_MISTRAL5)
+        saw_tool_start = mistral.calls.len > 0;
     if (!decode_ok) {
         fprintf(stderr, "ds4-test: tool-call decode failed: %s\n", err);
+        free(mistral.calls.v);
         return false;
     }
 
@@ -7854,8 +7868,10 @@ static bool test_generate_chat_turn(ds4_engine *engine, ds4_session *session,
         &turn->content,
         &turn->reasoning,
         &turn->calls,
-        &recovered, &r->tool_orders);
+        &recovered, &r->tool_orders,
+        r->model_syntax == SERVER_MODEL_SYNTAX_MISTRAL5 ? &mistral : NULL);
     if (turn->calls.len > 0) turn->finish = "tool_calls";
+    free(mistral.calls.v);
     if (!parsed) {
         fprintf(stderr,
                 "ds4-test: generated message parse failed: %s recovered=%d raw=%s\n",
