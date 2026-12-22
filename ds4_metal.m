@@ -55224,6 +55224,7 @@ enum {
     M5_K_MUL_MV_F32_TOK,
     M5_K_EXPERT_MM64,
     M5_K_EXPERT_MXFP4_ROUTE_PAIR,
+    M5_K_ATTN_QUAD_F16,
     M5_K_DENSE_GEMV,
     M5_K_TP_FILTER,
     M5_K_LAYERNORM_F16,
@@ -55312,6 +55313,7 @@ static const char *const m5_kernel_names[M5_K_COUNT] = {
     "kernel_m5_mul_mv_f32_4_tok",
     "kernel_m5_expert_mm64",
     "kernel_m5_expert_mxfp4_route_pair",
+    "kernel_m5_attn_quad_f16",
     "kernel_m5_dense_gemv",
     "kernel_m5_tp_filter_experts",
     "kernel_m5_layernorm_f16",
@@ -55814,9 +55816,9 @@ int ds4_gpu_m5_attn_nope_mqa_tensor(
     }
     static int quad = -1;
     if (quad < 0) quad = !(getenv("DS4_M5_ATTN_QUAD") && getenv("DS4_M5_ATTN_QUAD")[0] == '0');
-    if (quad && !cache_f16 && g_m5_simd_tuning && head_dim == 256 && n_kv_heads == 1 && n_tokens >= 32 && dsa_top_k == 2048 &&
+    if (quad && g_m5_simd_tuning && head_dim == 256 && n_kv_heads == 1 && n_tokens >= 32 && dsa_top_k == 2048 &&
         ((n_heads == 32 && !ds4_gpu_tp_world_is_two()) || (n_heads == 16 && !g_ssd_streaming_mode)))
-        return m5_dispatch(M5_K_ATTN_QUAD, &args, sizeof(args), b, 5,
+        return m5_dispatch(cache_f16 ? M5_K_ATTN_QUAD_F16 : M5_K_ATTN_QUAD, &args, sizeof(args), b, 5,
                            MTLSizeMake(n_heads / 4, n_tokens, 1), MTLSizeMake(256, 1, 1));
     if (head_dim == 256 && n_kv_heads == 1 && n_heads % 2 == 0 && n_tokens >= 32)
         return m5_dispatch(pair_attn, &args, sizeof(args), b, 5,
