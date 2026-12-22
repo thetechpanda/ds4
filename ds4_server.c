@@ -2089,6 +2089,26 @@ fail:
     return true;
 }
 
+static bool chat_msg_has_tool_result_id(const chat_msg *m) {
+    return m && m->tool_call_ids_len > 0;
+}
+
+static bool normalize_terminal_openai_assistant_prompt(chat_msgs *msgs) {
+    if (!msgs) return false;
+    for (int i = msgs->len - 1; i >= 0; i--) {
+        chat_msg *m = &msgs->v[i];
+        if (m->role && (!strcmp(m->role, "system") || !strcmp(m->role, "developer"))) continue;
+        if (strcmp(m->role, "assistant")) return false;
+        if (m->calls.len || chat_msg_has_tool_result_id(m) ||
+            (m->reasoning && m->reasoning[0]) || m->images.len)
+            return false;
+        free(m->role);
+        m->role = xstrdup("user");
+        return true;
+    }
+    return false;
+}
+
 static void append_tool_result_text(buf *b, const char *s);
 
 static bool append_anthropic_block_content(buf *dst, const char *text) {
@@ -4689,6 +4709,10 @@ static bool parse_chat_request(ds4_engine *e, server *s, const char *body, int d
         request_free(r);
         return false;
     }
+    if (normalize_terminal_openai_assistant_prompt(&msgs)) {
+        fprintf(stderr,
+                "ds4-server: terminal OpenAI assistant message converted to user prompt\n");
+    }
     r->has_tools = tool_schemas && tool_schemas[0] && !tool_choice_none;
     if (!got_thinking && model_alias_disables_thinking(r->model)) thinking_enabled = false;
     if (!got_thinking && model_alias_enables_thinking(r->model)) thinking_enabled = true;
@@ -6162,24 +6186,14 @@ static void json_escape_n(buf *b, const char *s, size_t n) {
     free(tmp);
 }
 
-static void json_escape_fragment_n(buf *b, const char *s, size_t n) {
-    for (size_t i = 0; i < n; i++) {
-        unsigned char c = (unsigned char)s[i];
-        if (c == '"' || c == '\\') {
-            buf_putc(b, '\\');
-            buf_putc(b, (char)c);
-        } else if (c == '\n') {
-            buf_puts(b, "\\n");
-        } else if (c == '\r') {
-            buf_puts(b, "\\r");
-        } else if (c == '\t') {
-            buf_puts(b, "\\t");
-        } else if (c < 0x20) {
-            buf_printf(b, "\\u%04x", (unsigned)c);
-        } else {
-            buf_putc(b, (char)c);
-        }
-    }
+static char *server_token_debug_text(ds4_engine *e, int token) {
+    if (!e || token < 0) return xstrdup("\"\"");
+    size_t n = 0;
+    char *text = ds4_token_text(e, token, &n);
+    buf escaped = {0};
+    json_escape_n(&escaped, text ? text : "", n);
+    free(text);
+    return buf_take(&escaped);
 }
 
 #define DS4_DSML "｜DSML｜"
@@ -6908,7 +6922,11 @@ static bool parse_qwen_generated_message_ex(const char *text,
         if (!think_end) {
             const char *candidate = strstr(text, tool_start);
             if (!candidate || !strstr(candidate, tool_end)) {
-                fprintf(stderr, "ds4-server: thinking not closed, ignoring incomplete Qwen tool calls in reasoning\n");
+                if (candidate) {
+                    fprintf(stderr, "ds4-server: thinking not closed, ignoring incomplete Qwen tool calls in reasoning\n");
+                } else {
+                    fprintf(stderr, "ds4-server: thinking not closed, treating Qwen output as reasoning\n");
+                }
                 ds4_local_unterminated_reasoning(text, content_out, reasoning_out);
                 return true;
             }
@@ -7180,6 +7198,13 @@ static bool try_repair_dsml(const char *s, size_t len, buf *out) {
     buf_puts(out, s);
     for (size_t i = 0; i < tos - toe; i++) buf_puts(out, te);
     return true;
+}
+
+static bool incomplete_tool_call_is_terminal_failure(const char *finish,
+                                                     bool client_stop) {
+    if (client_stop) return false;
+    if (!finish || strcmp(finish, "error")) return true;
+    return false;
 }
 
 static const char *tool_parse_failure_recovery_finish(const char *finish) {
@@ -15148,6 +15173,23 @@ decode_again:
             finish = "stop";
             stop_detail = "stop token";
             stop_token = token;
+            char *tok_text = server_token_debug_text(s->engine, token);
+            server_log(DS4_LOG_GENERATION,
+                       "ds4-server: chat ctx=%s%s%s sampled stop token token=%d text=%s generated=%d thinking=%d",
+                       ctx_span,
+                       req_flags[0] ? " " : "",
+                       req_flags,
+                       token,
+                       tok_text ? tok_text : "\"\"",
+                       completion,
+                       thinking.inside ? 1 : 0);
+            trace_event(s, trace_id,
+                        "sampled stop token token=%d text=%s generated=%d thinking=%d",
+                        token,
+                        tok_text ? tok_text : "\"\"",
+                        completion,
+                        thinking.inside ? 1 : 0);
+            free(tok_text);
             break;
         }
 
@@ -15231,6 +15273,23 @@ decode_again:
                 finish = "stop";
                 stop_detail = "stop token";
                 stop_token = token;
+                char *tok_text = server_token_debug_text(s->engine, token);
+                server_log(DS4_LOG_GENERATION,
+                           "ds4-server: chat ctx=%s%s%s decoded stop token token=%d text=%s generated=%d thinking=%d",
+                           ctx_span,
+                           req_flags[0] ? " " : "",
+                           req_flags,
+                           token,
+                           tok_text ? tok_text : "\"\"",
+                           completion,
+                           thinking.inside ? 1 : 0);
+                trace_event(s, trace_id,
+                            "decoded stop token token=%d text=%s generated=%d thinking=%d",
+                            token,
+                            tok_text ? tok_text : "\"\"",
+                            completion,
+                            thinking.inside ? 1 : 0);
+                free(tok_text);
                 stop_decode = true;
                 break;
             }
@@ -15426,7 +15485,25 @@ decode_again:
             }
 
             if (hit_stop) {
-                (void)stop_len;
+                buf stop_text = {0};
+                json_escape_n(&stop_text, text.ptr + stop_pos, stop_len);
+                server_log(DS4_LOG_GENERATION,
+                           "ds4-server: chat ctx=%s%s%s matched client stop sequence pos=%zu len=%zu text=%s generated=%d thinking=%d",
+                           ctx_span,
+                           req_flags[0] ? " " : "",
+                           req_flags,
+                           stop_pos,
+                           stop_len,
+                           stop_text.ptr ? stop_text.ptr : "\"\"",
+                           completion,
+                           thinking.inside ? 1 : 0);
+                trace_event(s, trace_id,
+                            "matched client stop sequence pos=%zu len=%zu text=%s generated=%d thinking=%d",
+                            stop_pos,
+                            stop_len,
+                            stop_text.ptr ? stop_text.ptr : "\"\"",
+                            completion,
+                            thinking.inside ? 1 : 0);
                 finish = "stop";
                 stop_detail = "client stop sequence";
                 client_stop = true;
@@ -15434,6 +15511,7 @@ decode_again:
                 text.ptr[text.len] = '\0';
                 if (j->req.model_syntax == SERVER_MODEL_SYNTAX_MISTRAL5)
                     mistral_output_truncate(&j->req.mistral, stop_pos);
+                buf_free(&stop_text);
                 pthread_mutex_lock(&s->inference_mu);
                 ds4_session_invalidate(slot->session);
                 pthread_mutex_unlock(&s->inference_mu);
@@ -15561,9 +15639,19 @@ decode_again:
         trace_event(s, trace_id, "incomplete tool call: stop=%s token=%d generated=%d limit=%d room=%d",
                     stop_detail, stop_token, completion, max_tokens, room);
     }
+    if (j->req.kind == REQ_CHAT && ds4_think_mode_enabled(j->req.think_mode) &&
+        thinking.inside && strcmp(finish, "error") != 0)
+    {
+        server_log(DS4_LOG_WARNING,
+                   "ds4-server: thinking generation stopped before </think>: stop=%s token=%d generated=%d limit=%d room=%d",
+                   stop_detail, stop_token, completion, max_tokens, room);
+        trace_event(s, trace_id,
+                    "thinking stopped before close: stop=%s token=%d generated=%d limit=%d room=%d",
+                    stop_detail, stop_token, completion, max_tokens, room);
+    }
     if (j->req.kind == REQ_CHAT && j->req.has_tools &&
         saw_tool_start && !saw_tool_end && strcmp(finish, "error") != 0 &&
-        strcmp(finish, "length") != 0 && !client_stop)
+        !client_stop)
     {
         /* Only repair a missing outer wrapper around complete invocations.
          * Otherwise let the model issue a fresh call within the same output
@@ -15634,7 +15722,7 @@ decode_again:
                 finish = "error";
                 snprintf(err, sizeof(err), "invalid tool call recovery failed: %s",
                          recovery_err[0] ? recovery_err : "unknown error");
-            } else {
+            } else if (incomplete_tool_call_is_terminal_failure(finish, client_stop)) {
                 finish = "error";
                 snprintf(err, sizeof(err), "unterminated tool call (%s; token=%d, generated=%d, limit=%d)",
                          stop_detail, stop_token, completion, max_tokens);
@@ -20867,6 +20955,17 @@ static void test_parse_qwen_tool_call_message(void) {
     free(reasoning);
     tool_calls_free(&none);
 
+    content = NULL;
+    reasoning = NULL;
+    TEST_ASSERT(parse_generated_message_ex_for_syntax(
+        SERVER_MODEL_SYNTAX_QWEN, "still thinking", true, &content, &reasoning, &none));
+    TEST_ASSERT(none.len == 0);
+    TEST_ASSERT(content && !strcmp(content, ""));
+    TEST_ASSERT(reasoning && !strcmp(reasoning, "still thinking"));
+    free(content);
+    free(reasoning);
+    tool_calls_free(&none);
+
     /* malformed: missing </function> */
     content = NULL;
     reasoning = NULL;
@@ -21928,6 +22027,13 @@ static void test_tool_recovery_output_budget(void) {
     TEST_ASSERT(find_any_tool_start("<tool_call>") != NULL);
     TEST_ASSERT(find_any_tool_start("<tool_call") == NULL);
     TEST_ASSERT(find_any_tool_start("") == NULL);
+}
+
+static void test_incomplete_tool_call_terminal_failure_policy(void) {
+    TEST_ASSERT(incomplete_tool_call_is_terminal_failure("length", false));
+    TEST_ASSERT(incomplete_tool_call_is_terminal_failure("stop", false));
+    TEST_ASSERT(!incomplete_tool_call_is_terminal_failure("length", true));
+    TEST_ASSERT(!incomplete_tool_call_is_terminal_failure("error", false));
 }
 
 static void test_incomplete_tool_call_keeps_stop_reason(void) {
@@ -24138,6 +24244,34 @@ static void test_request_parsers_reject_malformed_duplicate_owned_fields(void) {
         1, 100, &r, err, sizeof(err));
     TEST_ASSERT(!ok);
     if (ok) request_free(&r);
+}
+
+static void test_terminal_openai_assistant_prompt_is_repaired(void) {
+    const char *p =
+        "[{\"role\":\"system\",\"content\":\"sys\"},"
+        "{\"role\":\"assistant\",\"content\":\"# Continuation Context\\nstate\"}]";
+    chat_msgs msgs = {0};
+    TEST_ASSERT(parse_messages(&p, &msgs));
+    TEST_ASSERT(normalize_terminal_openai_assistant_prompt(&msgs));
+    TEST_ASSERT(msgs.len == 2);
+    TEST_ASSERT(!strcmp(msgs.v[1].role, "user"));
+
+    char *prompt = render_qwen_chat_prompt_text(&msgs, NULL, NULL, DS4_THINK_HIGH);
+    TEST_ASSERT(strstr(prompt, "<|im_start|>user\n# Continuation Context\nstate<|im_end|>\n") != NULL);
+    TEST_ASSERT(strstr(prompt, "<|im_start|>assistant\n<think>\n") != NULL);
+    TEST_ASSERT(strstr(prompt, "<|im_start|>assistant\n<think>\n\n</think>\n\n# Continuation Context") == NULL);
+    free(prompt);
+    chat_msgs_free(&msgs);
+
+    chat_msg assistant = {0};
+    assistant.role = xstrdup("assistant");
+    assistant.content = xstrdup("prior tool call");
+    tool_call tc = {.name = xstrdup("bash"), .arguments = xstrdup("{}")};
+    tool_calls_push(&assistant.calls, tc);
+    chat_msgs_push(&msgs, assistant);
+    TEST_ASSERT(!normalize_terminal_openai_assistant_prompt(&msgs));
+    TEST_ASSERT(!strcmp(msgs.v[0].role, "assistant"));
+    chat_msgs_free(&msgs);
 }
 
 static void append_tool_heavy_schema(buf *b, int idx) {
@@ -27516,6 +27650,7 @@ static void ds4_server_unit_tests_run(void) {
     test_invalid_dsml_tool_error_suffix_includes_system_prompt();
     test_invalid_glm_tool_error_suffix();
     test_tool_recovery_output_budget();
+    test_incomplete_tool_call_terminal_failure_policy();
     test_incomplete_tool_call_keeps_stop_reason();
     test_invalid_qwen_tool_error_suffix();
     test_thinking_dsml_is_not_executable_before_think_close();
@@ -27577,6 +27712,7 @@ static void ds4_server_unit_tests_run(void) {
     test_stop_list_streaming_holds_and_trims_stop_text();
     test_json_skip_has_nesting_limit();
     test_request_parsers_reject_malformed_duplicate_owned_fields();
+    test_terminal_openai_assistant_prompt_is_repaired();
     test_json_parser_handles_tool_heavy_requests();
     test_json_string_handles_surrogates();
     test_json_int_handles_non_finite_values();
