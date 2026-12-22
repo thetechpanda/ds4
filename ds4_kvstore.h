@@ -89,6 +89,17 @@ typedef struct {
     ds4_kvstore_entry *entry;
     int len;
     int cap;
+    /* Cumulative activity counters, read by the dashboard (/dashboard/stats).
+     * Incremented only at cold per-request KV points under kv_mu; the small
+     * in-place header rewrites (touch, promote, trailer) bypass the publish
+     * site by design, so bytes_written is published-file size, not header churn. */
+    uint64_t stores;
+    uint64_t bytes_written;
+    uint64_t hits;
+    uint64_t bytes_read;
+    uint64_t misses;
+    uint64_t evictions;
+    uint64_t errors;
     const char *log_name;
     void *log_ud;
     void (*log)(void *ud, ds4_kvstore_log_type type, const char *msg);

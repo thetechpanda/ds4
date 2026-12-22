@@ -10891,7 +10891,10 @@ typedef struct {
     bool token_text_disk_key;
 } visible_live_state;
 
+#include "dashboard/metrics.h"
+
 struct server_slot {
+    dashboard_slot_metrics dashboard;
     server *srv;
     int id;
     ds4_session *session;
@@ -11056,6 +11059,11 @@ typedef enum {
 } server_scheduler;
 
 struct server {
+    /* Dashboard throughput and completed requests are protected by model_mu. */
+    dashboard_rate_bin dashboard_rate[DASHBOARD_RATE_BINS];
+    dashboard_completed dashboard_history[DASHBOARD_COMPLETED_LIMIT];
+    unsigned dashboard_history_next;
+    unsigned dashboard_history_count;
     ds4_engine *engine;
     bool embeddings_disabled;
     char embedding_model_id[160];
@@ -11274,6 +11282,7 @@ static bool server_encode_image(server *s, const server_image_input *input,
  * completion after it has written the response, so request data and the socket
  * remain valid without heap-allocating per-request job objects. */
 struct job {
+    double dashboard_queued;
     int fd;
     request req;
     uint64_t id;
@@ -14575,6 +14584,8 @@ static void log_tool_calls_summary(const char *ctx, const tool_calls *calls,
     buf_free(&names);
 }
 
+#include "dashboard/metrics.inc"
+
 static void server_progress_cb(void *ud, const char *event, int current, int total) {
     server_prefill_progress *p = ud;
     if (!p || !event || job_cancelled(p->request_job)) return;
@@ -14608,6 +14619,11 @@ static void server_progress_cb(void *ud, const char *event, int current, int tot
                 return;
             }
         }
+    }
+    if (!p->phase && p->request_job && p->srv && p->slot) {
+        const int position = current < p->prompt_tokens ? current : p->prompt_tokens;
+        dashboard_prefill(p->srv, p->slot, position - p->cached_tokens,
+                          p->prompt_tokens - p->cached_tokens, p->t0, now, false);
     }
     if (is_display) return;
     double elapsed = now - p->t0;
@@ -16141,6 +16157,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
                ctx_span,
                req_flags[0] ? " " : "",
                req_flags);
+    dashboard_prefill(s, slot, 0, j->req.cache_write_tokens, t0, t0, false);
     ds4_session_set_progress(slot->session, server_progress_cb, &progress);
     ds4_session_set_display_progress(slot->session, server_progress_cb, &progress);
 
@@ -16285,6 +16302,8 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
         ds4_tokens_free(&effective_prompt);
         return;
     }
+    dashboard_prefill(s, slot, j->req.cache_write_tokens, j->req.cache_write_tokens,
+                      t0, now_sec(), true);
     /* Once a non-live request wins, old protocol live bindings are stale. Keep
      * a binding only when this request explicitly continued from it. */
     if (!responses_live_continuation) responses_live_clear(s, slot);
@@ -16418,6 +16437,7 @@ decode_again:
     int stop_token = -1;
     bool turn_end_committed = false;
     trace_event(s, trace_id, "prefill done; decode_max=%d ctx_room=%d", max_tokens, room);
+    const double dashboard_decode_started = now_sec();
     const double decode_t0 = server_decode_now(s);
     double last_decode_log_t = decode_t0;
     int last_decode_log_completion = 0;
@@ -16593,6 +16613,7 @@ decode_again:
             char *piece = ds4_token_text(s->engine, token, &piece_len);
             ds4_session_note_output(slot->session, token);
             completion++;
+            dashboard_token(s, slot, j, dashboard_decode_started);
             kept++;
 
             trace_piece(s, trace_id, piece, piece_len);
@@ -17573,6 +17594,9 @@ static void generate_job(server *s, server_slot *slot, job *j) {
     }
     pthread_mutex_lock(&s->model_mu);
     slot->running = j;
+    slot->dashboard = (dashboard_slot_metrics){
+        .pp_total = slot->dashboard.pp_total, .tg_total = slot->dashboard.tg_total,
+    };
     pthread_mutex_unlock(&s->model_mu);
 
     if (j->req.kind == REQ_EMBEDDING) {
@@ -17583,7 +17607,9 @@ static void generate_job(server *s, server_slot *slot, job *j) {
         ds4_session_set_cancel(slot->session, NULL, NULL);
     }
 
+    const bool completed = j->req.kind != REQ_EMBEDDING && !job_cancelled(j);
     pthread_mutex_lock(&s->model_mu);
+    if (completed) dashboard_finish(s, slot, j);
     server_prefill_release_locked(s, slot);
     slot->decode_chunk_member = false;
     if (slot->running == j) slot->running = NULL;
@@ -17752,6 +17778,7 @@ static bool enqueue(server *s, job *j) {
         return false;
     }
     j->id = ++s->request_seq;
+    j->dashboard_queued = now_sec();
     if (s->tail) s->tail->next = j; else s->head = j;
     s->tail = j;
     if (s->batched_mode) {
@@ -18152,6 +18179,7 @@ static void *client_main(void *arg) {
         goto done;
     }
 
+#include "dashboard/routes.inc"
     if (!strcmp(hr.method, "OPTIONS")) {
         http_response(fd, s->enable_cors, 204, NULL, "");
         http_request_free(&hr);
@@ -30112,6 +30140,141 @@ static void test_embedding_mode_suffix(void) {
     TEST_ASSERT(!strcmp(suffix, "spark_spec4_vision"));
 }
 
+/* The driver is defined just below (it is shared with the gate-fields test);
+ * the KV test reuses it, so it needs a forward declaration here. */
+static char *test_dashboard_stats_response(server *s);
+
+/* /dashboard/stats exposes the KV disk store: kv_enabled plus, when the store
+ * is configured, its path, budget, in-memory index snapshot, and the 7
+ * cumulative activity counters. When unconfigured only kv_enabled:false is
+ * emitted (the other keys are absent, not zero). Model-free: the store is
+ * opened in a temp dir via the same open path the server uses for
+ * --kv-disk-dir; kv_mu is initialized here because the stats route locks it. */
+static void test_dashboard_stats_kv_fields(void) {
+    server s;
+    server_slot slot = {0};
+
+    /* Store unconfigured: kv_enabled:false and no other kv_ field appears. */
+    test_cancel_server_init(&s);
+    test_server_bind_slot(&s, &slot);
+    pthread_cond_init(&s.clients_cv, NULL);
+    pthread_mutex_init(&s.kv_mu, NULL);
+    char *out = test_dashboard_stats_response(&s);
+    TEST_ASSERT(out != NULL);
+    if (out) {
+        TEST_ASSERT(strstr(out, "HTTP/1.1 200 OK") != NULL);
+        TEST_ASSERT(strstr(out, "\"kv_enabled\":false") != NULL);
+        /* Disabled convention: kv_enabled is the only kv_ key present. */
+        TEST_ASSERT(strstr(out, "\"kv_dir\"") == NULL);
+        TEST_ASSERT(strstr(out, "\"kv_budget_bytes\"") == NULL);
+        TEST_ASSERT(strstr(out, "\"kv_files\"") == NULL);
+        TEST_ASSERT(strstr(out, "\"kv_bytes_used\"") == NULL);
+        TEST_ASSERT(strstr(out, "\"kv_stores\"") == NULL);
+        TEST_ASSERT(strstr(out, "\"kv_bytes_written\"") == NULL);
+        TEST_ASSERT(strstr(out, "\"kv_hits\"") == NULL);
+        TEST_ASSERT(strstr(out, "\"kv_bytes_read\"") == NULL);
+        TEST_ASSERT(strstr(out, "\"kv_misses\"") == NULL);
+        TEST_ASSERT(strstr(out, "\"kv_evictions\"") == NULL);
+        TEST_ASSERT(strstr(out, "\"kv_errors\"") == NULL);
+        /* Whole-body well-formedness: one JSON value, nothing trailing. */
+        char *body = strstr(out, "\r\n\r\n");
+        TEST_ASSERT(body != NULL);
+        if (body) {
+            const char *p = body + 4;
+            json_ws(&p);
+            TEST_ASSERT(json_skip_value(&p));
+            json_ws(&p);
+            TEST_ASSERT(*p == '\0');
+        }
+        free(out);
+    }
+    pthread_mutex_destroy(&s.kv_mu);
+    pthread_cond_destroy(&s.clients_cv);
+    test_cancel_server_destroy(&s);
+
+    /* Store configured: kv_enabled:true, kv_dir, and all 7 counter keys. */
+    test_cancel_server_init(&s);
+    test_server_bind_slot(&s, &slot);
+    pthread_cond_init(&s.clients_cv, NULL);
+    pthread_mutex_init(&s.kv_mu, NULL);
+    char tmpl[] = "/tmp/ds4-kv-dashboard-test.XXXXXX";
+    char *dir = mkdtemp(tmpl);
+    TEST_ASSERT(dir != NULL);
+    if (dir) {
+        TEST_ASSERT(kv_cache_open(&s.kv, dir, 16, false, kv_cache_default_options()));
+        out = test_dashboard_stats_response(&s);
+        TEST_ASSERT(out != NULL);
+        if (out) {
+            TEST_ASSERT(strstr(out, "HTTP/1.1 200 OK") != NULL);
+            TEST_ASSERT(strstr(out, "\"kv_enabled\":true") != NULL);
+            TEST_ASSERT(strstr(out, "\"kv_dir\":\"") != NULL);
+            TEST_ASSERT(strstr(out, "\"kv_budget_bytes\":") != NULL);
+            TEST_ASSERT(strstr(out, "\"kv_files\":") != NULL);
+            TEST_ASSERT(strstr(out, "\"kv_bytes_used\":") != NULL);
+            TEST_ASSERT(strstr(out, "\"kv_stores\":") != NULL);
+            TEST_ASSERT(strstr(out, "\"kv_bytes_written\":") != NULL);
+            TEST_ASSERT(strstr(out, "\"kv_hits\":") != NULL);
+            TEST_ASSERT(strstr(out, "\"kv_bytes_read\":") != NULL);
+            TEST_ASSERT(strstr(out, "\"kv_misses\":") != NULL);
+            TEST_ASSERT(strstr(out, "\"kv_evictions\":") != NULL);
+            TEST_ASSERT(strstr(out, "\"kv_errors\":") != NULL);
+            /* Whole-body well-formedness in the enabled state too. */
+            char *body = strstr(out, "\r\n\r\n");
+            TEST_ASSERT(body != NULL);
+            if (body) {
+                const char *p = body + 4;
+                json_ws(&p);
+                TEST_ASSERT(json_skip_value(&p));
+                json_ws(&p);
+                TEST_ASSERT(*p == '\0');
+            }
+            free(out);
+        }
+        kv_cache_close(&s.kv);
+        rmdir(dir);
+    }
+    pthread_mutex_destroy(&s.kv_mu);
+    pthread_cond_destroy(&s.clients_cv);
+    test_cancel_server_destroy(&s);
+}
+
+/* /dashboard/stats reports the gate's live counters while the gate is
+ * enabled and omits every gate field when it is disabled.  client_main is
+ * driven over a socketpair: the stats route runs before any model use, and
+ * clients_cv is initialized here because the done path broadcasts it. */
+static char *test_dashboard_stats_response(server *s) {
+    int sv[2] = {-1, -1};
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0 || sv[0] < 0 || sv[1] < 0)
+        return NULL;
+    static const char req[] = "GET /dashboard/stats HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    size_t off = 0;
+    while (off < sizeof(req) - 1) {
+        ssize_t n = write(sv[1], req + off, sizeof(req) - 1 - off);
+        if (n <= 0) break;
+        off += (size_t)n;
+    }
+    client_arg *ca = xmalloc(sizeof *ca);
+    ca->srv = s;
+    ca->fd = sv[0];
+    client_main(ca); /* Closes sv[0] on its done path. */
+    char *out = read_socket_text(sv[1]);
+    close(sv[1]);
+    /* Well-formedness, NULL-guarded (a setup failure returns NULL and the
+     * call site reports it): the body must be exactly one JSON value. */
+    if (out) {
+        char *body = strstr(out, "\r\n\r\n");
+        TEST_ASSERT(body != NULL);
+        if (body) {
+            const char *p = body + 4;
+            json_ws(&p);
+            TEST_ASSERT(json_skip_value(&p));
+            json_ws(&p);
+            TEST_ASSERT(*p == '\0');
+        }
+    }
+    return out;
+}
+
 static void ds4_server_unit_tests_run(void) {
     test_embedding_input_limit();
     test_embedding_request_parse();
@@ -30354,6 +30517,7 @@ static void ds4_server_unit_tests_run(void) {
     test_kv_cache_eviction_protects_checkpoint_about_to_load();
     test_kv_cache_eviction_protects_after_earlier_victims();
     test_kv_cache_eviction_keeps_protected_checkpoint_when_full();
+    test_dashboard_stats_kv_fields();
 }
 
 #ifndef DS4_SERVER_TEST_NO_MAIN
