@@ -55122,6 +55122,7 @@ enum {
     M5_K_Q8_BLOCK,
     M5_K_MUL_MV_F32_TOK,
     M5_K_EXPERT_MM64,
+    M5_K_EXPERT_MXFP4_ROUTE_PAIR,
     M5_K_DENSE_GEMV,
     M5_K_TP_FILTER,
     M5_K_VIS_ROTATE,
@@ -55193,6 +55194,7 @@ static const char *const m5_kernel_names[M5_K_COUNT] = {
     "kernel_m5_q8_block",
     "kernel_m5_mul_mv_f32_4_tok",
     "kernel_m5_expert_mm64",
+    "kernel_m5_expert_mxfp4_route_pair",
     "kernel_m5_dense_gemv",
     "kernel_m5_tp_filter_experts",
     "kernel_m5_vis_rotate",
@@ -55769,10 +55771,12 @@ static int m5_expert_mm(
      * Dispatch by route; the first list entry owns the expert's tile. */
     const bool pair_grid = !pool && pairs < ne;
     const uint32_t grid_experts = pair_grid ? (uint32_t)pairs : ne;
+    const char *quad_env = getenv("DS4_M5_MXFP4_ROUTE_QUAD");
+    const bool route_quad = !quad_env || strcmp(quad_env, "0") != 0;
     struct {
-        uint32_t tokens, top_k, cols, rows, type, stride, up, streamed, tiles, pair_grid;
+        uint32_t tokens, top_k, cols, rows, type, stride, up, streamed, tiles, pair_grid, route_quad;
         float clamp;
-    } args = {tokens, top_k, cols, rows, type, stride, up, pool != NULL, tiles, pair_grid, clamp};
+    } args = {tokens, top_k, cols, rows, type, stride, up, pool != NULL, tiles, pair_grid, route_quad, clamp};
     qwen4_bind b[6];
     if (!stride || !tokens || !top_k || !ne || cols % 32 || rows % 32 ||
         !qwen4_bind_tensor(&b[0], x, (up ? tokens : pairs) * cols * 4, "m5 input") ||
@@ -55805,6 +55809,11 @@ static int m5_expert_mm(
         return m5_dispatch(M5_K_PANEL_DOWN, &args, sizeof(args), b, 6,
                            MTLSizeMake(rows / 32u, limit, 1), MTLSizeMake(128, 1, 1));
     }
+    const char *pair_env = getenv("DS4_M5_MXFP4_ROUTE_PAIR");
+    if (!pool && type == 39u && tokens <= 32u &&
+        (!pair_env || strcmp(pair_env, "0") != 0))
+        return m5_dispatch(M5_K_EXPERT_MXFP4_ROUTE_PAIR, &args, sizeof(args), b, 6,
+                           MTLSizeMake(rows / 8u, grid_experts, 1), MTLSizeMake(32, 4, 1));
     if ((tokens == 2u || (tokens >= 8u && tokens < 64u)) && !pool && top_k == 10u && ne == 512u &&
         ((up && type == 39u && cols == 768u && rows == 4096u) ||
          (!up && type == 10u && cols == 4096u && rows == 768u)) && ds4_gpu_m5_nano_tuning()) {
