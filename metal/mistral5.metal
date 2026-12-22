@@ -277,12 +277,18 @@ kernel void kernel_m5_rmsnorm(
     for (uint d = tid; d < D; d += tg_sz) ot[d] = xt[d] * inv * g[d];
 }
 
+template<typename T>
+static inline T m5_cache_value(float x) {
+    return sizeof(T) == sizeof(half) ? T(clamp(x, -65504.f, 65504.f)) : T(x);
+}
+
+template<typename T>
 kernel void kernel_m5_layernorm(
         constant ds4_metal_args_m5_norm & args,
         device const float *x,
         device const float *g,
         device const float *b,
-        device float       *out,
+        device T           *out,
         uint tgpig [[threadgroup_position_in_grid]],
         uint tid   [[thread_index_in_threadgroup]],
         uint tg_sz [[threads_per_threadgroup]]) {
@@ -290,7 +296,7 @@ kernel void kernel_m5_layernorm(
     if (t >= args.n_tokens) return;
     const uint D = args.dim;
     device const float *xt = x + (uint64_t)t * D;
-    device float *ot = out + (uint64_t)(args.dst_row_offset + t) * D;
+    device T *ot = out + (uint64_t)(args.dst_row_offset + t) * D;
 
     threadgroup float smem[256];
     float sum = 0.0f;
@@ -316,7 +322,7 @@ kernel void kernel_m5_layernorm(
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
     const float inv = rsqrt(smem[0] / (float)D + args.eps);
-    for (uint d = tid; d < D; d += tg_sz) ot[d] = (xt[d] - mean) * inv * g[d] + b[d];
+    for (uint d = tid; d < D; d += tg_sz) ot[d] = m5_cache_value<T>((xt[d] - mean) * inv * g[d] + b[d]);
 }
 
 struct ds4_metal_args_m5_sqrelu {
@@ -662,20 +668,21 @@ struct ds4_metal_args_m5_kv_store {
     uint32_t pos0;
 };
 
+template<typename T>
 kernel void kernel_m5_kv_store(
         constant ds4_metal_args_m5_kv_store & args,
         device const float *k_in,
         device const float *v_in,
-        device float       *kv_k,
-        device float       *kv_v,
+        device T           *kv_k,
+        device T           *kv_v,
         uint2 gid [[thread_position_in_grid]]) {
     const uint d = gid.x;
     const uint t = gid.y;
     if (d >= args.kv_dim || t >= args.n_tokens) return;
     const uint64_t src = (uint64_t)t * args.kv_dim + d;
     const uint64_t dst = (uint64_t)(args.pos0 + t) * args.kv_dim + d;
-    kv_k[dst] = k_in[src];
-    kv_v[dst] = v_in[src];
+    kv_k[dst] = m5_cache_value<T>(k_in[src]);
+    kv_v[dst] = m5_cache_value<T>(v_in[src]);
 }
 
 struct ds4_metal_args_m5_dsa_select {
@@ -688,11 +695,11 @@ struct ds4_metal_args_m5_dsa_select {
 
 /* Share 32 keys across Q query heads. Slide the final tile inward so every
  * matrix load stays in bounds, and store only this tile's causal scores. */
-template<uint Q, bool QueryFirst = false>
+template<typename T, uint Q, bool QueryFirst = false>
 kernel void kernel_m5_dsa_scores_mm(
         constant ds4_metal_args_m5_dsa_select &a,
         device const float *qi, device const float *wi,
-        device const float *keys, device float *scores,
+        device const T *keys, device float *scores,
         uint2 group [[threadgroup_position_in_grid]],
         ushort tid [[thread_index_in_threadgroup]],
         ushort sg [[simdgroup_index_in_threadgroup]]) {
@@ -706,7 +713,7 @@ kernel void kernel_m5_dsa_scores_mm(
     simdgroup_float8x8 acc[Q / 8];
     for (uint i = 0; i < Q / 8; i++) acc[i] = make_filled_simdgroup_matrix<float, 8, 8>(0);
     for (uint k = 0; k < 128; k += 8) {
-        simdgroup_float8x8 key;
+        simdgroup_matrix<T, 8, 8> key;
         simdgroup_load(key, keys + (j0 + sg * 8) * 128 + k, 128, 0, true);
         for (uint i = 0; i < Q / 8; i++) {
             simdgroup_float8x8 q;
@@ -730,15 +737,19 @@ kernel void kernel_m5_dsa_scores_mm(
     }
 }
 
-template [[host_name("kernel_m5_dsa_scores_mm")]] kernel decltype(kernel_m5_dsa_scores_mm<32>) kernel_m5_dsa_scores_mm<32>;
-template [[host_name("kernel_m5_dsa_scores_mm128")]] kernel decltype(kernel_m5_dsa_scores_mm<128>) kernel_m5_dsa_scores_mm<128>;
-template [[host_name("kernel_m5_dsa_scores_mm_query_first")]] kernel decltype(kernel_m5_dsa_scores_mm<32, true>) kernel_m5_dsa_scores_mm<32, true>;
+template [[host_name("kernel_m5_dsa_scores_mm")]] kernel decltype(kernel_m5_dsa_scores_mm<float, 32>) kernel_m5_dsa_scores_mm<float, 32>;
+template [[host_name("kernel_m5_dsa_scores_mm_f16")]] kernel decltype(kernel_m5_dsa_scores_mm<half, 32>) kernel_m5_dsa_scores_mm<half, 32>;
+template [[host_name("kernel_m5_dsa_scores_mm128")]] kernel decltype(kernel_m5_dsa_scores_mm<float, 128>) kernel_m5_dsa_scores_mm<float, 128>;
+template [[host_name("kernel_m5_dsa_scores_mm128_f16")]] kernel decltype(kernel_m5_dsa_scores_mm<half, 128>) kernel_m5_dsa_scores_mm<half, 128>;
+template [[host_name("kernel_m5_dsa_scores_mm_query_first")]] kernel decltype(kernel_m5_dsa_scores_mm<float, 32, true>) kernel_m5_dsa_scores_mm<float, 32, true>;
+template [[host_name("kernel_m5_dsa_scores_mm_query_first_f16")]] kernel decltype(kernel_m5_dsa_scores_mm<half, 32, true>) kernel_m5_dsa_scores_mm<half, 32, true>;
 
 /* One SIMD group scores one key. Selection sees only the causal prefix. */
+template<typename T>
 kernel void kernel_m5_dsa_scores(
         constant ds4_metal_args_m5_dsa_select & args,
         device const float *qi, device const float *wi,
-        device const float *idx_k, device float *scores,
+        device const T *idx_k, device float *scores,
         uint2 group [[threadgroup_position_in_grid]],
         ushort lane [[thread_index_in_simdgroup]],
         ushort sg [[simdgroup_index_in_threadgroup]]) {
@@ -747,12 +758,12 @@ kernel void kernel_m5_dsa_scores(
     if (j > args.pos0 + t || args.pos0 + t < args.top_k) return;
     device float *row = scores + (uint64_t)t * stride;
     const uint ih = args.idx_heads, id = args.idx_head_dim;
-    device const float *key = idx_k + (uint64_t)j * id;
+    device const T *key = idx_k + (uint64_t)j * id;
     float score = 0.0f;
     for (uint h = 0; h < ih; h++) {
         const uint64_t qh = (uint64_t)t * ih + h;
         float sum = 0.0f;
-        for (uint d = lane; d < id; d += 32u) sum += qi[qh * id + d] * key[d];
+        for (uint d = lane; d < id; d += 32u) sum += qi[qh * id + d] * float(key[d]);
         score += wi[qh] * max(0.0f, simd_sum(sum));
     }
     if (lane == 0) row[j] = score * rsqrt((float)(ih * id));
@@ -762,11 +773,11 @@ kernel void kernel_m5_dsa_scores(
  * its query dimensions in registers and each SIMD group walks many keys,
  * instead of reloading the query for every key. A runtime head count would
  * move the query array to stack memory. */
-template<uint IH>
+template<typename T, uint IH>
 kernel void kernel_m5_dsa_scores_rows(
         constant ds4_metal_args_m5_dsa_select & args,
         device const float *qi, device const float *wi,
-        device const float *idx_k, device float *scores,
+        device const T *idx_k, device float *scores,
         uint2 group [[threadgroup_position_in_grid]],
         uint2 groups [[threadgroups_per_grid]],
         ushort lane [[thread_index_in_simdgroup]],
@@ -782,9 +793,9 @@ kernel void kernel_m5_dsa_scores_rows(
     const float scale = rsqrt((float)(IH * 128u));
     device float *row = scores + (uint64_t)t * stride;
     for (uint j = group.x * 8u + sg; j < n; j += groups.x * 8u) {
-        device const float *key = idx_k + (uint64_t)j * 128u;
+        device const T *key = idx_k + (uint64_t)j * 128u;
         float k[4];
-        for (uint i = 0; i < 4; i++) k[i] = key[lane + 32u * i];
+        for (uint i = 0; i < 4; i++) k[i] = float(key[lane + 32u * i]);
         float score = 0.0f;
         for (uint h = 0; h < IH; h++) {
             float sum = 0.0f;
@@ -794,15 +805,13 @@ kernel void kernel_m5_dsa_scores_rows(
         if (lane == 0) row[j] = score * scale;
     }
 }
-template [[host_name("kernel_m5_dsa_scores_rows4")]] kernel decltype(kernel_m5_dsa_scores_rows<4>) kernel_m5_dsa_scores_rows<4>;
-template [[host_name("kernel_m5_dsa_scores_rows8")]] kernel decltype(kernel_m5_dsa_scores_rows<8>) kernel_m5_dsa_scores_rows<8>;
 
 /* Giorgio Oppo's two-row scorer from #1465. Keep the same dot and head order. */
-template<uint H>
+template<typename T, uint H>
 kernel void kernel_m5_dsa_scores_decode(
         constant ds4_metal_args_m5_dsa_select &a,
         device const float *qi, device const float *wi,
-        device const float *keys, device float *scores,
+        device const T *keys, device float *scores,
         uint group [[threadgroup_position_in_grid]],
         ushort lane [[thread_index_in_simdgroup]],
         ushort sg [[simdgroup_index_in_threadgroup]]) {
@@ -810,7 +819,7 @@ kernel void kernel_m5_dsa_scores_decode(
     const uint width = a.pos0 + a.n_tokens;
     if (j >= width) return;
     float key[4];
-    FOR_UNROLL (uint i = 0; i < 4; i++) key[i] = keys[(uint64_t)j * 128 + i * 32 + lane];
+    FOR_UNROLL (uint i = 0; i < 4; i++) key[i] = float(keys[(uint64_t)j * 128 + i * 32 + lane]);
     for (uint t = 0; t < a.n_tokens; t++) {
         if (j > a.pos0 + t) continue;
         float score = 0.0f;
@@ -824,9 +833,14 @@ kernel void kernel_m5_dsa_scores_decode(
     }
 }
 
-typedef decltype(kernel_m5_dsa_scores_decode<4>) m5_dsa_decode_fn;
-template [[host_name("kernel_m5_dsa_scores_nano")]] kernel m5_dsa_decode_fn kernel_m5_dsa_scores_decode<4>;
-template [[host_name("kernel_m5_dsa_scores_flash")]] kernel m5_dsa_decode_fn kernel_m5_dsa_scores_decode<8>;
+template [[host_name("kernel_m5_dsa_scores_rows4")]] kernel decltype(kernel_m5_dsa_scores_rows<float, 4>) kernel_m5_dsa_scores_rows<float, 4>;
+template [[host_name("kernel_m5_dsa_scores_rows4_f16")]] kernel decltype(kernel_m5_dsa_scores_rows<half, 4>) kernel_m5_dsa_scores_rows<half, 4>;
+template [[host_name("kernel_m5_dsa_scores_rows8")]] kernel decltype(kernel_m5_dsa_scores_rows<float, 8>) kernel_m5_dsa_scores_rows<float, 8>;
+template [[host_name("kernel_m5_dsa_scores_rows8_f16")]] kernel decltype(kernel_m5_dsa_scores_rows<half, 8>) kernel_m5_dsa_scores_rows<half, 8>;
+template [[host_name("kernel_m5_dsa_scores_nano")]] kernel decltype(kernel_m5_dsa_scores_decode<float, 4>) kernel_m5_dsa_scores_decode<float, 4>;
+template [[host_name("kernel_m5_dsa_scores_nano_f16")]] kernel decltype(kernel_m5_dsa_scores_decode<half, 4>) kernel_m5_dsa_scores_decode<half, 4>;
+template [[host_name("kernel_m5_dsa_scores_flash")]] kernel decltype(kernel_m5_dsa_scores_decode<float, 8>) kernel_m5_dsa_scores_decode<float, 8>;
+template [[host_name("kernel_m5_dsa_scores_flash_f16")]] kernel decltype(kernel_m5_dsa_scores_decode<half, 8>) kernel_m5_dsa_scores_decode<half, 8>;
 
 /* Fast math can drop a floating-point zero check. Both signs must tie. */
 static inline uint m5_score_key(float x) {
@@ -1080,9 +1094,10 @@ struct ds4_metal_args_m5_attn {
 
 /* Both models share one key and value head. Two adjacent query heads
  * use the same positions and softmax schedule, so load each K/V just once. */
+template<typename T>
 kernel void kernel_m5_attn_pair(
         constant ds4_metal_args_m5_attn &a,
-        device const float *q, device const float *kv_k, device const float *kv_v,
+        device const float *q, device const T *kv_k, device const T *kv_v,
         device const int *sel, device float *out,
         uint3 group [[threadgroup_position_in_grid]], uint3 grid [[threadgroups_per_grid]],
         uint tid [[thread_index_in_threadgroup]]) {
@@ -1109,11 +1124,11 @@ kernel void kernel_m5_attn_pair(
         if (lookahead && s + step < n) key = (uint)sel[t * a.dsa_top_k + s + step];
         const uint base = j * 256 + lane;
         float2 prod = 0;
-        for (uint i = 0; i < 8; i++) prod += query[i] * kv_k[base + 32*i];
+        for (uint i = 0; i < 8; i++) prod += query[i] * float(kv_k[base + 32*i]);
         const float2 score = simd_sum(prod);
         const float2 next = max(peak, score);
         const float2 alpha = exp(peak - next), beta = exp(score - next);
-        for (uint i = 0; i < 8; i++) acc[i] = acc[i] * alpha + beta * kv_v[base + 32*i];
+        for (uint i = 0; i < 8; i++) acc[i] = acc[i] * alpha + beta * float(kv_v[base + 32*i]);
         den = den * alpha + beta;
         peak = next;
     }
@@ -1217,11 +1232,12 @@ kernel void kernel_m5_attn_merge(
     out[row * 256 + d] = val / den;
 }
 
+template<typename T>
 kernel void kernel_m5_attn_nope_mqa(
         constant ds4_metal_args_m5_attn & args,
         device const float   *q,    /* [T][H * HD] */
-        device const float   *kv_k, /* [cap][KV_H * HD] */
-        device const float   *kv_v, /* [cap][KV_H * HD] */
+        device const T       *kv_k, /* [cap][KV_H * HD] */
+        device const T       *kv_v, /* [cap][KV_H * HD] */
         device const int32_t *sel,  /* [T][dsa_top_k] (when dsa_top_k > 0) */
         device float         *out,  /* [T][H * HD] */
         uint3 tgpig  [[threadgroup_position_in_grid]],
@@ -1259,12 +1275,12 @@ kernel void kernel_m5_attn_nope_mqa(
             const uint j = use_sel ? (uint)selt[s] : s;
             const uint64_t base = (uint64_t)j * KV_DIM + kvh * 256u + lane;
             float prod = 0;
-            for (uint i = 0; i < 8; i++) prod += query[i] * kv_k[base + 32u * i];
+            for (uint i = 0; i < 8; i++) prod += query[i] * float(kv_k[base + 32u * i]);
             const float score = simd_sum(prod);
             const float next = max(peak, score);
             const float a = exp(peak - next), b = exp(score - next);
             for (uint i = 0; i < 8; i++)
-                acc[i] = acc[i] * a + b * kv_v[base + 32u * i];
+                acc[i] = acc[i] * a + b * float(kv_v[base + 32u * i]);
             den = den * a + b;
             peak = next;
         }
@@ -1305,11 +1321,11 @@ kernel void kernel_m5_attn_nope_mqa(
     threadgroup float red[256];
     for (uint s = 0; s < n_keys; s++) {
         const uint j = use_sel ? (uint)selt[s] : s;
-        device const float *kj = kv_k + (uint64_t)j * KV_DIM + (uint64_t)kvh * HD;
-        device const float *vj = kv_v + (uint64_t)j * KV_DIM + (uint64_t)kvh * HD;
+        device const T *kj = kv_k + (uint64_t)j * KV_DIM + (uint64_t)kvh * HD;
+        device const T *vj = kv_v + (uint64_t)j * KV_DIM + (uint64_t)kvh * HD;
 
         float dot = 0.0f;
-        for (uint d = tid; d < HD; d += tg_sz) dot += q_sh[d] * kj[d];
+        for (uint d = tid; d < HD; d += tg_sz) dot += q_sh[d] * float(kj[d]);
         red[tid] = dot;
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint st = tg_sz >> 1; st > 0; st >>= 1) {
@@ -1325,7 +1341,7 @@ kernel void kernel_m5_attn_nope_mqa(
 
         uint slot = 0;
         for (uint d = tid; d < HD; d += tg_sz, slot++) {
-            o_acc[slot] = o_acc[slot] * alpha + p * vj[d];
+            o_acc[slot] = o_acc[slot] * alpha + p * float(vj[d]);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
@@ -1428,6 +1444,17 @@ kernel void kernel_m5_mul_mv_f32_4_tok(
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 }
+
+#define M5_CACHE_KERNEL(name) \
+    template [[host_name(#name)]] kernel decltype(name<float>) name<float>; \
+    template [[host_name(#name "_f16")]] kernel decltype(name<half>) name<half>;
+
+M5_CACHE_KERNEL(kernel_m5_layernorm)
+M5_CACHE_KERNEL(kernel_m5_kv_store)
+M5_CACHE_KERNEL(kernel_m5_dsa_scores)
+M5_CACHE_KERNEL(kernel_m5_attn_pair)
+M5_CACHE_KERNEL(kernel_m5_attn_nope_mqa)
+#undef M5_CACHE_KERNEL
 
 /* --- 9. Latent Shortcut MoE Router -------------------------------------- */
 
