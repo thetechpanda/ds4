@@ -62418,6 +62418,9 @@ typedef struct ds4_qwen4_gpu_graph {
     ds4_gpu_tensor *layer_block_key[DS4_MAX_LAYER];
     /* A separate injection buffer keeps combined normalization race-free. */
     ds4_gpu_tensor *inj_alt;
+    /* Deferred HC write: blk/inj hold an unwritten R += wgt * blk residual
+     * combine that the next stream norm applies in place */
+    bool hc_pending;
     /* MTP: staged predictor input, its residual, and the recurrent-state
      * snapshot that verify rollback restores */
     ds4_gpu_tensor *mtp_e, *mtp_cat, *mtp_proj, *mtp_R, *mtp_argmax, *mtp_argmax_tmp;
@@ -63082,14 +63085,25 @@ static int qwen4_idx_select(ds4_gpu_tensor *sel, const ds4_gpu_tensor *score, co
                      : ds4_gpu_qwen4_idx_select_tensor(sel, score, tile_max, n_blocks, n_tokens, top_k);
 }
 
+/* Apply a pending HC residual write eagerly (kernel_qwen4_hc_combine). */
+static bool qwen4_hc_flush_write(ds4_qwen4_gpu_graph *g, uint32_t T) {
+    if (!g->hc_pending) return true;
+    g->hc_pending = false;
+    return ds4_gpu_qwen4_hc_combine_tensor(g->R, g->blk, g->inj, T, DS4_N_EMBD, DS4_N_HC) != 0;
+}
+
 /* grouped norm -> low-rank gate -> mixed; inject may be NULL (final mixer) */
 static bool qwen4_graph_hc_mix(ds4_qwen4_gpu_graph *g, const ds4_model *m,
                                const ds4_tensor *norm, const ds4_tensor *down,
                                const ds4_tensor *up, const ds4_tensor *inject, uint32_t T) {
-    bool ok = ds4_gpu_qwen4_hc_norm_tensor(g->xn, g->inj, g->R, m->map, m->size, norm->abs_offset,
-                                           inject ? inject->abs_offset : 0, inject ? inject->type : DS4_TENSOR_F32,
-                                           T, DS4_N_EMBD, DS4_N_HC, inject ? DS4_N_HC : 0u, DS4_RMS_EPS) &&
-              qwen4_gemv(g->lo, m, down, g->xn, T);
+    bool ok = false;
+    if (!ok) {
+        if (!qwen4_hc_flush_write(g, T)) return false;
+        ok = ds4_gpu_qwen4_hc_norm_tensor(g->xn, g->inj, g->R, m->map, m->size, norm->abs_offset,
+                                       inject ? inject->abs_offset : 0, inject ? inject->type : DS4_TENSOR_F32,
+                                       T, DS4_N_EMBD, DS4_N_HC, inject ? DS4_N_HC : 0u, DS4_RMS_EPS);
+    }
+    ok = ok && qwen4_gemv(g, g->lo, m, down, g->xn, T);
     if (T > 8u &&
         up->type != DS4_TENSOR_Q8_0) {
         /* prefill: the up projection as a GEMM over the activated low-rank rows */
@@ -63376,10 +63390,7 @@ static bool qwen4_moe_profile_boundary(bool enabled, double *last, double *elaps
 }
 
 static bool qwen4_graph_moe_impl(ds4_qwen4_gpu_graph *g, const ds4_model *m, const ds4_layer_weights *l,
-                                uint32_t il, uint32_t T, bool last_only) {
-#ifndef DS4_HAS_QWEN4_METAL
-    (void)il;
-#endif
+                                uint32_t il, uint32_t T, bool last_only, bool defer_hc) {
     const bool profile = !g->ssd_streaming && T > 8u && getenv("DS4_QWEN4_MOE_PROFILE") != NULL;
     double elapsed[7] = {0}, last = 0;
     if (!qwen4_moe_profile_boundary(profile, &last, &elapsed[0])) return false;
@@ -63485,8 +63496,9 @@ static bool qwen4_graph_moe_impl(ds4_qwen4_gpu_graph *g, const ds4_model *m, con
             ds4_gpu_swiglu_tensor(g->sh_mid, g->sh_gate, g->sh_up, T * DS4_N_FF_EXP, 0.0f, 1.0f) &&
             qwen4_gemv(g->sh_out, m, l->ffn_down_shexp, g->sh_mid, T);
         ok = ok && ds4_gpu_qwen4_moe_reduce_tensor(
-            g->blk, g->part, g->weights, g->sh_gate_logit, shared_dense ? g->sh_out : NULL,
-            g->R, g->inj, T, DS4_N_EXPERT_USED, DS4_N_EXPERT_USED + (shared_dense ? 0u : 1u),
+            g->blk, g->part, g->weights, g->sh_gate_logit, mm ? g->sh_out : NULL,
+            defer_hc ? NULL : g->R, defer_hc ? NULL : g->inj,
+            T, DS4_N_EXPERT_USED, DS4_N_EXPERT_USED + (mm ? 0u : 1u),
             DS4_N_EMBD, DS4_N_HC) != 0;
         goto done;
     }
@@ -63516,7 +63528,8 @@ static bool qwen4_graph_moe_impl(ds4_qwen4_gpu_graph *g, const ds4_model *m, con
                  qwen4_moe_profile_boundary(profile, &last, &elapsed[5]);
         }
         if (ok) {
-            ok = ds4_gpu_qwen4_moe_reduce_tensor(g->blk, g->part, g->weights, g->sh_gate_logit, g->sh_out, g->R, g->inj,
+            ok = ds4_gpu_qwen4_moe_reduce_tensor(g->blk, g->part, g->weights, g->sh_gate_logit, g->sh_out,
+                                                 defer_hc ? NULL : g->R, defer_hc ? NULL : g->inj,
                                                  T, DS4_N_EXPERT_USED, DS4_N_EXPERT_USED, DS4_N_EMBD, DS4_N_HC) != 0 &&
                  qwen4_moe_profile_boundary(profile, &last, &elapsed[6]);
         }
@@ -63587,7 +63600,8 @@ static bool qwen4_graph_moe_impl(ds4_qwen4_gpu_graph *g, const ds4_model *m, con
     }
     if (ok) {
         ok = ds4_gpu_qwen4_moe_reduce_tensor(g->blk, g->part, g->weights, g->sh_gate_logit,
-                                             shared_dense ? g->sh_out : NULL, g->R, g->inj, T, DS4_N_EXPERT_USED,
+                                             shared_dense ? g->sh_out : NULL,
+                                             defer_hc ? NULL : g->R, defer_hc ? NULL : g->inj, T, DS4_N_EXPERT_USED,
                                              DS4_N_EXPERT_USED + (shared_dense ? 0u : 1u), DS4_N_EMBD, DS4_N_HC) != 0;
     }
 done:
@@ -63601,13 +63615,13 @@ done:
 }
 
 static bool qwen4_graph_moe(ds4_qwen4_gpu_graph *g, const ds4_model *m, const ds4_layer_weights *l,
-                           uint32_t il, uint32_t T) {
-    return qwen4_graph_moe_impl(g, m, l, il, T, false);
+                           uint32_t il, uint32_t T, bool defer_hc) {
+    return qwen4_graph_moe_impl(g, m, l, il, T, false, defer_hc);
 }
 
 static bool qwen4_graph_moe_last(ds4_qwen4_gpu_graph *g, const ds4_model *m, const ds4_layer_weights *l,
                                 uint32_t il, uint32_t T) {
-    return T >= 1u && T <= 3u && qwen4_graph_moe_impl(g, m, l, il, T, true);
+    return T >= 1u && T <= 3u && qwen4_graph_moe_impl(g, m, l, il, T, true, false);
 }
 
 /* Only the next chunk's n-gram disk reads run on this worker.  It owns its
@@ -63820,6 +63834,21 @@ static bool qwen4_graph_forward_tokens_impl(ds4_qwen4_gpu_graph *g,
             glm_graph_begin_commands_if_needed(); \
         } \
     } while (0)
+    /* Deferred HC writes: the branch's R += wgt * blk combine is applied in
+     * place by the next stream norm instead of its own pass over R.  Small
+     * rows keep the eager writes (verify/decode consumers read R directly),
+     * as do layers feeding the PLE block and the last trunk layer whose
+     * pre-mixer R the predictor captures; the debug dumps and an enabled FFN
+     * steering projection flush the write first when they read R.  CUDA runs
+     * the two kernels back to back instead of fusing (ds4_qwen4_cuda.cuh), so
+     * deferring saves nothing there and the pending write would only add a
+     * hazard for the R readers; keep the eager combine. */
+#ifdef DS4_HAS_QWEN4_METAL
+    const bool hc_defer = T > 3u && getenv("DS4_QWEN4_NO_HC_DEFER") == NULL;
+#else
+    const bool hc_defer = false;
+#endif
+    g->hc_pending = false;
 #if !defined(__APPLE__) && !defined(DS4_ROCM_BUILD) && !defined(DS4_NO_GPU)
     const bool capture_recurrent = T == 1 && DS4_MODEL_VARIANT == DS4_VARIANT_QWEN4_35B &&
         !inputs_staged && !g->mtp_R && !g->ssd_streaming && !g->dump_prompt_rows && !g->steer_dirs &&
@@ -63832,9 +63861,9 @@ static bool qwen4_graph_forward_tokens_impl(ds4_qwen4_gpu_graph *g,
                 if (il > 0u) ok = ds4_gpu_flush_commands() != 0;
                 ok = ok && qwen4_graph_stage_ple(g, m, tokens, T, NULL);
             }
-            ok = ok &&
-                 qwen4_gemv(g->ple_key, m, l->ple_key, g->ple_emb, T) &&
-                 qwen4_gemv(g->ple_val, m, l->ple_value, g->ple_emb, T) &&
+            ok = ok && qwen4_hc_flush_write(g, T) &&
+                 qwen4_gemv(g, g->ple_key, m, l->ple_key, g->ple_emb, T) &&
+                 qwen4_gemv(g, g->ple_val, m, l->ple_value, g->ple_emb, T) &&
                  ds4_gpu_qwen4_ple_gate_tensor(g->ple_gated, g->ple_normed, g->R, g->ple_key, g->ple_val,
                                                m->map, m->size, l->ple_norm_key->abs_offset,
                                                l->ple_norm_query->abs_offset, l->ple_norm_conv->abs_offset,
@@ -63887,15 +63916,30 @@ qwen_encode_layer:
                         l->hc_ffn_up->abs_offset, l->hc_ffn_up->type, T, DS4_N_EMBD, DS4_N_HC, DS4_N_HC_LOWRANK);
             }
         } else {
-            if (ok) ok = ds4_gpu_qwen4_hc_combine_tensor(g->R, g->blk, g->inj, T, DS4_N_EMBD, DS4_N_HC) != 0;
+            if (ok && hc_defer) {
+                g->hc_pending = true;   /* applied by the ffn stream norm below */
+            } else if (ok) {
+                ok = ds4_gpu_qwen4_hc_combine_tensor(g->R, g->blk, g->inj, T, DS4_N_EMBD, DS4_N_HC) != 0;
+            }
             if (ok) ok = qwen4_graph_hc_mix(g, m, l->hc_ffn_norm, l->hc_ffn_down, l->hc_ffn_up, l->hc_ffn_inject, T);
         }
         QWEN4_PROF(4);
-        if (ok) ok = qwen4_graph_moe(g, m, l, il, T);   /* the reduce folds the combine in */
+        /* The MoE reduce folds the combine in unless its write is deferred
+         * into the next layer's stream norm. */
+        const bool defer_moe = hc_defer && il + 1u < n_trunk &&
+            !ds4_qwen4_layer_is_ple(il + 1u) && !(g->steer_dirs && g->steer_ffn_scale != 0.0f);
+        if (ok) ok = qwen4_graph_moe(g, m, l, il, T, defer_moe);
+        if (ok && defer_moe) g->hc_pending = true;
         if (ok && g->dump_prompt_rows)
             metal_graph_debug_dump_tensor("qwen_router", g->router,
                                            (uint64_t)T * DS4_N_EXPERT, il, pos0);
-        if (ok && g->dump_prompt_rows) graph_dump_last_ffn(g->R, il, T);
+        /* The dump and the FFN steering read the residual: a deferred MoE leaves
+         * g->R unwritten until the HC combine runs. */
+        if (ok && g->dump_prompt_rows) {
+            ok = qwen4_hc_flush_write(g, T);
+            if (ok) graph_dump_last_ffn(g->R, il, T);
+        }
+        if (ok && g->steer_dirs && g->steer_ffn_scale != 0.0f) ok = qwen4_hc_flush_write(g, T);
         if (ok) ok = qwen4_graph_apply_steering_ffn(g, il, T);
         QWEN4_PROF(5);
 #if !defined(__APPLE__) && !defined(DS4_ROCM_BUILD) && !defined(DS4_NO_GPU)
@@ -63918,6 +63962,10 @@ qwen_layer_done:
         if (ok && flush_layer && (il + 1u == flush_layer || (ple_overlap && il + 1u == 2u * flush_layer)))
             ok = ds4_gpu_flush_commands() != 0;
     }
+    /* The last trunk layer writes eagerly, so nothing may remain pending
+     * here; a failed layer drops its deferred write (the caller discards
+     * the result and the graph is shared with other flows). */
+    g->hc_pending = false;
     if (prof_on) {
         fprintf(stderr, "ds4: %s prefill stage ms/chunk (pos=%u T=%u ok=%d): "
                 "ple %.1f hc_attn %.1f gdn %.1f attn %.1f hc_ffn %.1f moe %.1f\n",
@@ -64416,7 +64464,7 @@ static bool qwen4_graph_mtp_chain_step(ds4_qwen4_gpu_graph *g, const ds4_model *
     if (ok) ok = qwen4_graph_attention(g, m, l, il, idx, 1);
     if (ok) ok = ds4_gpu_qwen4_hc_combine_tensor(g->R, g->blk, g->inj, 1, E, hc) != 0;
     if (ok) ok = qwen4_graph_hc_mix(g, m, l->hc_ffn_norm, l->hc_ffn_down, l->hc_ffn_up, l->hc_ffn_inject, 1);
-    if (ok) ok = qwen4_graph_moe(g, m, l, il, 1);
+    if (ok) ok = qwen4_graph_moe(g, m, l, il, 1, false);
     /* the chained draft only needs its argmax; DS4_QWEN4_MTP_DRAFT_ROWS can
      * score the frequent-token prefix exactly like the first draft's head */
     const uint32_t chain_head_rows = qwen4_mtp_draft_rows(g);
@@ -90250,7 +90298,7 @@ static bool qwen4_graph_encode_native_session_batch(ds4_decode_item *items, int 
         if (ok) ok = qwen4_graph_hc_mix(g, m, l->hc_ffn_norm, l->hc_ffn_down,
                                         l->hc_ffn_up, l->hc_ffn_inject, T);
         QWEN4_BATCH_PROF(5);
-        if (ok) ok = qwen4_graph_moe(g, m, l, il, T);
+        if (ok) ok = qwen4_graph_moe(g, m, l, il, T, false);
         QWEN4_BATCH_PROF(6);
     }
     /* Preserve each trunk stream before another session or predictor reuses
@@ -90467,7 +90515,7 @@ static bool qwen4_graph_encode_native_session_batch_ragged(const qwen4_batch_mem
         }
         if (ok) ok = ds4_gpu_qwen4_hc_combine_tensor(g->R, g->blk, g->inj, T, DS4_N_EMBD, DS4_N_HC) != 0;
         if (ok) ok = qwen4_graph_hc_mix(g, m, l->hc_ffn_norm, l->hc_ffn_down, l->hc_ffn_up, l->hc_ffn_inject, T);
-        if (ok) ok = qwen4_graph_moe(g, m, l, il, T);
+        if (ok) ok = qwen4_graph_moe(g, m, l, il, T, false);
     }
     for (int i = 0; ok && i < count; i++) {
         ds4_qwen4_gpu_graph *sg = &mem[i].session->qwen4_graph;
@@ -90560,7 +90608,7 @@ static bool qwen4_batch_mtp_drafts(qwen4_batch_member *mem, int count, const uin
                  qwen4_gemv(g->blk, m, l->attn_output, g->attn_o, N);
     if (ok) ok = ds4_gpu_qwen4_hc_combine_tensor(g->R, g->blk, g->inj, N, E, hc) != 0;
     if (ok) ok = qwen4_graph_hc_mix(g, m, l->hc_ffn_norm, l->hc_ffn_down, l->hc_ffn_up, l->hc_ffn_inject, N);
-    if (ok) ok = qwen4_graph_moe(g, m, l, il, N);
+    if (ok) ok = qwen4_graph_moe(g, m, l, il, N, false);
     /* every session's last committed row, gathered for one pass of the head
      * mixer into the batch's head rows */
     for (int i = 0; ok && i < count; i++) {
