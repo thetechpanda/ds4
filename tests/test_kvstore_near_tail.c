@@ -191,6 +191,22 @@ void ds4_session_payload_file_free(ds4_session_payload_file *p){
         free(p->path);
     }memset(p,0,sizeof(*p));
 }
+int ds4_session_vision_identities(const ds4_session *s,
+                                  ds4_vision_span *out, size_t cap) {
+    (void)s;
+    (void)out;
+    (void)cap;
+    return 0;
+}
+
+int ds4_session_load_payload_multimodal(ds4_session *s, FILE *fp,
+                                        uint64_t bytes,
+                                        const ds4_vision_span *images, size_t count,
+                                        char *err, size_t cap) {
+    assert(!images && !count);
+    return ds4_session_load_payload(s, fp, bytes, err, cap);
+}
+
 int ds4_session_load_payload(ds4_session *s,FILE *f,uint64_t bytes,char *err,size_t cap){
     (void)err;
     (void)cap;
