@@ -610,6 +610,37 @@ static void test_text_observations(void) {
     vocab_free(v);
 }
 
+static void test_m5_lookup_draft(void) {
+    int ids[] = {9, 1,2,3,4,5,6,7,8, 12,
+                 0, 1,2,3,4,5,6,7,8, 13,
+                 9, 1,2,3,4,5,6,7};
+    ds4_tokens h = {.v = ids, .len = (int)(sizeof(ids) / sizeof(ids[0]))};
+    /* The older match is longer, so it wins over the newer short match. */
+    assert(m5_lookup_draft(&h, 8) == 12);
+    /* Removing that extra context leaves equal matches; newest wins. */
+    ids[20] = 11;
+    assert(m5_lookup_draft(&h, 8) == 13);
+    ids[21] = 0;
+    assert(m5_lookup_draft(&h, 8) == -1);
+    h.len = 8;
+    assert(m5_lookup_draft(&h, 8) == -1);
+    assert(m5_lookup_draft(NULL, 8) == -1);
+
+    int period[] = {1,2,1,2,1,2,1,2,1};
+    h = (ds4_tokens){.v = period, .len = (int)(sizeof(period) / sizeof(period[0]))};
+    assert(m5_lookup_draft(&h, 2) == 1);
+
+    int bounded[8205] = {0};
+    for (int i = 0; i < 7; i++) {
+        bounded[i] = 101 + i;
+        bounded[8198 + i] = 101 + i;
+    }
+    bounded[7] = 108;
+    bounded[8] = 109;
+    h = (ds4_tokens){.v = bounded, .len = (int)(sizeof(bounded) / sizeof(bounded[0]))};
+    assert(m5_lookup_draft(&h, 108) == -1);
+}
+
 #ifndef DS4_NO_GPU
 static void test_glm_attention_budget(void) {
     const ds4_shape saved_shape = g_ds4_shape;
@@ -1348,6 +1379,7 @@ int main(void) {
     test_snapshot_bytes();
     test_payload_f16_snapshot_conversion();
     test_text_observations();
+    test_m5_lookup_draft();
 #ifndef DS4_NO_GPU
     test_glm_attention_budget();
     test_glm_mtp_boundary();

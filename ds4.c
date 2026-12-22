@@ -65179,6 +65179,13 @@ struct ds4_session {
 #ifdef DS4_HAS_MISTRAL5_GPU
     ds4_m5_gpu_graph m5_graph;
     bool m5_graph_ready;
+    bool m5_mtp_lookup;
+    bool m5_mtp_lookup_log;
+    uint64_t m5_mtp_lookup_matches;
+    uint64_t m5_mtp_lookup_bypasses;
+    uint64_t m5_mtp_lookup_accepted;
+    uint64_t m5_mtp_lookup_rejected;
+    uint64_t m5_mtp_lookup_stop_fallbacks;
 #endif
 #ifndef DS4_NO_GPU
 #ifdef DS4_HAS_DEEPSEEK41_GPU
@@ -83317,6 +83324,12 @@ int ds4_session_create(ds4_session **out, ds4_engine *e, int ctx_size) {
             fprintf(stderr, "ds4: retrying Mistral 5 allocation with a %u-token prefill batch\n", cap);
         }
         s->m5_graph_ready = true;
+        const char *lookup = getenv("DS4_M5_MTP_LOOKUP");
+        s->m5_mtp_lookup = e->backend == DS4_BACKEND_METAL && !e->ssd_streaming &&
+                           lookup && strcmp(lookup, "1") == 0;
+        const char *lookup_log = getenv("DS4_M5_MTP_LOOKUP_LOG");
+        s->m5_mtp_lookup_log = s->m5_mtp_lookup && lookup_log &&
+                               strcmp(lookup_log, "1") == 0;
         if (e->tp.active) {
             s->m5_graph.tp_world = 2u;
             s->m5_graph.tp_rank = (uint32_t)e->tp.rank;
@@ -83860,6 +83873,21 @@ void ds4_session_free(ds4_session *s) {
                 (unsigned long long)s->m5_mtp_accepted,
                 100.0 * (double)s->m5_mtp_accepted / (double)s->m5_mtp_cycles);
     }
+#ifdef DS4_HAS_MISTRAL5_GPU
+    if (s->m5_mtp_lookup_log) {
+        fprintf(stderr,
+                "ds4: Mistral 5 history lookup stats: matches=%llu predictor_bypasses=%llu "
+                "accepted=%llu rejected=%llu stop_fallbacks=%llu acceptance=%.1f%%\n",
+                (unsigned long long)s->m5_mtp_lookup_matches,
+                (unsigned long long)s->m5_mtp_lookup_bypasses,
+                (unsigned long long)s->m5_mtp_lookup_accepted,
+                (unsigned long long)s->m5_mtp_lookup_rejected,
+                (unsigned long long)s->m5_mtp_lookup_stop_fallbacks,
+                s->m5_mtp_lookup_bypasses ?
+                    100.0 * (double)s->m5_mtp_lookup_accepted /
+                    (double)s->m5_mtp_lookup_bypasses : 0.0);
+    }
+#endif
     ds4_dist_session_free(s->distributed);
     if (ds4_session_is_cpu(s)) {
         if (s->m5_state_ready) {
@@ -95720,6 +95748,26 @@ fail:
 }
 #endif
 
+/* The pending token ends the suffix. Scan newest first so equal-length
+ * matches prefer the most recent edit. Keep this helper CPU-testable even in
+ * builds that do not compile the Mistral GPU path. */
+static int m5_lookup_draft(const ds4_tokens *history, int first_token) {
+    if (!history || !history->v || history->len < 9) return -1;
+    const int n = history->len;
+    int best = 7, draft = -1;
+    for (int end = n - 2; end >= best && n - end <= 8192; end--) {
+        if (history->v[end] != first_token) continue;
+        int len = 1;
+        while (len <= end && len < 64 && history->v[end - len] == history->v[n - len]) len++;
+        if (len > best) {
+            best = len;
+            draft = history->v[end + 1];
+            if (best == 64) break;
+        }
+    }
+    return draft;
+}
+
 static int ds4_session_m5_spec_cycle(ds4_session *s, int first_token, float temperature,
                                      int top_k, float top_p, float min_p, uint64_t *rng,
                                      int *accepted, int accepted_cap,
@@ -95761,6 +95809,9 @@ static int ds4_session_m5_spec_cycle(ds4_session *s, int first_token, float temp
 
     int draft = -1;
     bool ok = true;
+#ifdef DS4_HAS_MISTRAL5_GPU
+    bool history_draft = false;
+#endif
     if (use_cpu) {
         float *draft_logits = xmalloc((size_t)V * sizeof(float));
         mistral5_ref_mtp_predict(m, w, &s->m5_state, s->m5_state.last_h, first_token, draft_logits);
@@ -95770,9 +95821,28 @@ static int ds4_session_m5_spec_cycle(ds4_session *s, int first_token, float temp
 #ifdef DS4_HAS_MISTRAL5_GPU
     else if (use_gpu) {
         const uint32_t h_row = s->m5_graph.mtp_h_rows - 1u;
-        int32_t draft_i32 = -1;
-        ok = m5_graph_mtp_predict_ex(&s->m5_graph, m, w, h_row, first_token, NULL, &draft_i32);
-        if (ok) draft = (int)draft_i32;
+        int history = -1;
+        if (s->m5_mtp_lookup && temperature <= 0.0f && s->presence_penalty == 0.0f)
+            history = m5_lookup_draft(&s->checkpoint, first_token);
+        if (history >= 0 && (uint32_t)history < V) {
+            if (s->m5_mtp_lookup_log) s->m5_mtp_lookup_matches++;
+            if (ds4_token_is_stop(e, history)) {
+                if (s->m5_mtp_lookup_log) s->m5_mtp_lookup_stop_fallbacks++;
+            } else {
+                draft = history;
+                history_draft = true;
+            }
+        }
+        if (history_draft) {
+            /* Keep the predictor's attention cache in sync without projecting
+             * an output distribution for a history-supplied draft. */
+            if (w->m5_mtp_attn_q)
+                ok = m5_graph_mtp_predict(&s->m5_graph, m, w, h_row, first_token, NULL);
+        } else {
+            int32_t draft_i32 = -1;
+            ok = m5_graph_mtp_predict_ex(&s->m5_graph, m, w, h_row, first_token, NULL, &draft_i32);
+            if (ok) draft = (int)draft_i32;
+        }
     }
 #endif
     if (!ok || draft < 0 || (uint32_t)draft >= V) {
@@ -95780,6 +95850,9 @@ static int ds4_session_m5_spec_cycle(ds4_session *s, int first_token, float temp
         accepted[0] = first_token;
         return 1;
     }
+#ifdef DS4_HAS_MISTRAL5_GPU
+    if (history_draft && s->m5_mtp_lookup_log) s->m5_mtp_lookup_bypasses++;
+#endif
 
     const bool gpu_greedy = use_gpu && temperature <= 0.0f && s->presence_penalty == 0.0f;
     float *verify_logits = gpu_greedy ? NULL : xmalloc(2u * (size_t)V * sizeof(float));
@@ -95819,6 +95892,9 @@ static int ds4_session_m5_spec_cycle(ds4_session *s, int first_token, float temp
     }
 
     if (target_tok == draft) {
+#ifdef DS4_HAS_MISTRAL5_GPU
+        if (history_draft && s->m5_mtp_lookup_log) s->m5_mtp_lookup_accepted++;
+#endif
         /* Accept both tokens: state is already cleanly at pos + 2!
          * When MTP has its own Attention KV cache, advance mtp_kv by 1 for the
          * accepted intermediate (draft, h_pos) pair so MTP stays causally synced. */
@@ -95847,6 +95923,9 @@ static int ds4_session_m5_spec_cycle(ds4_session *s, int first_token, float temp
         accepted[1] = draft;
         return 2;
     }
+#ifdef DS4_HAS_MISTRAL5_GPU
+    if (history_draft && s->m5_mtp_lookup_log) s->m5_mtp_lookup_rejected++;
+#endif
 
     /* Reject draft: on GPU the T=2 verify pass already saved post-tok0 GDP state
      * in-kernel, populated KV/idx_k at pos, saved mtp_h[0], and computed verify_logits[0..V-1].
@@ -96056,7 +96135,9 @@ int ds4_sessions_eval_mistral_batch(ds4_decode_item *items, int count,
         ds4_m5_gpu_graph *draft_graphs[M5_SESSION_BATCH_MAX];
         int draft_tokens[M5_SESSION_BATCH_MAX], draft_members[M5_SESSION_BATCH_MAX];
         int32_t drafts[M5_SESSION_BATCH_MAX];
+        bool history_lookup_used[M5_SESSION_BATCH_MAX];
         int draft_count = 0;
+        bool history_lookup_eligible = false;
         for (int i = 0; i < count; i++) {
             ds4_session *s = items[i].session;
             ds4_m5_gpu_graph *g = &s->m5_graph;
@@ -96068,11 +96149,14 @@ int ds4_sessions_eval_mistral_batch(ds4_decode_item *items, int count,
                 draft_graphs[draft_count] = g;
                 draft_tokens[draft_count] = items[i].token;
                 draft_members[draft_count++] = i;
+                history_lookup_eligible = history_lookup_eligible ||
+                    (s->m5_mtp_lookup && sampling[i].temperature <= 0.0f);
             }
         }
         m5_batch_policy *policy = &e->m5_batch_policies[count];
         const bool eligible = adaptive && draft_count == count;
         const bool speculate = !eligible || m5_batch_policy_speculate(policy);
+        const bool try_history_lookup = speculate && history_lookup_eligible;
         const char *batch_head = getenv("DS4_M5_MTP_BATCH_HEAD");
         if (!speculate) {
             /* Preserve predictor history before the target overwrites the
@@ -96084,7 +96168,8 @@ int ds4_sessions_eval_mistral_batch(ds4_decode_item *items, int count,
                 for (int i = 0; i < count; i++) ds4_session_invalidate(items[i].session);
                 return 1;
             }
-        } else if (draft_count >= 2 && (!batch_head || strcmp(batch_head, "0") != 0)) {
+        } else if (!try_history_lookup && draft_count >= 2 &&
+                   (!batch_head || strcmp(batch_head, "0") != 0)) {
             int32_t predictions[M5_SESSION_BATCH_MAX];
             if (!m5_graph_mtp_predict_batch(draft_graphs, draft_tokens, draft_count,
                                           &e->model, &e->weights, predictions)) {
@@ -96095,7 +96180,7 @@ int ds4_sessions_eval_mistral_batch(ds4_decode_item *items, int count,
             for (int i = 0; i < draft_count; i++) drafts[draft_members[i]] = predictions[i];
             if (getenv("DS4_M5_SESSION_BATCH_LOG"))
                 fprintf(stderr, "ds4: Mistral 5 batched MTP head sessions=%d\n", draft_count);
-        } else {
+        } else if (!try_history_lookup) {
             for (int i = 0; i < draft_count; i++) {
                 ds4_m5_gpu_graph *g = draft_graphs[i];
                 int32_t draft = -1;
@@ -96103,6 +96188,78 @@ int ds4_sessions_eval_mistral_batch(ds4_decode_item *items, int count,
                         g->mtp_h_rows - 1, draft_tokens[i], NULL, &draft) &&
                     draft >= 0 && (uint32_t)draft < DS4_N_VOCAB)
                     drafts[draft_members[i]] = draft;
+            }
+        } else {
+            memset(history_lookup_used, 0, sizeof(history_lookup_used));
+            ds4_m5_gpu_graph *lookup_graphs[M5_SESSION_BATCH_MAX];
+            int lookup_tokens[M5_SESSION_BATCH_MAX];
+            int lookup_count = 0;
+            ds4_m5_gpu_graph *predict_graphs[M5_SESSION_BATCH_MAX];
+            int predict_tokens[M5_SESSION_BATCH_MAX], predict_members[M5_SESSION_BATCH_MAX];
+            int predict_count = 0;
+            for (int i = 0; i < draft_count; i++) {
+                const int member = draft_members[i];
+                ds4_session *s = items[member].session;
+                const ds4_batch_sampling *p = &sampling[member];
+                int draft = -1;
+                if (s->m5_mtp_lookup && p->temperature <= 0.0f &&
+                    s->presence_penalty == 0.0f) {
+                    draft = m5_lookup_draft(&s->checkpoint, draft_tokens[i]);
+                }
+                bool use_history = false;
+                if (draft >= 0 && (uint32_t)draft < DS4_N_VOCAB) {
+                    if (s->m5_mtp_lookup_log) s->m5_mtp_lookup_matches++;
+                    if (ds4_token_is_stop(e, draft)) {
+                        if (s->m5_mtp_lookup_log) s->m5_mtp_lookup_stop_fallbacks++;
+                    } else {
+                        drafts[member] = draft;
+                        history_lookup_used[member] = true;
+                        use_history = true;
+                        lookup_graphs[lookup_count] = draft_graphs[i];
+                        lookup_tokens[lookup_count++] = draft_tokens[i];
+                    }
+                }
+                if (!use_history) {
+                    predict_graphs[predict_count] = draft_graphs[i];
+                    predict_tokens[predict_count] = draft_tokens[i];
+                    predict_members[predict_count++] = member;
+                }
+            }
+            /* A history draft skips the predictor head, but its pending input
+             * still has to populate MTP K/V and DSA keys before target verify. */
+            if (lookup_count && e->weights.m5_mtp_attn_q &&
+                !m5_graph_mtp_advance_batch(lookup_graphs, lookup_tokens, lookup_count,
+                                            &e->model, &e->weights, false)) {
+                payload_set_err(err, errlen, "Mistral 5 history-draft cache advance failed");
+                for (int i = 0; i < count; i++) ds4_session_invalidate(items[i].session);
+                return 1;
+            }
+            for (int i = 0; i < count; i++) {
+                ds4_session *s = items[i].session;
+                if (history_lookup_used[i] && s->m5_mtp_lookup_log)
+                    s->m5_mtp_lookup_bypasses++;
+            }
+            if (predict_count >= 2 && (!batch_head || strcmp(batch_head, "0") != 0)) {
+                int32_t predictions[M5_SESSION_BATCH_MAX];
+                if (!m5_graph_mtp_predict_batch(predict_graphs, predict_tokens, predict_count,
+                                              &e->model, &e->weights, predictions)) {
+                    payload_set_err(err, errlen, "Mistral 5 batched MTP predictor failed");
+                    for (int i = 0; i < count; i++) ds4_session_invalidate(items[i].session);
+                    return 1;
+                }
+                for (int i = 0; i < predict_count; i++)
+                    drafts[predict_members[i]] = predictions[i];
+                if (getenv("DS4_M5_SESSION_BATCH_LOG"))
+                    fprintf(stderr, "ds4: Mistral 5 batched MTP head sessions=%d\n", predict_count);
+            } else {
+                for (int i = 0; i < predict_count; i++) {
+                    ds4_m5_gpu_graph *g = predict_graphs[i];
+                    int32_t draft = -1;
+                    if (m5_graph_mtp_predict_ex(g, &e->model, &e->weights,
+                            g->mtp_h_rows - 1, predict_tokens[i], NULL, &draft) &&
+                        draft >= 0 && (uint32_t)draft < DS4_N_VOCAB)
+                        drafts[predict_members[i]] = draft;
+                }
             }
         }
         uint32_t rows = 0;
@@ -96141,6 +96298,8 @@ int ds4_sessions_eval_mistral_batch(ds4_decode_item *items, int count,
                     sample_argmax(next_logits, (uint32_t)V);
                 s->m5_mtp_cycles++;
                 if (target == draft) {
+                    if (try_history_lookup && history_lookup_used[i] && s->m5_mtp_lookup_log)
+                        s->m5_mtp_lookup_accepted++;
                     if (p->temperature > 0.0f) *p->rng = peek;
                     if (e->weights.m5_mtp_attn_q) {
                         advance_graphs[advance_count] = g;
@@ -96150,6 +96309,8 @@ int ds4_sessions_eval_mistral_batch(ds4_decode_item *items, int count,
                     next_logits += V;
                     n = 2;
                 } else {
+                    if (try_history_lookup && history_lookup_used[i] && s->m5_mtp_lookup_log)
+                        s->m5_mtp_lookup_rejected++;
                     g->pos--;
                     g->mtp_h_rows = 1;
                     m5_graph_snap_restore(g);
