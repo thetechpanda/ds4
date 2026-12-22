@@ -25,7 +25,9 @@ Sections:
             its live frontier cannot be rebuilt the server must answer 409
             instead of generating from a context-free prompt.
 
-These checks exercise server state with real weights. They do not grade OCR.
+These sections are real-model checks that exercise server state with real
+weights; they assert on usage counters (cached tokens), the server log, and
+HTTP status, not on generated text quality -- they do not grade OCR.
 """
 
 import argparse

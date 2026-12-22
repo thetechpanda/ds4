@@ -51,16 +51,6 @@ static NSString *between(NSString *s, NSString *begin, NSString *end) {
     if (b.location<=NSMaxRange(a)) fail(@"invalid source range");
     return [s substringWithRange:NSMakeRange(a.location,b.location-a.location)];
 }
-/* Production kernel definitions close at the start of a line. Copy each
- * tested entry point independently of any intervening kernels. */
-static NSString *kernel_source(NSString *source, NSString *signature) {
-    NSRange start = [source rangeOfString:signature];
-    if (start.location == NSNotFound) fail(@"production kernel signature missing");
-    NSRange rest = NSMakeRange(NSMaxRange(start), source.length - NSMaxRange(start));
-    NSRange end = [source rangeOfString:@"\n}\n" options:0 range:rest];
-    if (end.location == NSNotFound) fail(@"production kernel definition incomplete");
-    return [source substringWithRange:NSMakeRange(start.location, NSMaxRange(end) - start.location)];
-}
 static NSString *production_source(NSString *repo, NSString *override) {
     NSString *q=read_source(override ?: [repo stringByAppendingPathComponent:@"metal/qwen4.metal"]);
     NSString *m=read_source([repo stringByAppendingPathComponent:@"metal/moe.metal"]);

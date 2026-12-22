@@ -462,8 +462,6 @@ static void *ds4_resize_bicubic_rows(void *context) {
             }
         }
     }
-    return NULL;
-}
 
 static void ds4_resize_rgb_bicubic(
         const uint8_t *src,

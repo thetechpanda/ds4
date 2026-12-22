@@ -275,12 +275,6 @@ static inline void helper_mv_reduce_and_write_rope(
     threadgroup float * shmem_f32[NR0];
 
     for (short row = 0; row < NR0; ++row) {
-        shmem_f32[row] = (threadgroup float *) shmem + NW*row;
-
-        if (sgitg == 0) {
-            shmem_f32[row][tiisg] = 0.0f;
-        }
-
         sumf[row] = simd_sum(sumf[row]);
     }
 
@@ -402,13 +396,7 @@ void kernel_mul_mv_q8_0_f32_rope_impl(
         threadgroup  char * shmem,
         uint3  tgpig,
         ushort tiisg,
-        ushort sgitg,
-        constant ds4_metal_args_mv_rope * rope,
-        constant ds4_metal_args_mv_hc_expand4 * hc = nullptr,
-        device const float * hc_add = nullptr,
-        device const float * hc_residual = nullptr,
-        device const float * hc_post = nullptr,
-        device const float * hc_comb = nullptr) {
+        ushort sgitg) {
     const short NSG = FC_mul_mv_nsg;
 
     constexpr short NW = N_SIMDWIDTH;

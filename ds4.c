@@ -1196,11 +1196,7 @@ static bool ds4_m5_is_moe(uint32_t il) {
     return ds4_model_is_mistral5() && il < g_ds4_m5.n_blocks && g_ds4_m5.block[il].ffn == 'E';
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-#define DS4_MAYBE_UNUSED __attribute__((unused))
-#else
-#define DS4_MAYBE_UNUSED
-#endif
+/* DS4_MAYBE_UNUSED is defined below, beside its first user. */
 
 /* A query needs sparse selection only after its complete four-token blocks
  * exceed the budget. Share this boundary between query preparation and its
@@ -1435,6 +1431,11 @@ static ds4_context_memory mistral5_context_memory_estimate(ds4_backend backend, 
 
 static int g_ds4_lock_fd = -1;
 
+#if defined(__GNUC__) || defined(__clang__)
+#define DS4_MAYBE_UNUSED __attribute__((unused))
+#else
+#define DS4_MAYBE_UNUSED
+#endif
 
 /* Preparing the draft history costs prefill time. With streamed experts,
  * a better draft can also save disk reads during generation. */
@@ -42370,7 +42371,6 @@ typedef struct {
     ds4_gpu_tensor *previous_kv[4], *previous_score[4];
     ds4_gpu_tensor *verify_previous_kv[4], *verify_previous_score[4];
     bool verify_prefix;
-    bool score_selected_blocks;
     ds4_gpu_tensor *engram_q_norm[2], *engram_k_norm[2];
     ds41_prefill_row batch, *rows_view;
     ds41_prefill_row carry;
@@ -44821,13 +44821,6 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model 
 #endif
     g->tp_gate_fused = g->tp_world == 2 && !ds41_tp_gate_expand_off() &&
         !getenv("DS4_METAL_DISABLE_V41_TP_SHARED_OWNER");
-#ifdef __APPLE__
-    /* Only a single-token layer sweep owns layer 20's block IDs until the
-     * last reindex. Interleaved prefill and verifier rows share that scratch. */
-    g->score_selected_blocks = g->tp_world == 1 &&
-        !getenv("DS4_V41_DISABLE_CANDIDATE_SCORING") &&
-        !getenv("DS4_METAL_DISABLE_V41_SCORE_ROWS4");
-#endif
     for (uint32_t il = 0; ok && il < DS4_N_LAYER; il++) {
         const ds4_layer_weights *l = &w->layer[il];
         if (layer_resident)
@@ -44875,10 +44868,11 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model 
     g->rope_tab_pos = 0;
     g->tp_gate_fused = false;
     for (uint32_t i = 0; i < 2; i++)
-        if (rows[i]) ds4_engram_read_batch_finish(rows[i]);   /* a failure before layer 1 */
+        if (rows[i]) ds4_engram_read_batch_finish(rows[i]);   /* a failure before its layer */
     if (ds4_gpu_commands_active() && !ds4_gpu_end_commands()) ok = false;
     if (layer_resident && !metal_graph_stream_map_decode_static_all(m, w)) ok = false;
     if (g->tp_world == 2 && ds4_gpu_tp_failed()) ok = false;
+    /* The queued head is already encoded: only read it back. */
     if (ok && logits) ok = queued_head ?
         ds4_gpu_tensor_read(g->logits, 0, logits, (uint64_t)DS4_N_VOCAB * sizeof(float)) != 0 :
         ds41_graph_logits(g, m, w, logits);
@@ -47788,8 +47782,8 @@ static bool special_token_at(const ds4_vocab *vocab, const char *p, int *token, 
     /* Match only this vocabulary's control tokens. In particular a code
      * example containing <think> is ordinary text for Tekken. */
     if (ds4_model_is_mistral5()) {
-        if (*p != '[' && *p != '<') return false;
-        const char close = *p == '[' ? ']' : '>';
+        if (c != '[' && c != '<') return false;
+        const char close = c == '[' ? ']' : '>';
         size_t n = 1;
         while (n < 32 && p[n] && p[n] != close) n++;
         if (n == 32 || p[n] != close) return false;
@@ -63037,7 +63031,6 @@ static bool qwen4_graph_moe_impl(ds4_qwen4_gpu_graph *g, const ds4_model *m, con
         qwen4_graph_dense_ok(l->ffn_gate_shexp) && qwen4_graph_dense_ok(l->ffn_up_shexp) &&
         qwen4_graph_dense_ok(l->ffn_down_shexp);
 #ifdef DS4_HAS_QWEN4_METAL
-    /* The shared expert uses the same matrix shape regardless of where routed weights live. */
     const bool shared_dense = T > 8u &&
         qwen4_graph_dense_ok(l->ffn_gate_shexp) && qwen4_graph_dense_ok(l->ffn_up_shexp) &&
         qwen4_graph_dense_ok(l->ffn_down_shexp);
@@ -68061,10 +68054,6 @@ static int qwen4_session_load_payload(ds4_session *s, FILE *fp, const uint32_t *
         payload_set_err(err, errlen, "KV checkpoint predictor prefix or pending row is invalid");
         rc = 1;
     }
-    if (!rc && *remaining != qwen4_payload_tensor_bytes(rows, mtp_rows, tail != 0) - 2u * sizeof(uint32_t)) {
-        payload_set_err(err, errlen, "Qwen3.8 checkpoint tensor lengths do not match its layout");
-        rc = 1;
-    }
     uint8_t *buf = xmalloc(DS4_SESSION_IO_CHUNK);
     if (!rc && tail) rc = payload_read_tensor_span(fp, g->mtp_tail_R, 0,
         (uint64_t)DS4_N_EMBD * DS4_N_HC * sizeof(float), buf, DS4_SESSION_IO_CHUNK, remaining, err, errlen);
@@ -68118,9 +68107,7 @@ static int qwen4_session_load_payload(ds4_session *s, FILE *fp, const uint32_t *
         return 1;
     }
     g->pos = rows;
-    /* V2 lacks the pending trunk row. An MTP-enabled session rebuilds its
-     * predictor on first use, just as it does for a plain V3 checkpoint. */
-    g->mtp_pos = legacy ? 0u : mtp_rows;
+    g->mtp_pos = mtp_rows;
     g->mtp_tail_valid = tail != 0;
     g->mtp_tail_pos = rows ? rows - 1u : 0u;
     g->mtp_tail_cached = false;
@@ -85698,7 +85685,6 @@ bool ds4_session_vision_prefix_matches(
         const ds4_vision_span *images,
         size_t                 image_count) {
     if (!s || (image_count != 0 && !images)) return false;
-    if (!s->checkpoint_valid) return false;
     if (s->checkpoint_image_count > image_count) return false;
     for (size_t i = 0; i < s->checkpoint_image_count; i++) {
         const ds4_vision_identity *old = &s->checkpoint_images[i];

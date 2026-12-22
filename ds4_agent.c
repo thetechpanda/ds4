@@ -1707,8 +1707,10 @@ static void agent_worker_maybe_append_system_prompt_reminder(agent_worker *w) {
     agent_publish_system_status(w, "Re-injecting system prompt reminder...");
     agent_trace(w, "system prompt reminder injected at transcript=%d",
                 w->transcript.len);
+    /* Qwen and Mistral 5 take the reminder as plain system content; GLM's
+     * reminder is control text, tokenized as a rendered chat below. */
     if (ds4_engine_is_mistral5(w->engine) ||
-        agent_syntax_is_xml_tool_call(agent_tool_syntax_for_engine(w->engine))) {
+        agent_tool_syntax_for_engine(w->engine) == AGENT_TOOL_SYNTAX_QWEN) {
         ds4_chat_append_message(w->engine, &w->transcript, "system", reminder);
     } else {
         ds4_tokenize_rendered_chat(w->engine, reminder, &w->transcript);
