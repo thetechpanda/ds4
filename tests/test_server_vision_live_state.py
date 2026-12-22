@@ -21,6 +21,8 @@ Sections:
             (reported in the server log) -- never the long image-conditioned
             conversation, and neither by an unrelated request nor by a new
             image conversation.
+  responses-tool-users  Qwen tool outputs followed by user messages retain the
+                        validated live frontier; checks 0/1/9 users and guards.
   tool-409  A tool-result-only continuation has no replayable history, so when
             its live frontier cannot be rebuilt the server must answer 409
             instead of generating from a context-free prompt.
@@ -273,7 +275,7 @@ def main():
     parser.add_argument("--model", default="deepseek-v4-flash")
     parser.add_argument("--section", choices=["growing-images", "eviction", "tool-409"], required=True)
     parser.add_argument("--log", type=Path,
-                        help="server stderr log, for the eviction assertions")
+                        help="server log for eviction and Responses reuse assertions")
     args = parser.parse_args()
     if args.section == "growing-images":
         growing_images_section(args)
