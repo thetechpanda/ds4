@@ -138,6 +138,42 @@ use the ordered fallback.
 Long prefills yield to active decoders in bounded intervals, normally 128
 tokens. `--mixed-prefill-quantum N` changes that interval for testing. While
 nothing is decoding, a V4.1 slot prefills in the engine's own chunk.
+
+Set `DS4_SCHEDULER=exclusive` with `--batched-session` to experiment with
+separate decode and prefill phases. Requests in the active phase share model
+turns, and prefills use the idle prefill quantum. Set
+`DS4_SCHDULER_EXCLUSIVE_MS` to configure how long prefill can wait behind
+decode. The default is 3000 milliseconds. A value of 0 gives prefill priority
+immediately. When the wait expires, the scheduler finishes the current decode
+batch and lets prefill take over. Set `DS4_SCHEDULER=polite` to give a waiting
+prefill priority as soon as the current decode batch finishes. In both modes,
+decode resumes once the prefill group drains. Long prefills can create gaps in
+a token stream. Decode progress logs exclude these pauses from their
+tokens-per-second figures and elapsed decode time.
+
+With `--batched-session`, set `DS4_CONCURRENT_TG=4` to take up to four
+sessions per decode batch. When the cap is below the resident slot count,
+the scheduler keeps the selected group for up to four decode steps and then
+rotates to the next ready slots. Set `DS4_TG_CHUNK_STEPS` to a positive number
+to change the chunk size. A value of `1` rotates after every batch. A group
+yields early if all its sessions are unready after the decode coalescing wait.
+An MTP step can accept more than one token. The scheduler still checks for
+prefill at every batch boundary.
+
+Set `DS4_CONCURRENT_PP=1` to admit one prompt at a time. A prompt
+keeps its prefill admission across chunks and releases it when it starts
+generation or exits. Positive values are capped at the number of resident
+slots. Unset settings allow all slots. The limits apply
+with the default, exclusive, and polite schedulers. Resident KV memory
+is sized by `--batched-session` and `--ctx`.
+
+When prefills contend in either mode, the scheduler divides the turn budget
+among ready requests and rotates through them. With Qwen's prefill chunk set
+to 1024, four waiting text prefills each advance by up to 256 tokens per turn.
+A lone request gets its full turn. Shared turns usually have a floor of 256
+tokens (1024 for GLM 5.3) and may run longer to process an image whole. Smaller
+turns make progress steadier and can cost aggregate prefill throughput.
+
 Session-batched serving uses ordinary target decoding, except Qwen3.8 on
 Metal, where `--mtp` also batches speculative decoding with resident weights
 and uses ordered speculative cycles with SSD expert streaming. Its
