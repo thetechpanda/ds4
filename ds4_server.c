@@ -3608,10 +3608,14 @@ static void append_mistral_conversation(buf *out, const chat_msgs *msgs,
             if (m->content) buf_puts(out, m->content);
             buf_puts(out, "[/TOOL_RESULTS]");
         } else if (!strcmp(m->role, "assistant")) {
+            const char *content = m->content ? m->content : "";
             if (m->reasoning && m->reasoning[0]) {
                 buf_puts(out, "[THINK]");
                 buf_puts(out, m->reasoning);
                 buf_puts(out, "[/THINK]");
+            } else if (strncmp(content, "[THINK]", 7) != 0 &&
+                       strncmp(content, "[/THINK]", 8) != 0) {
+                buf_puts(out, "[THINK][/THINK]");
             }
             if (m->content) buf_puts(out, m->content);
             append_mistral_calls(out, &m->calls);
@@ -3620,6 +3624,8 @@ static void append_mistral_conversation(buf *out, const chat_msgs *msgs,
     }
     if (ds4_think_mode_enabled(think_mode)) {
         buf_puts(out, "[THINK]");
+    } else {
+        buf_puts(out, "[THINK][/THINK]");
     }
 }
 
@@ -12466,7 +12472,7 @@ static char *build_invalid_tool_call_error_suffix(const request *r,
     if (r && r->model_syntax == SERVER_MODEL_SYNTAX_MISTRAL5)
         return xstrdup(ds4_think_mode_enabled(r->think_mode) ?
             "</s>[TOOL_RESULTS]Invalid tool call. Use [TOOL_CALLS]name[ARGS] followed by a JSON object.[/TOOL_RESULTS][THINK]" :
-            "</s>[TOOL_RESULTS]Invalid tool call. Use [TOOL_CALLS]name[ARGS] followed by a JSON object.[/TOOL_RESULTS]");
+            "</s>[TOOL_RESULTS]Invalid tool call. Use [TOOL_CALLS]name[ARGS] followed by a JSON object.[/TOOL_RESULTS][THINK][/THINK]");
     return build_invalid_dsml_tool_error_suffix(r, thinking, detail);
 }
 
@@ -12993,15 +12999,16 @@ static char *build_thinking_visible_text(const request *r,
                                          const char *content,
                                          const tool_calls *calls) {
     if (!r || !r->prompt_text) return NULL;
-    if (!ds4_think_mode_enabled(r->think_mode)) return NULL;
 
     size_t pt_len = strlen(r->prompt_text);
     if (r->model_syntax == SERVER_MODEL_SYNTAX_MISTRAL5) {
-        const char *m5_tag = "[THINK]";
+        const bool thinking = ds4_think_mode_enabled(r->think_mode);
+        const char *m5_tag = thinking ? "[THINK]" : "[THINK][/THINK]";
         const size_t m5_len = strlen(m5_tag);
         if (pt_len < m5_len || memcmp(r->prompt_text + pt_len - m5_len, m5_tag, m5_len) != 0) return NULL;
         buf visible = {0};
-        buf_append(&visible, r->prompt_text, pt_len - m5_len);
+        buf_append(&visible, r->prompt_text, pt_len);
+        if (thinking) buf_puts(&visible, "[/THINK]");
         buf_puts(&visible, content ? content : "");
         if (calls && calls->len) {
             if (!calls->raw_tool_text || !calls->raw_tool_text[0]) {
@@ -13013,6 +13020,7 @@ static char *build_thinking_visible_text(const request *r,
         buf_puts(&visible, "</s>");
         return buf_take(&visible);
     }
+    if (!ds4_think_mode_enabled(r->think_mode)) return NULL;
     if (r->model_syntax == SERVER_MODEL_SYNTAX_QWEN) {
         /* the next request renders this turn as an empty think block plus the
          * trimmed content, closed by <|im_end|> */
@@ -18730,13 +18738,40 @@ static void test_mistral5_tool_round_trip(void) {
     TEST_ASSERT(strstr(full, "[INST]Hi[/INST][THINK]plan[/THINK]ok[TOOL_CALLS]read[ARGS]"));
     char *tail = render_live_tool_tail_for_syntax(r.model_syntax, &msgs, 2, NULL, r.think_mode);
     TEST_ASSERT(!strcmp(tail, "</s>[TOOL_RESULTS]42[/TOOL_RESULTS][THINK]") && strstr(full, tail));
-    free(full); free(tail); free(suffix); free(content); free(reason);
+    free(full); free(tail); free(suffix);
+
+    r.think_mode = DS4_THINK_NONE;
+    full = render_mistral5_chat_prompt_text(&msgs, "{\"name\":\"read\"}", r.think_mode);
+    TEST_ASSERT(strstr(full, "[INST]Hi[/INST][THINK]plan[/THINK]ok[TOOL_CALLS]read[ARGS]"));
+    TEST_ASSERT(!strcmp(full + strlen(full) - strlen("[THINK][/THINK]"),
+                        "[THINK][/THINK]"));
+    tail = render_live_tool_tail_for_syntax(r.model_syntax, &msgs, 2, NULL, r.think_mode);
+    TEST_ASSERT(!strcmp(tail,
+        "</s>[TOOL_RESULTS]42[/TOOL_RESULTS][THINK][/THINK]"));
+    char *invalid = build_invalid_tool_call_error_suffix(&r, NULL, "invalid args");
+    TEST_ASSERT(strstr(invalid, "[/TOOL_RESULTS][THINK][/THINK]"));
+    free(invalid);
+    free(full); free(tail); free(content); free(reason);
     buf_free(&raw);
     tool_calls_free(&parsed);
     TEST_ASSERT(!parse_mistral5_generated_message_ex(
         "[TOOL_CALLS]a[ARGS]{}[TOOL_CALLS]b[ARGS]{", false, &content, &reason, &parsed));
     TEST_ASSERT(!parsed.len);
     free(content); free(reason);
+
+    /* Empty thinking blocks keep no-think history, live and retry prefixes aligned. */
+    chat_msg prior[] = {{.role="user", .content="Q"},
+                        {.role="assistant", .content="answer"}};
+    chat_msgs prior_msgs = {.v=prior, .len=2};
+    full = render_mistral5_chat_prompt_text(&prior_msgs, NULL, DS4_THINK_NONE);
+    TEST_ASSERT(strstr(full, "[INST]Q[/INST][THINK][/THINK]answer</s>"));
+    free(full);
+    r.kind = REQ_CHAT;
+    r.prompt_text = "<s>[INST]Q[/INST][THINK][/THINK]";
+    char *visible = build_thinking_visible_text(&r, "answer", NULL);
+    TEST_ASSERT(visible && !strcmp(visible,
+        "<s>[INST]Q[/INST][THINK][/THINK]answer</s>"));
+    free(visible);
 }
 
 static void test_mistral5_chat_tool_visible_checkpoint(void) {
@@ -18756,7 +18791,7 @@ static void test_mistral5_chat_tool_visible_checkpoint(void) {
     thinking_live_remember(&s, &slot, visible, &r);
     free(visible);
 
-    r.prompt_text = "<s>[INST]Q[/INST]ok[TOOL_CALLS]read[ARGS]{\"id\": 7}</s>"
+    r.prompt_text = "<s>[INST]Q[/INST][THINK][/THINK]ok[TOOL_CALLS]read[ARGS]{\"id\": 7}</s>"
                     "[TOOL_RESULTS]42[/TOOL_RESULTS][THINK]";
     slot_reuse hit = slot_probe_reuse_locked(&s, &slot, &r);
     TEST_ASSERT(hit.kind == REUSE_THINKING_VISIBLE);
@@ -18764,9 +18799,29 @@ static void test_mistral5_chat_tool_visible_checkpoint(void) {
     TEST_ASSERT(!strcmp(r.prompt_text + hit.suffix_off,
                         "[TOOL_RESULTS]42[/TOOL_RESULTS][THINK]"));
 
-    r.prompt_text = "<s>[INST]Q[/INST]ok[TOOL_CALLS]read[ARGS]{\"id\": 8}</s>"
+    r.prompt_text = "<s>[INST]Q[/INST][THINK][/THINK]ok[TOOL_CALLS]read[ARGS]{\"id\": 8}</s>"
                     "[TOOL_RESULTS]42[/TOOL_RESULTS][THINK]";
     TEST_ASSERT(slot_probe_reuse_locked(&s, &slot, &r).kind == REUSE_NONE);
+
+    /* No-think tool checkpoints retain the generated EOS, then replay only
+     * tool results and the next closed assistant prefix. */
+    r.think_mode = DS4_THINK_NONE;
+    r.prompt_text = "<s>[INST]Q[/INST][THINK][/THINK]";
+    visible = build_thinking_visible_text(&r, "ok", &calls);
+    TEST_ASSERT(visible &&
+                !strcmp(visible,
+                    "<s>[INST]Q[/INST][THINK][/THINK]ok"
+                    "[TOOL_CALLS]read[ARGS]{\"id\": 7}</s>"));
+    thinking_live_remember(&s, &slot, visible, &r);
+    free(visible);
+
+    r.prompt_text = "<s>[INST]Q[/INST][THINK][/THINK]ok"
+                    "[TOOL_CALLS]read[ARGS]{\"id\": 7}</s>"
+                    "[TOOL_RESULTS]42[/TOOL_RESULTS][THINK][/THINK]";
+    hit = slot_probe_reuse_locked(&s, &slot, &r);
+    TEST_ASSERT(hit.kind == REUSE_THINKING_VISIBLE);
+    TEST_ASSERT(!strcmp(r.prompt_text + hit.suffix_off,
+                        "[TOOL_RESULTS]42[/TOOL_RESULTS][THINK][/THINK]"));
     ds4_tokens_free(&r.prompt);
     visible_live_free(&slot.thinking_live);
     ds4_session_free_test_checkpoint(slot.session);
