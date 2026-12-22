@@ -46136,6 +46136,14 @@ typedef struct {
     } layer[DS4_M5_VISION_MAX_LAYERS];
 } ds4_mistral5_vision_weights;
 
+#define M5_SESSION_BATCH_MAX 16
+
+typedef struct {
+    uint32_t samples[2], cycles;
+    double ms_per_token[2];
+    bool prefer_spec;
+} m5_batch_policy;
+
 struct ds4_engine {
     char *model_path;
     uint64_t ds41_session_bytes;
@@ -46188,6 +46196,7 @@ struct ds4_engine {
         uint64_t batches, sessions, target_rows, drafts, accepted, emitted;
         double draft_ms, target_ms, sample_ms, advance_ms;
     } m5_batch_profile;
+    m5_batch_policy m5_batch_policies[M5_SESSION_BATCH_MAX + 1];
     bool dspark;
     bool dspark_strict;
     bool dspark_exact_sampling;
@@ -76320,7 +76329,6 @@ static bool m5_graph_forward_tokens(ds4_m5_gpu_graph *g, const ds4_model *m, con
 }
 
 #ifdef __APPLE__
-#define M5_SESSION_BATCH_MAX 16
 
 /* Resident decode: all independent rows share the projections and experts.
  * Only the recurrent histories and attention caches are addressed per member.
@@ -76697,7 +76705,7 @@ static bool m5_graph_mtp_predict_ex(ds4_m5_gpu_graph *g, const ds4_model *m, con
  * DSA selection depend on each member's position. */
 static bool m5_graph_mtp_batch_body(ds4_m5_gpu_graph **graphs, uint32_t T,
                                     const ds4_model *m, const ds4_weights *w,
-                                    bool want_head) {
+                                    bool want_head, bool accepted_advance) {
     ds4_m5_gpu_graph *g = graphs[0];
     const uint32_t E = DS4_N_EMBD, V = DS4_N_VOCAB;
     const uint32_t Q = DS4_N_HEAD * DS4_N_HEAD_DIM;
@@ -76710,7 +76718,7 @@ static bool m5_graph_mtp_batch_body(ds4_m5_gpu_graph **graphs, uint32_t T,
     for (uint32_t i = 0; ok && i < T; i++) {
         ds4_m5_gpu_graph *member = graphs[i];
         ds4_gpu_tensor *emb = m5_batch_rows(g->normed, i, 1, E);
-        ds4_gpu_tensor *h = m5_batch_rows(member->mtp_h, want_head ? member->mtp_h_rows - 1 : 0, 1, E);
+        ds4_gpu_tensor *h = m5_batch_rows(member->mtp_h, accepted_advance ? 0 : member->mtp_h_rows - 1, 1, E);
         ds4_gpu_tensor *cat = m5_batch_rows(g->R, i, 1, 2 * E);
         ok = emb && h && cat &&
              ds4_gpu_m5_rmsnorm_tensor(cat, emb, m->map, m->size,
@@ -76853,7 +76861,7 @@ static bool m5_graph_mtp_predict_batch(ds4_m5_gpu_graph **graphs, const int *tok
     const uint64_t logit_bytes = (uint64_t)V * sizeof(float);
     bool ok = true;
     if (full) {
-        ok = m5_graph_mtp_batch_body(graphs, (uint32_t)count, m, w, true);
+        ok = m5_graph_mtp_batch_body(graphs, (uint32_t)count, m, w, true, false);
     } else {
         for (int i = 0; ok && i < count; i++)
             ok = ds4_gpu_tensor_copy(scratch->normed, (uint64_t)i * hidden_bytes,
@@ -76880,7 +76888,8 @@ static bool m5_graph_mtp_predict_batch(ds4_m5_gpu_graph **graphs, const int *tok
 /* Accepted draft rows need only the predictor KV and index keys. Their
  * parent hidden state is row zero of the target verification result. */
 static bool m5_graph_mtp_advance_batch(ds4_m5_gpu_graph **graphs, const int *tokens,
-                                     int count, const ds4_model *m, const ds4_weights *w) {
+                                     int count, const ds4_model *m, const ds4_weights *w,
+                                     bool accepted_advance) {
     if (count == 0) return true;
     const char *enabled = getenv("DS4_M5_MTP_BATCH_ADVANCE");
     bool native = count >= 2 && count <= M5_SESSION_BATCH_MAX &&
@@ -76888,13 +76897,14 @@ static bool m5_graph_mtp_advance_batch(ds4_m5_gpu_graph **graphs, const int *tok
                   (uint32_t)(2 * count) <= graphs[0]->cap_tokens;
     for (int i = 0; native && i < count; i++) {
         ds4_m5_gpu_graph *g = graphs[i];
-        native = g->mtp_h && g->mtp_h_rows == 2 && g->mtp_kv_k && g->mtp_kv_v &&
+        native = g->mtp_h && g->mtp_h_rows && (!accepted_advance || g->mtp_h_rows == 2) && g->mtp_kv_k && g->mtp_kv_v &&
                  g->mtp_pos < g->ctx_cap &&
                  (!g_ds4_m5.dsa_n_head || !w->m5_mtp_idx_wq_b || g->mtp_idx_k);
     }
     if (!native) {
         for (int i = 0; i < count; i++)
-            if (!m5_graph_mtp_prepare(graphs[i], m, w, 0, tokens[i], NULL, NULL, false))
+            if (!m5_graph_mtp_prepare(graphs[i], m, w,
+                    accepted_advance ? 0 : graphs[i]->mtp_h_rows - 1, tokens[i], NULL, NULL, false))
                 return false;
         return true;
     }
@@ -76902,7 +76912,7 @@ static bool m5_graph_mtp_advance_batch(ds4_m5_gpu_graph **graphs, const int *tok
     for (int i = 0; i < count; i++) ids[i] = tokens[i];
     if (!ds4_gpu_tensor_write(graphs[0]->token_ids, 0, ids, (uint64_t)count * sizeof(ids[0])) ||
         !ds4_gpu_begin_commands()) return false;
-    bool ok = m5_graph_mtp_batch_body(graphs, (uint32_t)count, m, w, false);
+    bool ok = m5_graph_mtp_batch_body(graphs, (uint32_t)count, m, w, false, accepted_advance);
     if (!ds4_gpu_end_commands()) ok = false;
     if (ok) {
         for (int i = 0; i < count; i++) graphs[i]->mtp_pos++;
@@ -95220,6 +95230,40 @@ static int ds4_session_m5_spec_cycle(ds4_session *s, int first_token, float temp
     return 1;
 }
 
+#if defined(DS4_HAS_MISTRAL5_GPU) && defined(__APPLE__)
+/* Warm up both schedules, then periodically probe the alternative. Compare
+ * measured wall time per emitted token, including draft and cache work. */
+static bool m5_batch_policy_speculate(m5_batch_policy *p) {
+    if (p->samples[1] < 4) return true;
+    if (p->samples[0] < 4) return false;
+    if (p->cycles % 32u == 0) return !p->prefer_spec;
+    return p->prefer_spec;
+}
+
+static void m5_batch_policy_observe(m5_batch_policy *p, bool spec, double elapsed,
+                                    uint32_t emitted, bool log, int count) {
+    if (elapsed <= 0.0 || !emitted) return;
+    const unsigned mode = spec ? 1 : 0;
+    const uint32_t n = p->samples[mode];
+    p->ms_per_token[mode] += (elapsed / emitted - p->ms_per_token[mode]) /
+                             (n < 15 ? (double)(n + 1) : 16.0);
+    p->samples[mode]++;
+    p->cycles++;
+    if (p->samples[0] < 4 || p->samples[1] < 4) return;
+    const bool old = p->prefer_spec;
+    const double plain = p->ms_per_token[0], speculative = p->ms_per_token[1];
+    if (old) {
+        if (plain < speculative * 0.98) p->prefer_spec = false;
+    } else if (speculative < plain * 0.98) {
+        p->prefer_spec = true;
+    }
+    if (log && (old != p->prefer_spec || p->cycles == 8 || p->cycles % 64u == 0)) {
+        fprintf(stderr, "ds4: Mistral adaptive MTP sessions=%d mode=%s plain=%.1f t/s spec=%.1f t/s\n",
+                count, p->prefer_spec ? "speculative" : "plain", 1000.0 / plain, 1000.0 / speculative);
+    }
+}
+#endif
+
 /* Combine Mistral target verification and draft head projections across sessions.
  * Predictor state, sampling, acceptance and GDP rollback remain per session. */
 int ds4_sessions_eval_mistral_batch(ds4_decode_item *items, int count,
@@ -95261,7 +95305,10 @@ int ds4_sessions_eval_mistral_batch(ds4_decode_item *items, int count,
     }
     if (native) {
         const bool profile = e->glm_mtp_timing || getenv("DS4_M5_BATCH_PROFILE") != NULL;
-        const double t0 = profile ? m5_now_ms() : 0.0;
+        const char *adaptive_env = getenv("DS4_M5_MTP_ADAPTIVE");
+        const bool adaptive = e->glm_mtp && (!adaptive_env || strcmp(adaptive_env, "0") != 0);
+        const bool timed = profile || adaptive;
+        const double t0 = timed ? m5_now_ms() : 0.0;
         ds4_m5_gpu_graph *graphs[M5_SESSION_BATCH_MAX];
         uint32_t widths[M5_SESSION_BATCH_MAX], offsets[M5_SESSION_BATCH_MAX];
         int tokens[2 * M5_SESSION_BATCH_MAX];
@@ -95282,8 +95329,21 @@ int ds4_sessions_eval_mistral_batch(ds4_decode_item *items, int count,
                 draft_members[draft_count++] = i;
             }
         }
+        m5_batch_policy *policy = &e->m5_batch_policies[count];
+        const bool eligible = adaptive && draft_count == count;
+        const bool speculate = !eligible || m5_batch_policy_speculate(policy);
         const char *batch_head = getenv("DS4_M5_MTP_BATCH_HEAD");
-        if (draft_count >= 2 && (!batch_head || strcmp(batch_head, "0") != 0)) {
+        if (!speculate) {
+            /* Preserve predictor history before the target overwrites the
+             * last committed hidden states, even on a plain cycle. */
+            if (e->weights.m5_mtp_attn_q &&
+                !m5_graph_mtp_advance_batch(draft_graphs, draft_tokens, draft_count,
+                                            &e->model, &e->weights, false)) {
+                payload_set_err(err, errlen, "Mistral 5 adaptive MTP cache update failed");
+                for (int i = 0; i < count; i++) ds4_session_invalidate(items[i].session);
+                return 1;
+            }
+        } else if (draft_count >= 2 && (!batch_head || strcmp(batch_head, "0") != 0)) {
             int32_t predictions[M5_SESSION_BATCH_MAX];
             if (!m5_graph_mtp_predict_batch(draft_graphs, draft_tokens, draft_count,
                                           &e->model, &e->weights, predictions)) {
@@ -95367,13 +95427,18 @@ int ds4_sessions_eval_mistral_batch(ds4_decode_item *items, int count,
         free(logits);
         const double t_sample = profile ? m5_now_ms() : 0.0;
         if (ok && !m5_graph_mtp_advance_batch(advance_graphs, advance_tokens, advance_count,
-                                             &e->model, &e->weights)) {
+                                             &e->model, &e->weights, true)) {
             payload_set_err(err, errlen, "Mistral 5 batched MTP cache advance failed");
             ok = false;
         }
         if (ok) {
+            const double t_end = timed ? m5_now_ms() : 0.0;
+            if (eligible && (!speculate || rows == (uint32_t)(2 * count))) {
+                uint32_t emitted = 0;
+                for (int i = 0; i < count; i++) emitted += n_accepted[i];
+                m5_batch_policy_observe(policy, speculate, t_end - t0, emitted, profile, count);
+            }
             if (profile) {
-                const double t_end = m5_now_ms();
                 e->m5_batch_profile.batches++;
                 e->m5_batch_profile.sessions += count;
                 e->m5_batch_profile.target_rows += rows;
