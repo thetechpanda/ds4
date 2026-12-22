@@ -74731,6 +74731,12 @@ static bool m5_graph_dense_mm(ds4_gpu_tensor *out, const ds4_model *m, const ds4
                                               w->type, T, (uint32_t)in_dim, (uint32_t)out_dim);
             break;
         }
+        if (T >= 12 && T < 32 &&
+            ds4_gpu_m5_matmul_q8_0_padded_tensor(out, m->map, m->size,
+                                                 w->abs_offset, in_dim, out_dim, x, T)) {
+            rc = 1;
+            break;
+        }
 #endif
         /* Keep the same activation precision on ROCm for a single token and
          * a two-token MTP verification. The generic Q8 path changes it at T=2. */
@@ -76588,12 +76594,15 @@ static bool m5_graph_forward_session_batch(ds4_m5_gpu_graph **graphs,
     const uint32_t LD = g_ds4_m5.expert_latent_dim;
     const uint32_t FE = DS4_N_FF_EXP, FD = DS4_N_FF_DENSE;
     const uint32_t NE = DS4_N_EXPERT, K = DS4_N_EXPERT_USED;
-    if (g->batch_logits_cap < T) {
-        ds4_gpu_tensor *logits = m5_alloc_f32((uint64_t)T * V);
+    const char *padded_env = getenv("DS4_M5_Q8_PADDED_MPP");
+    const uint32_t logits_rows = T >= 12 && T < 32 && (!padded_env || strcmp(padded_env, "0") != 0) &&
+                                 ds4_gpu_device_is_m5_apple_silicon() ? 32u : T;
+    if (g->batch_logits_cap < logits_rows) {
+        ds4_gpu_tensor *logits = m5_alloc_f32((uint64_t)logits_rows * V);
         if (!logits) return false;
         ds4_gpu_tensor_free(g->batch_logits);
         g->batch_logits = logits;
-        g->batch_logits_cap = T;
+        g->batch_logits_cap = logits_rows;
     }
     int32_t ids[2 * M5_SESSION_BATCH_MAX];
     for (uint32_t i = 0; i < T; i++) ids[i] = tokens[i];
