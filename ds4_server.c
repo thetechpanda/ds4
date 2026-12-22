@@ -12673,6 +12673,7 @@ static int server_session_sync_multimodal(server *s, server_slot *slot,
 }
 
 static bool append_rendered_suffix_to_live_session(server *s, server_slot *slot,
+                                                   const request *r,
                                                    const char *suffix,
                                                    int *tokens_appended,
                                                    char *err, size_t errlen) {
@@ -12687,7 +12688,15 @@ static bool append_rendered_suffix_to_live_session(server *s, server_slot *slot,
     ds4_tokens target = {0};
     build_prompt_from_exact_prefix_and_text_suffix(s->engine, live, suffix, &target);
     const int before = ds4_session_pos(slot->session);
-    bool ok = server_session_sync(s, slot, &target, err, errlen) == 0;
+    int rc;
+    if (r && r->image_count) {
+        rc = server_session_sync_multimodal(s, slot, &target,
+                                            r->images, r->image_count,
+                                            err, errlen);
+    } else {
+        rc = server_session_sync(s, slot, &target, err, errlen);
+    }
+    bool ok = rc == 0;
     if (ok && tokens_appended) {
         int delta = ds4_session_pos(slot->session) - before;
         *tokens_appended = delta > 0 ? delta : 0;
@@ -12731,9 +12740,8 @@ static bool continue_after_invalid_dsml(server *s, server_slot *slot,
                                         int *tokens_appended,
                                         char *err, size_t errlen) {
     char *suffix = build_invalid_tool_call_error_suffix(r, thinking, detail);
-    bool ok = append_rendered_suffix_to_live_session(s, slot, suffix,
-                                                     tokens_appended,
-                                                     err, errlen);
+    bool ok = append_rendered_suffix_to_live_session(
+        s, slot, r, suffix, tokens_appended, err, errlen);
     free(suffix);
     return ok;
 }
