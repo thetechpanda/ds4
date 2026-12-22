@@ -19,7 +19,7 @@ struct ds4_session {
 static char fixture_dir[256];
 static bool override_payload_size;
 static uint64_t reported_payload_bytes;
-static int fail_stage, fail_write, fail_rename, stage_calls;
+static int fail_payload, fail_write, fail_rename, payload_calls;
 static int fail_dir,fail_read_dir;
 static const char *fail_unlink_path;
 static const char *fail_update_path,*fail_read_path;
@@ -144,52 +144,24 @@ void ds4_session_invalidate(ds4_session *s){
 uint64_t ds4_session_payload_bytes(ds4_session *s) {
     return override_payload_size ? reported_payload_bytes : 4ull + 4ull * s->tokens.len + 16ull;
 }
-int ds4_session_stage_payload(ds4_session *s,ds4_session_payload_file *out,char *err,size_t cap){
-    (void)err;
-    (void)cap;
-    stage_calls++;
-    if(fail_stage)return 1;
-    char path[300];
-    snprintf(path,sizeof(path),"%s/staged-XXXXXX",fixture_dir);
-    int fd=mkstemp(path);
-    assert(fd>=0);
-    FILE *f=fdopen(fd,"wb");
-    assert(f);
-    uint32_t n=(uint32_t)s->tokens.len;
-    assert(fwrite(&n,4,1,f)==1);
-    assert(fwrite(s->tokens.v,4,n,f)==n);
-    assert(fwrite(s->state,4,4,f)==4);
-    assert(!fclose(f));
-    out->path=strdup(path);
-    out->bytes=4ull+4ull*n+16ull;
-    return 0;
-}
-int ds4_session_write_staged_payload(const ds4_session_payload_file *p,FILE *out,char *err,size_t cap){
-    (void)err;
-    (void)cap;
-    FILE *f=fopen(p->path,"rb");
-    assert(f);
-    unsigned char buf[512];
-    uint64_t left=p->bytes;
-    if(fail_write){
-        assert(fwrite("partial",1,7,out)==7);
-        fclose(f);
+int ds4_session_save_payload(ds4_session *s,FILE *out,char *err,size_t cap){
+    payload_calls++;
+    if(fail_payload){
+        if(cap)snprintf(err,cap,"mock payload serialization failure");
         errno=EIO;
         return 1;
     }
-    while(left){
-        size_t n=left<sizeof(buf)?(size_t)left:sizeof(buf);
-        assert(fread(buf,1,n,f)==n);
-        assert(fwrite(buf,1,n,out)==n);
-        left-=n;
-    }fclose(f);
+    uint32_t n=(uint32_t)s->tokens.len;
+    if(fail_write){
+        assert(fwrite("partial",1,7,out)==7);
+        errno=EIO;
+        return 1;
+    }
+    if(fwrite(&n,4,1,out)!=1||fwrite(s->tokens.v,4,n,out)!=n||fwrite(s->state,4,4,out)!=4){
+        if(cap)snprintf(err,cap,"mock payload write failure");
+        return 1;
+    }
     return 0;
-}
-void ds4_session_payload_file_free(ds4_session_payload_file *p){
-    if(p->path){
-        assert(!unlink(p->path));
-        free(p->path);
-    }memset(p,0,sizeof(*p));
 }
 int ds4_session_vision_identities(const ds4_session *s,
                                   ds4_vision_span *out, size_t cap) {
@@ -299,15 +271,15 @@ int main(void){
     assert(store(&k,&e,&s,"prefix-B","near-tail"));
     char *b=key_path(&k,"prefix-B");
     limits(&k);
-    /* Failed staging/write/rename leaves both prior tails and ordinary anchor. */
+    /* Failed serialization/write/rename leaves both prior tails and ordinary anchor. */
     for(int i=0;i<3;i++){
-        fail_stage=i==0;
+        fail_payload=i==0;
         fail_write=i==1;
         fail_rename=i==2;
         assert(!store(&k,&e,&s,"failed","near-tail"));
         assert(!access(a,F_OK)&&!access(b,F_OK)&&!access(ordinary,F_OK));
         limits(&k);
-    }fail_stage=fail_write=fail_rename=0;
+    }fail_payload=fail_write=fail_rename=0;
     fail_dir=1;
     assert(!store(&k,&e,&s,"dir-failure","near-tail"));
     fail_dir=0;
@@ -345,9 +317,9 @@ int main(void){
     limits(&k);
     /* Compatible ordinary read-only duplicate is neither demoted nor rewritten. */
     assert(!chmod(ordinary,0400));
-    int stages=stage_calls;
+    int payloads=payload_calls;
     assert(store(&k,&e,&s,"ordinary","near-tail"));
-    assert(stage_calls==stages);
+    assert(payload_calls==payloads);
     struct stat now;
     assert(!stat(ordinary,&now)&&old.st_size==now.st_size);
     assert(!chmod(ordinary,0600));
@@ -355,8 +327,8 @@ int main(void){
     size_t model_n1,model_n2;
     unsigned char *model_before=file_bytes(ordinary,&model_n1);
     e.model_id=1;
-    stages=stage_calls;
-    assert(!store(&k,&e,&s,"ordinary","near-tail")&&stage_calls==stages);
+    payloads=payload_calls;
+    assert(!store(&k,&e,&s,"ordinary","near-tail")&&payload_calls==payloads);
     unsigned char *model_after=file_bytes(ordinary,&model_n2);
     assert(model_n1==model_n2&&!memcmp(model_before,model_after,model_n1));
     free(model_before);
@@ -366,12 +338,12 @@ int main(void){
     ds4_kvstore_trailer_hooks growing={.serialized_size=growing_trailer_size,
                                       .write=growing_trailer_write};
     char trailer_err[160];
-    stages=stage_calls;
+    payloads=payload_calls;
     assert(!ds4_kvstore_store_live_prefix_text(&k,&e,&s,&s.tokens,s.tokens.len,
         "near-tail","growing-trailer",DS4_KVSTORE_EXT_RESPONSES_VISIBLE,
         "responses-prompt",NULL,&growing,trailer_err,sizeof(trailer_err)));
     char *grown_path=key_path(&k,"growing-trailer");
-    assert(stage_calls==stages+1&&access(grown_path,F_OK)&&!access(ordinary,F_OK));
+    assert(payload_calls==payloads+1&&access(grown_path,F_OK)&&!access(ordinary,F_OK));
     free(grown_path);
     limits(&k);
     /* Incompatible published ordinary path is never unlinked or replaced. */
@@ -383,10 +355,10 @@ int main(void){
     assert(fwrite(ctx,1,4,f)==4&&!fclose(f));
     size_t n1,n2;
     unsigned char *before=file_bytes(ordinary,&n1);
-    stages=stage_calls;
+    payloads=payload_calls;
     assert(!store(&k,&e,&s,"ordinary","near-tail"));
     unsigned char *after=file_bytes(ordinary,&n2);
-    assert(n1==n2&&!memcmp(before,after,n1)&&stage_calls==stages);
+    assert(n1==n2&&!memcmp(before,after,n1)&&payload_calls==payloads);
     free(before);
     free(after);
     f=fopen(ordinary,"r+b");
@@ -423,10 +395,10 @@ int main(void){
         assert(k.entry[i].reason==DS4_KVSTORE_REASON_NEAR_TAIL?x==0:x>0);
     }
     k.budget_bytes=1024;
-    stages=stage_calls;
+    payloads=payload_calls;
     assert(!store(&k,&e,&s,"too-large","near-tail"));
     assert(!access(ordinary,F_OK));
-    assert(stage_calls==stages);
+    assert(payload_calls==payloads);
     k.budget_bytes=1024*1024;
     /* Reject known oversized/invalid supplementary payloads before readback.
     * Test metadata sizes only; never allocate the represented payload. */
@@ -436,9 +408,9 @@ int main(void){
     };
     for(size_t i=0;i<sizeof(sizes)/sizeof(sizes[0]);i++){
         reported_payload_bytes=sizes[i];
-        stages=stage_calls;
+        payloads=payload_calls;
         assert(!store(&k,&e,&s,"preflight-oversized","near-tail"));
-        assert(stage_calls==stages&&!access(ordinary,F_OK));
+        assert(payload_calls==payloads&&!access(ordinary,F_OK));
     }
     override_payload_size=false;
     /* Large-size metadata boundary, no payload allocation or inference. */
