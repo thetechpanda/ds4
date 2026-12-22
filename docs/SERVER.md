@@ -145,9 +145,11 @@ turns, and prefills use the idle prefill quantum. Set
 `DS4_SCHDULER_EXCLUSIVE_MS` to configure how long prefill can wait behind
 decode. The default is 1500 milliseconds. A value of 0 gives prefill priority
 immediately. When the wait expires, the scheduler finishes the current decode
-batch and lets prefill take over. Set `DS4_SCHEDULER=polite` to give a waiting
-prefill priority as soon as the current decode batch finishes. In both modes,
-decode resumes once the prefill group drains. Long prefills can create gaps in
+batch and lets prefill take over. Exclusive lets decode run during gaps
+when no prefill is ready, and the next ready slice keeps its priority.
+Set `DS4_SCHEDULER=polite` to give a waiting
+prefill priority as soon as the current decode batch finishes. Decode
+resumes once the prefill group drains. Long prefills can create gaps in
 a token stream. Decode progress logs exclude these pauses from their
 tokens-per-second figures and elapsed decode time.
 
@@ -171,6 +173,14 @@ Both concurrency caps are silently clamped from one through the resident
 slot count. Both chunk sizes are silently clamped from one through one
 less than the resident slot count, with a minimum of one. Resident KV
 memory is sized by `--batched-session` and `--ctx`.
+
+Batched server logs use `req=N` for the request and `slot=N` for its
+resident session. The request ID also identifies the request in `--trace`.
+Queue messages show whether it is waiting for a slot or a prefill turn.
+Set `DS4_SERVER_BATCH_LOG=1` for a once-per-second decode summary with
+request IDs, batch count, maximum batch size, and average batch time.
+An unset or empty value disables batch logging. When enabled, failed
+batches are logged immediately.
 
 When prefills contend in either mode, the scheduler divides the turn budget
 among ready requests and rotates through them. With Qwen's prefill chunk set
