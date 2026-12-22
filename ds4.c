@@ -5250,6 +5250,9 @@ typedef struct {
     ds4_tensor *m5_moe_down_proj;
     ds4_tensor *m5_moe_up_norm;
     ds4_tensor *m5_moe_up_proj;
+#if defined(__APPLE__) && !defined(DS4_NO_GPU)
+    ds4_gpu_tensor *m5_up_order;
+#endif
     ds4_tensor *m5_idx_q_norm;
     ds4_tensor *m5_idx_q_norm_bias;
     ds4_tensor *m5_idx_wq_b;
@@ -10066,6 +10069,10 @@ static void dspark_weights_bind_optional(
 }
 
 static void weights_free(ds4_weights *w) {
+#if defined(__APPLE__) && !defined(DS4_NO_GPU)
+    for (uint32_t il = 0; il < DS4_MAX_LAYER; il++)
+        ds4_gpu_tensor_free(w->layer[il].m5_up_order);
+#endif
     memset(w, 0, sizeof(*w));
 }
 
@@ -76254,9 +76261,15 @@ static bool m5_graph_forward_tokens_ex(ds4_m5_gpu_graph *g, const ds4_model *m, 
                         m->map, m->size, l->ffn_down_exps->abs_offset + (uint64_t)exp_first * dn_exp_bytes,
                         l->ffn_down_exps->type, T, exp_count, K, FE, LD);
             } else {
+#ifdef __APPLE__
+                ok = ok && ds4_gpu_m5_moe_up_ordered_tensor(g->moe_h, g->latent, g->top_idx,
+                        m->map, m->size, l->ffn_up_exps->abs_offset, l->ffn_up_exps->type,
+                        T, NE, K, LD, FE, g_ds4_m5.sqrelu_clamp, T <= 2 ? l->m5_up_order : NULL);
+#else
                 ok = ok && ds4_gpu_m5_moe_experts_up_sqrelu_tensor(g->moe_h, g->latent, g->top_idx,
                         m->map, m->size, l->ffn_up_exps->abs_offset, l->ffn_up_exps->type,
                         T, NE, K, LD, FE, g_ds4_m5.sqrelu_clamp);
+#endif
                 ok = ok && ds4_gpu_m5_moe_experts_down_accum_tensor(g->routed_acc, g->moe_h, g->top_idx, g->top_w,
                         m->map, m->size, l->ffn_down_exps->abs_offset, l->ffn_down_exps->type,
                         T, NE, K, FE, LD);
@@ -76346,7 +76359,7 @@ static bool m5_graph_forward_tokens(ds4_m5_gpu_graph *g, const ds4_model *m, con
  * expert and router have consumed it. */
 static bool m5_graph_batch_experts(ds4_m5_gpu_graph *g, const ds4_model *m,
                                     const ds4_tensor *up, const ds4_tensor *down,
-                                    uint32_t T) {
+                                    uint32_t T, const ds4_gpu_tensor *up_order) {
     const uint32_t NE = DS4_N_EXPERT, K = DS4_N_EXPERT_USED;
     const uint32_t LD = g_ds4_m5.expert_latent_dim, FE = DS4_N_FF_EXP;
     const char *setting = getenv("DS4_M5_BATCH_GROUPED_MOE");
@@ -76365,9 +76378,16 @@ static bool m5_graph_batch_experts(ds4_m5_gpu_graph *g, const ds4_model *m,
             ds4_gpu_qwen4_moe_reduce_tensor(g->routed_acc, g->ffn_h, g->top_w,
                 NULL, NULL, NULL, NULL, T, K, K, LD, 0);
     }
+#ifdef __APPLE__
+    return ds4_gpu_m5_moe_up_ordered_tensor(g->moe_h, g->latent, g->top_idx,
+                m->map, m->size, up->abs_offset, up->type,
+                T, NE, K, LD, FE, g_ds4_m5.sqrelu_clamp, T <= 2 ? up_order : NULL) &&
+#else
+    (void)up_order;
     return ds4_gpu_m5_moe_experts_up_sqrelu_tensor(g->moe_h, g->latent, g->top_idx,
                 m->map, m->size, up->abs_offset, up->type,
                 T, NE, K, LD, FE, g_ds4_m5.sqrelu_clamp) &&
+#endif
            ds4_gpu_m5_moe_experts_down_accum_tensor(g->routed_acc, g->moe_h, g->top_idx, g->top_w,
                 m->map, m->size, down->abs_offset, down->type, T, NE, K, FE, LD);
 }
@@ -76453,7 +76473,13 @@ static bool m5_graph_forward_session_batch(ds4_m5_gpu_graph **graphs,
                  m5_graph_dense_mm(g->ffn_h, m, l->ffn_up_shexp, g->normed, T) &&
                  ds4_gpu_m5_sqrelu_tensor(g->ffn_h, T * FE, g_ds4_m5.sqrelu_clamp) &&
                  m5_graph_dense_mm(g->u_sh, m, l->ffn_down_shexp, g->ffn_h, T) &&
-                 m5_graph_batch_experts(g, m, l->ffn_up_exps, l->ffn_down_exps, T) &&
+                 m5_graph_batch_experts(g, m, l->ffn_up_exps, l->ffn_down_exps, T,
+#ifdef __APPLE__
+                                        l->m5_up_order
+#else
+                                        NULL
+#endif
+                 ) &&
                  ds4_gpu_m5_rmsnorm_tensor(g->routed_norm, g->routed_acc, m->map, m->size,
                     l->m5_moe_up_norm->abs_offset, T, LD, 0, DS4_RMS_EPS) &&
                  m5_graph_dense_mm(g->u, m, l->m5_moe_up_proj, g->routed_norm, T) &&
@@ -76815,7 +76841,7 @@ static bool m5_graph_mtp_batch_body(ds4_m5_gpu_graph **graphs, uint32_t T,
              m5_graph_dense_mm(g->ffn_h, m, w->m5_mtp_up_shexp, g->normed, T) &&
              ds4_gpu_m5_sqrelu_tensor(g->ffn_h, T * FE, g_ds4_m5.sqrelu_clamp) &&
              m5_graph_dense_mm(g->u_sh, m, w->m5_mtp_down_shexp, g->ffn_h, T) &&
-             m5_graph_batch_experts(g, m, w->m5_mtp_up_exps, w->m5_mtp_down_exps, T) &&
+             m5_graph_batch_experts(g, m, w->m5_mtp_up_exps, w->m5_mtp_down_exps, T, NULL) &&
              ds4_gpu_m5_rmsnorm_tensor(g->routed_norm, g->routed_acc, m->map, m->size,
                     w->m5_mtp_moe_up_norm->abs_offset, T, LD, 0, DS4_RMS_EPS) &&
              m5_graph_dense_mm(g->rx, m, w->m5_mtp_moe_up_proj, g->routed_norm, T) &&
@@ -81332,6 +81358,24 @@ static int ds4_engine_open_internal(ds4_engine **out,
                 return 1;
             }
         }
+#ifdef __APPLE__
+        const char *sparse = getenv("DS4_M5_SPARSE_UP");
+        if (ds4_model_is_mistral5() && !e->ssd_streaming && !load_slice && !opt->inspect_only &&
+            sparse && !strcmp(sparse, "1")) {
+            const double start = now_sec();
+            uint32_t banks = 0;
+            for (uint32_t il = 0; il < g_ds4_m5.n_blocks; il++) {
+                ds4_layer_weights *l = &e->weights.layer[il];
+                if (!ds4_m5_is_moe(il) || l->ffn_up_exps->type != DS4_TENSOR_MXFP4 ||
+                    l->ffn_down_exps->type != DS4_TENSOR_MXFP4) continue;
+                l->m5_up_order = ds4_gpu_m5_up_order(e->model.map, e->model.size,
+                    l->ffn_down_exps->abs_offset, DS4_N_EXPERT, g_ds4_m5.expert_latent_dim, DS4_N_FF_EXP);
+                banks += l->m5_up_order != NULL;
+            }
+            fprintf(stderr, "ds4: Mistral 5 sparse up: %u banks, %.2f MiB, %.3f s\n", banks,
+                    (double)banks * DS4_N_EXPERT * DS4_N_FF_EXP * sizeof(uint16_t) / 1048576, now_sec() - start);
+        }
+#endif
         fprintf(stderr, "ds4: %s backend initialized for graph diagnostics\n",
                 ds4_backend_name(e->backend));
     }
