@@ -171,142 +171,47 @@ static inline void helper_q8_mv_reduce_and_write(
     }
 }
 
-template<short NR0, typename args_t>
-void kernel_mul_mv_q8_0_f32_plain_impl(
-        args_t args,
-        device const char * src0,
-        device const char * src1,
-        device       char * dst,
-        threadgroup  char * shmem,
-        uint3  tgpig,
-        ushort tiisg,
-        ushort sgitg) {
-    const short NSG = FC_mul_mv_nsg;
-
-    constexpr short NW = N_SIMDWIDTH;
-    constexpr short NQ = 8;
-
-    const int nb = args.ne00/QK8_0;
-
-    const int r0 = tgpig.x*NR0;
-    const int r1 = tgpig.y;
-    const int im = tgpig.z;
-
-    const uint i12 = im%args.ne12;
-    const uint i13 = im/args.ne12;
-
-    const uint64_t offset1 = r1*args.nb11 + (i12)*args.nb12 + (i13)*args.nb13;
-
-    device const float * y = (device const float *) (src1 + offset1);
-
-    device const block_q8_0 * ax[NR0];
-    FOR_UNROLL (short row = 0; row < NR0; ++row) {
-        const uint64_t offset0 = (r0 + row)*args.nb01 + (i12/args.r2)*args.nb02 + (i13/args.r3)*args.nb03;
-
-        ax[row] = (device const block_q8_0 *) ((device char *) src0 + offset0);
-    }
-
-    float sumf[NR0] = { 0.f };
-
-    const short ix = tiisg/(NW/NQ);
-    const short il = tiisg%(NW/NQ);
-
-    const int ib0 = sgitg*NQ + ix;
-
-    float yl[NQ];
-
-    device const float * yb = y + ib0*QK8_0 + il*NQ;
-
-    for (int ib = ib0; ib < nb; ib += NSG*NQ) {
-        // Packed activation loads also permit scalar-aligned tensor views.
-        const float4 y0 = float4(((device const packed_float4 *)yb)[0]);
-        const float4 y1 = float4(((device const packed_float4 *)yb)[1]);
-        FOR_UNROLL (short i = 0; i < 4; ++i) {
-            yl[i] = y0[i];
-            yl[i + 4] = y1[i];
-        }
-
-        for (short row = 0; row < NR0; row++) {
-            device const int8_t * qs = ax[row][ib].qs + il*NQ;
-
-            float sumq = 0.f;
-            // Preserve the reference eight-term loop. Pairing quants as
-            // char2 changes Metal fast-math code generation and rounding;
-            // small projection errors can amplify through recurrent decode.
-            // The full GEMV oracle pins this arithmetic, not just reduction.
-            FOR_UNROLL (short i = 0; i < NQ; ++i) {
-                sumq += qs[i] * yl[i];
-            }
-
-            sumf[row] += sumq*ax[row][ib].d;
-        }
-
-        yb += NSG*NQ*QK8_0;
-    }
-
-    device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
-
-    helper_q8_mv_reduce_and_write<NR0>(dst_f32, sumf, r0, args.ne01, tiisg, sgitg, shmem);
-}
-
-// Rope folded into a matvec: the last 64 columns of every `width`-wide head
-// rotate at position `start` (ROPE_IN on the activation as it loads, after
-// rounding it to bf16; ROPE_OUT on the bf16 outputs before they store).
-struct ds4_metal_args_mv_rope {
-    uint  width;
-    uint  start;
-    uint  inverse;
-    float frequencies[32];
-};
-
+// Q8's single-use reduction keeps the same two simd_sum stages and the
+// same positive-zero lanes as helper_mv_reduce_and_write. Each SIMD group
+// publishes only its own partial; padding is supplied in registers instead
+// of clearing shared memory before a separate barrier. Only group 0 needs
+// the final reduction. No caller may reuse this scratch before another
+// threadgroup barrier: the other groups can finish before group 0 reads it.
 template<short NR0>
-static inline void helper_mv_reduce_and_write_rope(
+static inline void helper_q8_mv_reduce_and_write(
         device float * dst_f32,
         float sumf[NR0],
         const int r0,
         const int ne01,
         ushort tiisg,
         ushort sgitg,
-        threadgroup char * shmem,
-        constant ds4_metal_args_mv_rope & rope) {
-    static_assert(NR0 % 2 == 0, "rope pairs are adjacent output rows");
+        threadgroup char * shmem) {
     constexpr short NW = N_SIMDWIDTH;
-
-    threadgroup float * shmem_f32[NR0];
+    const short NSG = FC_mul_mv_nsg;
+    threadgroup float * partials = (threadgroup float *) shmem;
 
     for (short row = 0; row < NR0; ++row) {
         sumf[row] = simd_sum(sumf[row]);
-    }
-
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    for (short row = 0; row < NR0; ++row) {
-        if (tiisg == 0) {
-            shmem_f32[row][sgitg] = sumf[row];
+        if (NSG > 1 && tiisg == 0) {
+            partials[NW*row + sgitg] = sumf[row];
         }
     }
 
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    float tot[NR0];
-    for (short row = 0; row < NR0; ++row) {
-        tot[row] = ds4_bf16_round(simd_sum(shmem_f32[row][tiisg]));
+    if (NSG > 1) {
+        threadgroup_barrier(mem_flags::mem_threadgroup);
     }
-
-    if (tiisg == 0 && sgitg == 0) {
-        for (short p = 0; p < NR0 && r0 + p + 1 < ne01; p += 2) {
-            const uint col = (uint)(r0 + p) % rope.width;
-            if (col >= rope.width - 64u) {
-                const float theta = float(rope.start) * rope.frequencies[(col - (rope.width - 64u)) >> 1u];
-                const float c = precise::cos(theta);
-                const float s = rope.inverse ? -precise::sin(theta) : precise::sin(theta);
-                const float re = tot[p], im = tot[p + 1];
-                dst_f32[r0 + p] = ds4_bf16_round(fma(re, c, -(im * s)));
-                dst_f32[r0 + p + 1] = ds4_bf16_round(fma(im, c, re * s));
-            } else {
-                dst_f32[r0 + p] = tot[p];
-                dst_f32[r0 + p + 1] = tot[p + 1];
+    if (sgitg == 0) {
+        for (short row = 0; row < NR0 && r0 + row < ne01; ++row) {
+            // Preserve the second reduction even for NSG=1, including its
+            // positive-zero padding rather than directly storing sumf.
+            float value = 0.0f;
+            if (NSG == 1) {
+                if (tiisg == 0) value = sumf[row];
+            } else if (tiisg < NSG) {
+                value = partials[NW*row + tiisg];
             }
+            const float tot = simd_sum(value);
+            if (tiisg == 0) dst_f32[r0 + row] = tot;
         }
     }
 }
@@ -436,30 +341,22 @@ void kernel_mul_mv_q8_0_f32_impl(
     device const float * yb = y + ib0*QK8_0 + il*NQ;
 
     for (int ib = ib0; ib < nb; ib += NSG*NQ) {
-        for (short i = 0; i < NQ; ++i) {
-            yl[i] = ROUND_IN ? ds4_bf16_round(yb[i]) : yb[i];
-        }
-
-        if (ROPE_IN) {
-            const uint col = (uint)(ib*QK8_0 + il*NQ) % rope->width;
-            if (col >= rope->width - 64u) {
-                const uint pair0 = (col - (rope->width - 64u)) >> 1u;
-                FOR_UNROLL (short p = 0; p < NQ/2; ++p) {
-                    const float theta = float(rope->start) * rope->frequencies[pair0 + p];
-                    float c;
-                    const float sn = precise::sincos(theta, c);
-                    const float s = rope->inverse ? -sn : sn;
-                    const float re = yl[2*p], im = yl[2*p + 1];
-                    yl[2*p] = ds4_bf16_round(fma(re, c, -(im * s)));
-                    yl[2*p + 1] = ds4_bf16_round(fma(im, c, re * s));
-                }
-            }
+        // Packed activation loads also permit scalar-aligned tensor views.
+        const float4 y0 = float4(((device const packed_float4 *)yb)[0]);
+        const float4 y1 = float4(((device const packed_float4 *)yb)[1]);
+        FOR_UNROLL (short i = 0; i < 4; ++i) {
+            yl[i] = y0[i];
+            yl[i + 4] = y1[i];
         }
 
         for (short row = 0; row < NR0; row++) {
             device const int8_t * qs = ax[row][ib].qs + il*NQ;
 
             float sumq = 0.f;
+            // Preserve the reference eight-term loop. Pairing quants as
+            // char2 changes Metal fast-math code generation and rounding;
+            // small projection errors can amplify through recurrent decode.
+            // The full GEMV oracle pins this arithmetic, not just reduction.
             FOR_UNROLL (short i = 0; i < NQ; ++i) {
                 sumq += qs[i] * yl[i];
             }

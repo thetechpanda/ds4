@@ -70,6 +70,10 @@ def check_shader_mapping(metal):
     down_half = down_half.split('#undef QWEN4_MOE_MM_DOWN_F16_INSTANCE', 1)[0]
     assert 'kernel_qwen4_moe_mm_down<NT_, half, 64>(' in down_half
     assert re.findall(r'QWEN4_MOE_MM_DOWN_F16_INSTANCE\((\d+)\)', down_half) == ['1', '2', '4', '8']
+    for entry in ('mid', 'mid_f16'):
+        assert f'kernel_qwen4_moe_mm_{entry}<4, 32>(' in metal
+    for scalar in ('float', 'half'):
+        assert f'kernel_qwen4_moe_mm_down<4, {scalar}, 32>(' in metal
 
 
 def check_scanner_negative_controls(metal):
@@ -101,7 +105,7 @@ def check_scanner_negative_controls(metal):
         body = extract(metal, marker)
         reject(body, body.replace('lists, counts, x', 'counts, lists, x', 1), f'{marker}: swapped buffers')
         reject(body, body.replace('Cs, tgpig, tid', 'Cs, uint3(0), tid', 1), f'{marker}: lost grid index')
-        reject(body, body.replace(f'<NT, {scalar}, {shadow_enabled}, KS>', '<NT, float, true, KS>', 1),
+        reject(body, body.replace(f'<NT, {scalar}, {shadow_enabled}, KS>', '<NT, float, true, 64>', 1),
                f'{marker}: wrong template arguments')
         wrong_shadow = 'mid_shadow' if shadow == 'nullptr' else 'nullptr'
         reject(body, body.replace(f'mid, {shadow}, Ag', f'mid, {wrong_shadow}, Ag', 1),
