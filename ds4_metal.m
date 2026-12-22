@@ -45844,7 +45844,9 @@ int ds4_gpu_routed_moe_batch_tensor(
             !use_iq2_batch_selected_addr &&
             n_tokens >= 32u &&
             ds4_gpu_mul_mm_id_map0_name(n_expert) != NULL;
-        bool mm_id_mpp_active = false;
+        /* The non-packed MPP kernels stage two A tiles plus two B tiles and
+         * need 12 KiB of threadgroup memory. */
+        bool mm_id_mpp_needs_12k = false;
         /* Reuse half activations across gate/up and all output tiles. V4.1
          * admits 512 MiB for 8k tiles; other shapes retain the 256 MiB limit. */
         const uint64_t packed_rows = (uint64_t)n_tokens * n_expert;
@@ -46085,6 +46087,9 @@ int ds4_gpu_routed_moe_batch_tensor(
                 if (mpp) {
                     if (mpp_mask & 1) gate_mm_pipeline = mpp;
                     if (mpp_mask & 2) up_mm_pipeline = mpp;
+                    if ((mpp_mask & 3) != 0 && !use_mm_id_pair_swiglu) {
+                        mm_id_mpp_needs_12k = true;
+                    }
                 }
             }
             /* MXFP4 routed experts on the TensorOps pipeline (M5 nax units):
@@ -46100,6 +46105,9 @@ int ds4_gpu_routed_moe_batch_tensor(
                 if (mpp) {
                     if (mpp_mask & 1) gate_mm_pipeline = mpp;
                     if (mpp_mask & 2) up_mm_pipeline = mpp;
+                    if ((mpp_mask & 3) != 0 && !use_mm_id_pair_swiglu) {
+                        mm_id_mpp_needs_12k = true;
+                    }
                 }
             }
             /* Q4_K routed gate/up on the TensorOps pipeline: same operand
@@ -46114,7 +46122,9 @@ int ds4_gpu_routed_moe_batch_tensor(
                 if (mpp) {
                     if (mpp_mask & 1) gate_mm_pipeline = mpp;
                     if (mpp_mask & 2) up_mm_pipeline = mpp;
-                    mm_id_mpp_active = true;
+                    if ((mpp_mask & 3) != 0 && !use_mm_id_pair_swiglu) {
+                        mm_id_mpp_needs_12k = true;
+                    }
                 }
             }
             if ((mpp_mask & 4) && mxfp4_mpp && request_mid_f16 &&
@@ -46123,6 +46133,7 @@ int ds4_gpu_routed_moe_batch_tensor(
                     ds4_gpu_get_mul_mm_id_pipeline("kernel_mul_mm_id_mxfp4_f16_mpp", false);
                 if (mpp) {
                     down_mm_pipeline = mpp;
+                    mm_id_mpp_needs_12k = true;
                 }
             }
             if ((mpp_mask & 4) && q4_k_mpp && request_mid_f16 &&
@@ -46131,7 +46142,7 @@ int ds4_gpu_routed_moe_batch_tensor(
                     ds4_gpu_get_mul_mm_id_pipeline("kernel_mul_mm_id_q4_K_f16_dbuf_mpp", false);
                 if (mpp) {
                     down_mm_pipeline = mpp;
-                    mm_id_mpp_active = true;
+                    mm_id_mpp_needs_12k = true;
                 }
             }
             if ((mpp_mask & 4) && request_mid_f16 &&
@@ -46142,6 +46153,7 @@ int ds4_gpu_routed_moe_batch_tensor(
                         "kernel_mul_mm_id_iq2_xxs_f16_mpp", false);
                 if (mpp) {
                     down_mm_pipeline = mpp;
+                    mm_id_mpp_needs_12k = true;
                 }
             }
             if (use_packed_mpp) {
@@ -46153,7 +46165,7 @@ int ds4_gpu_routed_moe_batch_tensor(
                         "kernel_mul_mm_id_mxfp4_mpp_packed" : packed_m32n128 ?
                         "kernel_mul_mm_id_q2_K_mpp_packed_m32n128" : "kernel_mul_mm_id_q2_K_mpp_packed");
             }
-            if (use_packed_mpp) mm_id_mpp_active = false;
+            if (use_packed_mpp) mm_id_mpp_needs_12k = false;
             if (use_mm_id_pair_swiglu) {
                 /* Exact half-domain block scaling for the resident MXFP4 pair
                  * tile: E8M0 is a power of two and every E2M1 magnitude is
@@ -46206,6 +46218,7 @@ int ds4_gpu_routed_moe_batch_tensor(
                                         "kernel_mul_mm_id_iq2_xxs_cached_f16") :
                                   "kernel_mul_mm_id_iq2_xxs_cached_f32", false);
             if (!gate_mm_pipeline || !down_mm_pipeline) return 0;
+            if (mpp) mm_id_mpp_needs_12k = true;
         }
         if (use_cached_batch) {
             const int had_batch = g_batch_cb != nil;
@@ -46597,7 +46610,7 @@ int ds4_gpu_routed_moe_batch_tensor(
                                                            use_packed_mpp ? 0 : ds4_gpu_tensor_offset(x),
                                                            gatebuf,
                                                            ds4_gpu_tensor_offset(gate),
-                                                           packed_m32n128 ? 16384u : mm_id_mpp_active ? 12288u : 8192u,
+                                                           packed_m32n128 ? 16384u : mm_id_mpp_needs_12k ? 12288u : 8192u,
                                                            use_iq2_cached_batch ? stream_resources : NULL,
                                                            stream_resource_count, 0, stream_overflow_gate,
                                                            packed_m32n128 ? 32u : 64u);
@@ -46613,7 +46626,7 @@ int ds4_gpu_routed_moe_batch_tensor(
                                                    use_packed_mpp ? 0 : ds4_gpu_tensor_offset(x),
                                                    upbuf,
                                                    ds4_gpu_tensor_offset(up),
-                                                   packed_m32n128 ? 16384u : mm_id_mpp_active ? 12288u : 8192u,
+                                                   packed_m32n128 ? 16384u : mm_id_mpp_needs_12k ? 12288u : 8192u,
                                                    use_iq2_cached_batch ? stream_resources : NULL,
                                                    stream_resource_count, 1, stream_overflow_up,
                                                    packed_m32n128 ? 32u : 64u);
@@ -46922,7 +46935,7 @@ int ds4_gpu_routed_moe_batch_tensor(
                                                        use_packed_mpp ? 0 : ds4_gpu_tensor_offset(mid),
                                                        down_dst,
                                                        down_dst_off,
-                                                       packed_m32n128 ? 16384u : mm_id_mpp_active ? 12288u : 8192u,
+                                                       packed_m32n128 ? 16384u : mm_id_mpp_needs_12k ? 12288u : 8192u,
                                                        use_iq2_cached_batch ? stream_resources : NULL,
                                                        stream_resource_count, 2, stream_overflow_down,
                                                        packed_m32n128 ? 32u : 64u);
