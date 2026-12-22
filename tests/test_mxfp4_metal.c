@@ -2,6 +2,7 @@
 
 #include "ds4_gpu.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -81,6 +82,12 @@ static void fill_matrix(block_mxfp4 *matrix, uint32_t salt) {
     }
 }
 
+static int finite_f32_bits(float value) {
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    return (bits & 0x7f800000u) != 0x7f800000u;
+}
+
 static int compare_values(const char *name, const float *actual,
                           const float *expected, uint64_t count,
                           float tolerance) {
@@ -88,7 +95,7 @@ static int compare_values(const char *name, const float *actual,
     double sum_sq = 0.0;
     uint64_t max_index = 0;
     for (uint64_t i = 0; i < count; i++) {
-        if (!isfinite(actual[i]) || !isfinite(expected[i])) {
+        if (!finite_f32_bits(actual[i]) || !finite_f32_bits(expected[i])) {
             fprintf(stderr, "MXFP4 Metal %s non-finite value at %llu\n",
                     name, (unsigned long long)i);
             return 0;
@@ -107,6 +114,111 @@ static int compare_values(const char *name, const float *actual,
     return max_abs <= tolerance;
 }
 
+static int check_m5_router_nonfinite(ds4_gpu_tensor *logits,
+                                     ds4_gpu_tensor *ids,
+                                     ds4_gpu_tensor *weights,
+                                     void *model, uint64_t bias_offset,
+                                     uint64_t size) {
+    static const int32_t mixed_order[] = {5, 1, 3, 0};
+    static const int32_t tied_order[] = {0, 1, 2, 3};
+    static const float mixed_weights[] = {1.0f, 0.5f, 0.0f, 0.0f};
+    static const float uniform_weights[] = {0.375f, 0.375f, 0.375f, 0.375f};
+    float input[512];
+    int32_t selected[4];
+    float routed[4];
+    float *bias = (float *)((uint8_t *)model + bias_offset);
+    const uint32_t pos_inf_bits = 0x7f800000u;
+    const uint32_t neg_inf_bits = 0xff800000u;
+    float pos_inf;
+    float neg_inf;
+    memcpy(&pos_inf, &pos_inf_bits, sizeof(pos_inf));
+    memcpy(&neg_inf, &neg_inf_bits, sizeof(neg_inf));
+    for (uint32_t e = 0; e < 512u; e++) bias[e] = 0.0f;
+
+    /* Positive infinity has unit sigmoid mass, negative infinity has zero
+     * mass, and selected NaNs must not poison the other finite route weights.
+     * The tied NaNs also exercise stable expert-index ordering. */
+    uint32_t nan_bits = 0x7fc00001u;
+    float qnan;
+    memcpy(&qnan, &nan_bits, sizeof(qnan));
+    for (uint32_t e = 0; e < 512u; e++) input[e] = qnan;
+    input[5] = pos_inf;
+    input[1] = 0.0f;
+    input[3] = neg_inf;
+    if (!ds4_gpu_tensor_write(logits, 0, input, sizeof(input)) ||
+        !ds4_gpu_m5_moe_router_tensor(ids, weights, logits, model, size,
+                                     bias_offset, 1, 512, 4, true, 1.5f) ||
+        !ds4_gpu_tensor_read(ids, 0, selected, sizeof(selected)) ||
+        !ds4_gpu_tensor_read(weights, 0, routed, sizeof(routed))) return 0;
+    if (memcmp(selected, mixed_order, sizeof(mixed_order)) != 0 ||
+        !compare_values("M5 router mixed non-finite", routed,
+                        mixed_weights, 4, 1e-6f)) {
+        fprintf(stderr, "MXFP4 Metal mixed non-finite router mismatch\n");
+        return 0;
+    }
+
+    /* A completely -infinite row has no finite log weight. Use a deterministic
+     * uniform fallback instead of evaluating exp(-inf - -inf). */
+    for (uint32_t e = 0; e < 512u; e++) input[e] = neg_inf;
+    if (!ds4_gpu_tensor_write(logits, 0, input, sizeof(input)) ||
+        !ds4_gpu_m5_moe_router_tensor(ids, weights, logits, model, size,
+                                     bias_offset, 1, 512, 4, true, 1.5f) ||
+        !ds4_gpu_tensor_read(ids, 0, selected, sizeof(selected)) ||
+        !ds4_gpu_tensor_read(weights, 0, routed, sizeof(routed))) return 0;
+    if (memcmp(selected, tied_order, sizeof(tied_order)) != 0 ||
+        !compare_values("M5 router all -inf", routed,
+                        uniform_weights, 4, 1e-6f)) {
+        fprintf(stderr, "MXFP4 Metal all -infinite router mismatch\n");
+        return 0;
+    }
+
+    /* All-NaN scores still select valid expert indices and get finite fallback
+     * weights, rather than letting NaNs reach the routed expert accumulation. */
+    for (uint32_t e = 0; e < 512u; e++) input[e] = qnan;
+    if (!ds4_gpu_tensor_write(logits, 0, input, sizeof(input)) ||
+        !ds4_gpu_m5_moe_router_tensor(ids, weights, logits, model, size,
+                                     bias_offset, 1, 512, 4, true, 1.5f) ||
+        !ds4_gpu_tensor_read(ids, 0, selected, sizeof(selected)) ||
+        !ds4_gpu_tensor_read(weights, 0, routed, sizeof(routed))) return 0;
+    if (memcmp(selected, tied_order, sizeof(tied_order)) != 0 ||
+        !compare_values("M5 router all NaN", routed,
+                        uniform_weights, 4, 1e-6f)) {
+        fprintf(stderr, "MXFP4 Metal all-NaN router mismatch\n");
+        return 0;
+    }
+    return 1;
+}
+
+static int check_m5_moe(ds4_gpu_tensor *x, ds4_gpu_tensor *ids, ds4_gpu_tensor *weights,
+                        const void *model, uint64_t size, uint64_t bias_offset) {
+    float v[512] = { -1000.0f, 0.0f, 16.0f, 688.0f, 720.0f, FLT_MAX };
+    const float expected[] = { 0, 0, 148.48657f, 256, 256, 256 };
+    if (!ds4_gpu_tensor_write(x, 0, v, sizeof(expected)) ||
+        !ds4_gpu_m5_sqrelu_tensor(x, 6, 16.0f) ||
+        !ds4_gpu_tensor_read(x, 0, v, sizeof(expected)) ||
+        !compare_values("M5 squared ReLU", v, expected, 6, 1e-4f)) return 0;
+
+    /* The bias is -FLT_MAX. Three finite scores tie. The others overflow to -inf. */
+    for (int i = 0; i < 512; i++) v[i] = -FLT_MAX;
+    v[31] = 0.0f;
+    v[32] = v[511] = 100.0f;
+    int32_t selected[10];
+    const int32_t order[] = {31, 32, 511, 0, 1, 2, 3, 4, 5, 6};
+    const float normalized[] = {0.632f, 1.264f, 1.264f, 0, 0, 0, 0, 0, 0, 0};
+    if (!ds4_gpu_tensor_write(x, 0, v, sizeof(v)) ||
+        !ds4_gpu_m5_moe_router_tensor(ids, weights, x, model, size, bias_offset,
+                                     1, 512, 10, true, 3.16f) ||
+        !ds4_gpu_tensor_read(ids, 0, selected, sizeof(selected)) ||
+        !ds4_gpu_tensor_read(weights, 0, v, sizeof(normalized))) return 0;
+    if (memcmp(selected, order, sizeof(order))) {
+        fprintf(stderr, "M5 router selected the wrong experts on tied negative scores\n");
+        return 0;
+    }
+    if (!compare_values("M5 router", v, normalized, 10, 1e-6f)) return 0;
+    return check_m5_router_nonfinite(x, ids, weights, (void *)model,
+                                     bias_offset, size);
+}
+
 int main(void) {
     const uint64_t page = (uint64_t)getpagesize();
     const uint64_t row_bytes =
@@ -116,7 +228,8 @@ int main(void) {
     const uint64_t gate_offset = 0;
     const uint64_t up_offset = align_up(tensor_bytes, page);
     const uint64_t down_offset = align_up(up_offset + tensor_bytes, page);
-    const uint64_t model_size = align_up(down_offset + tensor_bytes, page);
+    const uint64_t bias_offset = align_up(down_offset + tensor_bytes, page);
+    const uint64_t model_size = align_up(bias_offset + 512 * sizeof(float), page);
     void *model = NULL;
     if (posix_memalign(&model, (size_t)page, (size_t)model_size) != 0) {
         fprintf(stderr, "MXFP4 Metal test model allocation failed\n");
@@ -126,6 +239,8 @@ int main(void) {
     fill_matrix((block_mxfp4 *)((uint8_t *)model + gate_offset), 1u);
     fill_matrix((block_mxfp4 *)((uint8_t *)model + up_offset), 5u);
     fill_matrix((block_mxfp4 *)((uint8_t *)model + down_offset), 9u);
+    float *bias = (float *)((uint8_t *)model + bias_offset);
+    for (int i = 0; i < 512; i++) bias[i] = -FLT_MAX;
 
     float x[DIM];
     int32_t selected[N_EXPERT] = { 0, 2, 3, 5, 6, 7 };
@@ -243,6 +358,7 @@ int main(void) {
     ds4_gpu_tensor *out_tensor = ds4_gpu_tensor_alloc(DIM * sizeof(float));
     ok = ok && x_tensor && selected_tensor && weights_tensor && gate_tensor &&
          up_tensor && mid_tensor && experts_tensor && out_tensor;
+    ok = ok && check_m5_moe(mid_tensor, gate_tensor, up_tensor, model, model_size, bias_offset);
     ok = ok && ds4_gpu_tensor_write(x_tensor, 0, x, sizeof(x));
     ok = ok && ds4_gpu_tensor_write(
         selected_tensor, 0, selected, sizeof(selected));
