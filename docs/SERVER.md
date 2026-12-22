@@ -106,7 +106,12 @@ separate encoder, pass the matching `--vision FILE` as described in the
 OpenAI chat and Responses accept inline PNG/JPEG data URIs. Anthropic accepts
 base64 image sources. Remote URLs and server-side file paths are rejected.
 Image blocks preserve their order in the request. The limit is 16 images and
-a 64 MiB HTTP body.
+a 64 MiB HTTP body. Requests over that limit fail by default; agent loops
+that accumulate a screenshot per tool round can instead set the environment
+variable `DS4_VISION_KEEP_IMAGES=N` (1 <= N <= 1024) to opt into
+auto-reduction: the server keeps the last N images of the history and serves
+the request, replacing each dropped image sentinel in the transcript with a
+fixed text note.
 
 ## Disk KV cache
 
