@@ -594,6 +594,127 @@ static void test_m5_sparse_up(void) {
     munmap(model, 2 * BYTES);
 }
 
+/* Match the resident Nano expert projection shapes. The hot expert has
+ * 67 or 131 routes (full 64-route tiles and a three-route tail). The
+ * remaining experts have about 19 or 38 routes, covering N24 and N48.
+ * Compare both direct kernel variants to staged weights before reduction. */
+static void test_m5_prefill_expert_direct(void) {
+    enum { LD = 768, FE = 4096, NE = 32, K = 10 };
+    assert(ds4_gpu_init());
+    if (!ds4_gpu_device_is_m5_apple_silicon()) {
+        ds4_gpu_cleanup();
+        return;
+    }
+    const char *flags[] = {"DS4_M5_EXPERT_R64", "DS4_M5_PP_EXPERT_TILES",
+                           "DS4_M5_PP_EXPERT_MXFP4_DIRECT", "DS4_M5_PP_EXPERT_ROUTE_WIDTHS"};
+    char *saved[4];
+    for (unsigned i = 0; i < 4; i++) {
+        const char *previous = getenv(flags[i]);
+        saved[i] = previous ? strdup(previous) : NULL;
+        assert(!previous || saved[i]);
+    }
+    assert(setenv(flags[0], "1", 1) == 0);
+
+    const size_t bytes = (size_t)NE * FE * (LD / 32u) * 17u;
+    uint8_t *model = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    assert(model != MAP_FAILED);
+    uint32_t rng = 1;
+    for (size_t off = 0; off < bytes; off += 17) {
+        model[off] = 118u + off % 5u;
+        for (unsigned j = 1; j < 17; j++) {
+            rng = rng * 1664525u + 1013904223u;
+            model[off + j] = (uint8_t)(rng >> 24);
+        }
+    }
+    assert(ds4_gpu_set_model_map(model, bytes));
+    const int lengths[] = {67, 131};
+    for (unsigned length = 0; length < 2; length++) {
+        const int T = lengths[length];
+        ds4_gpu_tensor *ids = ds4_gpu_tensor_alloc(T * K * sizeof(int32_t));
+        ds4_gpu_tensor *lists = ds4_gpu_tensor_alloc(NE * T * sizeof(int32_t));
+        ds4_gpu_tensor *counts = ds4_gpu_tensor_alloc(NE * sizeof(int32_t));
+        assert(ids && lists && counts);
+        int32_t route_ids[T * K];
+        for (int t = 0; t < T; t++) {
+            route_ids[t * K] = 0;
+            for (int k = 1; k < K; k++)
+                route_ids[t * K + k] = 1 + (t * 7 + k - 1) % (NE - 1);
+        }
+        assert(ds4_gpu_tensor_write(ids, 0, route_ids, sizeof(route_ids)));
+        assert(ds4_gpu_begin_commands());
+        assert(ds4_gpu_qwen4_moe_build_lists_tensor(lists, counts, ids, T, K, NE, T));
+        assert(ds4_gpu_end_commands());
+        const int32_t *route_counts = ds4_gpu_tensor_contents(counts);
+        assert(route_counts && route_counts[0] == T);
+        unsigned extra_width = 0;
+        int total = 0;
+        for (int e = 0; e < NE; e++) {
+            const int n = route_counts[e] % 64;
+            total += route_counts[e];
+            extra_width += length == 0 ? n > 16 && n <= 24 : n > 32 && n <= 48;
+        }
+        assert(total == T * K && extra_width > 0);
+
+        for (int up = 1; up >= 0; up--) {
+            const uint32_t cols = up ? LD : FE, rows = up ? FE : LD;
+            const uint64_t inputs = (uint64_t)(up ? T : T * K) * cols;
+            const uint64_t outputs = (uint64_t)T * K * rows;
+            ds4_gpu_tensor *x = m5_alloc_f32(inputs);
+            ds4_gpu_tensor *ref = m5_alloc_f32(outputs);
+            ds4_gpu_tensor *out = m5_alloc_f32(outputs);
+            assert(x && ref && out);
+            float *values = ds4_gpu_tensor_contents(x);
+            assert(values);
+            for (uint64_t i = 0; i < inputs; i++)
+                values[i] = (float)((int)(i * 31u % 101u) - 50) / 50.0f;
+
+            const char *tiles[] = {"2", "4"};
+            for (unsigned i = 0; i < 2; i++) {
+                assert(setenv(flags[1], tiles[i], 1) == 0);
+                assert(setenv(flags[2], "0", 1) == 0);
+                assert(setenv(flags[3], "0", 1) == 0);
+                assert(ds4_gpu_tensor_fill_f32(ref, 123456.0f, outputs));
+                assert(ds4_gpu_begin_commands());
+                assert(ds4_gpu_m5_expert_mm_tensor(ref, x, lists, counts, ids, NULL,
+                        model, bytes, 0, DS4_TENSOR_MXFP4, NE, NE, T, K, cols, rows, up, up ? 16.0f : 0));
+                assert(ds4_gpu_end_commands());
+                assert(setenv(flags[2], "1", 1) == 0);
+                const float *want = ds4_gpu_tensor_contents(ref);
+                assert(want);
+                for (uint64_t j = 0; j < outputs; j++) {
+                    uint32_t bits;
+                    memcpy(&bits, want + j, sizeof(bits));
+                    assert((bits & 0x7f800000u) != 0x7f800000u);
+                }
+                for (unsigned mode = 0; mode < 2; mode++) {
+                    /* Explicit opt-out, then the default N24/N48 path. */
+                    assert(mode ? unsetenv(flags[3]) == 0 : setenv(flags[3], "0", 1) == 0);
+                    assert(ds4_gpu_tensor_fill_f32(out, -654321.0f, outputs));
+                    assert(ds4_gpu_begin_commands());
+                    assert(ds4_gpu_m5_expert_mm_tensor(out, x, lists, counts, ids, NULL,
+                            model, bytes, 0, DS4_TENSOR_MXFP4, NE, NE, T, K, cols, rows, up, up ? 16.0f : 0));
+                    assert(ds4_gpu_end_commands());
+                    const float *got = ds4_gpu_tensor_contents(out);
+                    assert(got && !memcmp(want, got, outputs * sizeof(float)));
+                }
+            }
+            ds4_gpu_tensor_free(out);
+            ds4_gpu_tensor_free(ref);
+            ds4_gpu_tensor_free(x);
+        }
+        ds4_gpu_tensor_free(counts);
+        ds4_gpu_tensor_free(lists);
+        ds4_gpu_tensor_free(ids);
+    }
+
+    ds4_gpu_cleanup();
+    munmap(model, bytes);
+    for (unsigned i = 0; i < 4; i++) {
+        assert(saved[i] ? setenv(flags[i], saved[i], 1) == 0 : unsetenv(flags[i]) == 0);
+        free(saved[i]);
+    }
+}
+
 static void test_glm_mixed_ssd_prefill(void) {
     const char *flag = "DS4_METAL_DISABLE_GLM_MIXED_PREFILL";
     const char *previous = getenv(flag);
@@ -995,6 +1116,7 @@ int main(void) {
     test_glm_mtp_boundary();
 #ifdef __APPLE__
     test_m5_sparse_up();
+    test_m5_prefill_expert_direct();
     test_glm_mixed_ssd_prefill();
 #endif
     test_glm_spec_rollback();

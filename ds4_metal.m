@@ -55152,6 +55152,8 @@ enum {
     M5_K_MOE_DOWN_MXFP4,
     M5_K_MUL_MV_F32_TOK,
     M5_K_EXPERT_MM64,
+    M5_K_EXPERT_MXFP4_DIRECT64,
+    M5_K_EXPERT_MXFP4_DIRECT64_WIDTHS,
     M5_K_EXPERT_MXFP4_ROUTE_PAIR,
     M5_K_ATTN_QUAD,
     M5_K_ATTN_QUAD_F16,
@@ -55215,6 +55217,8 @@ static const char *const m5_kernel_names[M5_K_COUNT] = {
     "kernel_m5_moe_down_accum_mxfp4",
     "kernel_m5_mul_mv_f32_4_tok",
     "kernel_m5_expert_mm64",
+    "kernel_m5_expert_mxfp4_direct64",
+    "kernel_m5_expert_mxfp4_direct64_widths",
     "kernel_m5_expert_mxfp4_route_pair",
     "kernel_m5_attn_quad",
     "kernel_m5_attn_quad_f16",
@@ -55755,7 +55759,15 @@ int ds4_gpu_m5_expert_mm_tensor(
     const uint32_t stride = qwen4_expert_row_bytes(type, cols);
     const uint64_t bytes = (uint64_t)n_weights * rows * stride;
     const uint64_t pairs = (uint64_t)tokens * top_k;
-    const uint32_t tiles = tokens >= 2048 ? 4u : tokens >= 512 ? 2u : 1u;
+    uint32_t tiles = tokens >= 2048 ? 4u : tokens >= 512 ? 2u : 1u;
+    if (!pool && tokens >= 64u) {
+        const char *tile_env = getenv("DS4_M5_PP_EXPERT_TILES");
+        if (tile_env && *tile_env) {
+            char *end = NULL;
+            const unsigned long value = strtoul(tile_env, &end, 10);
+            if (end && !*end && value >= 1u && value <= 16u) tiles = (uint32_t)value;
+        }
+    }
     /* Small resident batches contain far fewer routes than model experts.
      * Dispatch by route; the first list entry owns the expert's tile. */
     const bool pair_grid = !pool && pairs < ne;
@@ -55782,6 +55794,16 @@ int ds4_gpu_m5_expert_mm_tensor(
                            MTLSizeMake(rows / 8u, grid_experts, 1), MTLSizeMake(32, 4, 1));
     static int r64 = -1;
     if (r64 < 0) r64 = !(getenv("DS4_M5_EXPERT_R64") && getenv("DS4_M5_EXPERT_R64")[0] == '0');
+    const char *direct_env = getenv("DS4_M5_PP_EXPERT_MXFP4_DIRECT");
+    if (!pool && tokens >= 64u && type == 39u && r64 && rows % 64u == 0 &&
+        ds4_gpu_device_is_m5_apple_silicon() && (!direct_env || strcmp(direct_env, "0") != 0) &&
+        ((cols == 768u && rows == 4096u) || (cols == 4096u && rows == 768u))) {
+        const char *widths = getenv("DS4_M5_PP_EXPERT_ROUTE_WIDTHS");
+        const int kernel = !widths || strcmp(widths, "0") != 0 ?
+            M5_K_EXPERT_MXFP4_DIRECT64_WIDTHS : M5_K_EXPERT_MXFP4_DIRECT64;
+        return m5_dispatch(kernel, &args, sizeof(args), b, 6,
+                           MTLSizeMake(rows / 64u, grid_experts, tiles), MTLSizeMake(256, 1, 1));
+    }
     if (r64 && rows % 64u == 0)
         return m5_dispatch(M5_K_EXPERT_MM64, &args, sizeof(args), b, 6,
                            MTLSizeMake(rows / 64u, grid_experts, tiles), MTLSizeMake(256, 1, 1));
