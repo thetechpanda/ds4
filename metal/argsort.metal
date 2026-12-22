@@ -320,9 +320,6 @@ kernel void kernel_argsort_merge_f32_i32(
 template [[host_name("kernel_argsort_merge_f32_i32_desc")]] kernel argsort_merge_t kernel_argsort_merge_f32_i32<DS4_SORT_ORDER_DESC>;
 template [[host_name("kernel_argsort_merge_f32_i32_desc_causal")]] kernel argsort_merge_t kernel_argsort_merge_f32_i32<DS4_SORT_ORDER_DESC, true>;
 template [[host_name("kernel_argsort_merge_f32_i32_desc_causal_prefix")]] kernel argsort_merge_t kernel_argsort_merge_f32_i32<DS4_SORT_ORDER_DESC, true, true>;
-// The decode merge (one row, k = 512) keeps only the ordered top 512 of every merged pair: the same comparisons and
-// tie order on NaN-free rows.
-template [[host_name("kernel_argsort_merge_f32_i32_desc_prefix")]] kernel argsort_merge_t kernel_argsort_merge_f32_i32<DS4_SORT_ORDER_DESC, false, true>;
 
 // The same merge with both runs and their scores staged in threadgroup memory first (at most 512 threads, 8 KB).
 kernel void kernel_argsort_merge_f32_i32_desc_prefix_staged(
@@ -579,7 +576,6 @@ static inline uint3 ds4_topk_prefix(device atomic_uint *hist, uint parity, uint 
         const uint2 r = ds4_topk_scan(hist + 3u * DS4_TOPK_BINS, 1024u, k, scratch, tid, lane, simd);
         prefix = (prefix << 10) | r.x; k -= r.y; above += r.y;
     }
-    return uint3(prefix, k, above);
 }
 
 kernel void kernel_topk_select_zero(

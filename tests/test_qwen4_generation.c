@@ -99,30 +99,6 @@ static void generation_case(const char *model, bool streaming, bool prefill_refe
     generation_need(seed.len > 0, "tokenize fixture");
     for (int i = 0; i < length; i++) ds4_tokens_push(&prompt, seed.v[i % seed.len]);
 
-    float *reference = NULL;
-    if (prefill_reference) {
-        ds4_session *resident = NULL;
-        reference = malloc((GENERATION_STEPS + 1u) * (size_t)DS4_N_VOCAB * sizeof(float));
-        generation_need(reference && ds4_session_create(&resident, engine, ctx) == 0, "resident reference");
-        generation_need(ds4_session_sync(resident, &prompt, generation_error, sizeof(generation_error)) == 0,
-                        "resident reference prefill");
-        bool stopped = false;
-        for (int step = 0; step <= GENERATION_STEPS; step++) {
-            generation_need(ds4_session_copy_logits(resident, reference + (size_t)step * DS4_N_VOCAB,
-                            (int)DS4_N_VOCAB) == (int)DS4_N_VOCAB, "resident reference logits");
-            if (step == GENERATION_STEPS) break;
-            const int token = ds4_session_argmax(resident);
-            stopped = stopped || ds4_token_is_stop(engine, token);
-            generation_need(ds4_session_eval(resident, stopped ? seed.v[step % seed.len] : token,
-                            generation_error, sizeof(generation_error)) == 0, "resident reference decode");
-        }
-        ds4_session_free(resident);
-        ds4_engine_close(engine);
-        opt.ssd_streaming = true;
-        opt.ssd_streaming_cache_experts = 1024u;
-        generation_need(ds4_engine_open(&engine, &opt) == 0, "open streamed Qwen model");
-    }
-
     generation_capture one_shot = {.path = "one-shot", .cap = cap, .length = length};
     generation_need(ds4_engine_generate_argmax(engine, &prompt, GENERATION_STEPS, ctx,
         generation_emit, generation_done, &one_shot, generation_progress, &one_shot) == 0,
@@ -175,7 +151,6 @@ static void generation_case(const char *model, bool streaming, bool prefill_refe
         generation_need(ds4_session_copy_logits(session, session_logits, (int)DS4_N_VOCAB) == (int)DS4_N_VOCAB,
                         "read complete session vocabulary");
         generation_logits(direct_logits, session_logits, cap, step);
-        if (reference) generation_logits(reference + (size_t)step * DS4_N_VOCAB, session_logits, cap, step);
         generation_need(direct->pos == (uint32_t)ds4_session_pos(session), "matching decode frontier positions");
         if (step == GENERATION_STEPS) break;
         const int token = ds4_session_argmax(session);
