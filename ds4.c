@@ -75744,13 +75744,14 @@ static bool m5_save_latent(const ds4_m5_gpu_graph *g, const char *dir, uint32_t 
 
 /* Only the query and output rows move. Each tile sees all the cached
  * keys and its own absolute starting position, including partial tails. */
-static bool m5_select_keys(ds4_m5_gpu_graph *g, uint32_t il, uint32_t T,
-                           uint32_t pos, uint32_t heads, uint32_t dim) {
+static bool m5_select_keys_from(ds4_m5_gpu_graph *g, uint32_t il, uint32_t T,
+                                uint32_t pos, uint32_t heads, uint32_t dim,
+                                const ds4_gpu_tensor *queries, const ds4_gpu_tensor *weights) {
     const uint32_t k = g_ds4_m5.dsa_top_k;
     uint64_t rows = ds4_gpu_tensor_bytes(g->idx_scores) / sizeof(float) / (pos + T);
     if (rows >= T)
         return ds4_gpu_m5_dsa_select_tensor(g->idx_sel, g->idx_scores,
-                g->idx_qi, g->idx_wi, g->idx_k[il], T, pos, heads, dim, k);
+                queries, weights, g->idx_k[il], T, pos, heads, dim, k);
     if (!rows) return false;
     /* Flash scores 16 rows per wide tile. Keep any 1-7 row tail on its
      * original non-matrix path, which rounds the dot products differently. */
@@ -75764,8 +75765,8 @@ static bool m5_select_keys(ds4_m5_gpu_graph *g, uint32_t il, uint32_t T,
     const uint64_t wb = heads * sizeof(float), sb = k * sizeof(int32_t);
     for (uint32_t first = 0; first < T; first += rows) {
         const uint32_t n = T - first < rows ? T - first : (uint32_t)rows;
-        ds4_gpu_tensor *q = ds4_gpu_tensor_view(g->idx_qi, first * qb, n * qb);
-        ds4_gpu_tensor *w = ds4_gpu_tensor_view(g->idx_wi, first * wb, n * wb);
+        ds4_gpu_tensor *q = ds4_gpu_tensor_view(queries, first * qb, n * qb);
+        ds4_gpu_tensor *w = ds4_gpu_tensor_view(weights, first * wb, n * wb);
         ds4_gpu_tensor *sel = ds4_gpu_tensor_view(g->idx_sel, first * sb, n * sb);
         bool ok = q && w && sel && ds4_gpu_m5_dsa_select_tensor(sel, g->idx_scores,
                 q, w, g->idx_k[il], n, pos + first, heads, dim, k);
@@ -75775,6 +75776,11 @@ static bool m5_select_keys(ds4_m5_gpu_graph *g, uint32_t il, uint32_t T,
         if (!ok) return false;
     }
     return true;
+}
+
+static bool m5_select_keys(ds4_m5_gpu_graph *g, uint32_t il, uint32_t T,
+                           uint32_t pos, uint32_t heads, uint32_t dim) {
+    return m5_select_keys_from(g, il, T, pos, heads, dim, g->idx_qi, g->idx_wi);
 }
 
 #ifdef __APPLE__
@@ -75798,6 +75804,25 @@ static bool m5_graph_batch_mixer_state(ds4_m5_gpu_graph *scratch,
     const uint32_t nh = g_ds4_m5.gdp_num_householder, ck = g_ds4_m5.gdp_conv_kernel;
     const uint32_t Q = DS4_N_HEAD * DS4_N_HEAD_DIM;
     const uint32_t KV = DS4_N_HEAD_KV * DS4_N_HEAD_DIM;
+    const char *dsa_batch = getenv("DS4_M5_BATCH_DSA_PROJECTIONS");
+    const bool packed_dsa = !gdp && g_ds4_m5.dsa_n_head > 0 &&
+                            (!dsa_batch || strcmp(dsa_batch, "0") != 0);
+    if (packed_dsa) {
+        uint32_t total = 0;
+        bool sparse = false;
+        for (int i = 0; i < count; i++) {
+            total += widths[i];
+            sparse = sparse || !m5_index_keys_only(graphs[i]->pos, widths[i]);
+        }
+        if (!m5_graph_dense_mm(scratch->idx_ki_raw, m, l->m5_idx_wk, scratch->normed, total))
+            return false;
+        if (sparse && !(ds4_gpu_m5_layernorm_tensor(scratch->idx_qin, scratch->normed, m->map, m->size,
+                            l->m5_idx_q_norm->abs_offset, l->m5_idx_q_norm_bias->abs_offset,
+                            total, DS4_N_EMBD, 0, 1e-6f) &&
+                        m5_graph_dense_mm(scratch->idx_qi, m, l->m5_idx_wq_b, scratch->idx_qin, total) &&
+                        m5_graph_dense_mm(scratch->idx_wi, m, l->m5_idx_weights, scratch->normed, total)))
+            return false;
+    }
     uint32_t row = 0;
     for (int i = 0; i < count; i++) {
         ds4_m5_gpu_graph *g = graphs[i];
@@ -75849,7 +75874,20 @@ static bool m5_graph_batch_mixer_state(ds4_m5_gpu_graph *scratch,
             ds4_gpu_tensor_free(beta);
         } else if (ok) {
             ok = ds4_gpu_m5_kv_store_tensor(g->kv_k[il], g->kv_v[il], k, v, t, KV, pos) != 0;
-            if (ok && g_ds4_m5.dsa_n_head > 0) {
+            if (ok && packed_dsa) {
+                const uint32_t ih = g_ds4_m5.dsa_n_head, id = g_ds4_m5.dsa_head_dim;
+                ds4_gpu_tensor *ki = m5_batch_rows(scratch->idx_ki_raw, row, t, id);
+                ok = ki && ds4_gpu_m5_layernorm_tensor(g->idx_k[il], ki, m->map, m->size,
+                        l->m5_idx_k_norm->abs_offset, l->m5_idx_k_norm_bias->abs_offset, t, id, pos, 1e-6f);
+                ds4_gpu_tensor_free(ki);
+                if (ok && !m5_index_keys_only(pos, t)) {
+                    ds4_gpu_tensor *qi = m5_batch_rows(scratch->idx_qi, row, t, ih * id);
+                    ds4_gpu_tensor *wi = m5_batch_rows(scratch->idx_wi, row, t, ih);
+                    ok = qi && wi && m5_select_keys_from(g, il, t, pos, ih, id, qi, wi);
+                    ds4_gpu_tensor_free(wi);
+                    ds4_gpu_tensor_free(qi);
+                }
+            } else if (ok && g_ds4_m5.dsa_n_head > 0) {
                 const uint32_t ih = g_ds4_m5.dsa_n_head, id = g_ds4_m5.dsa_head_dim;
                 ds4_gpu_tensor *norm = m5_batch_rows(scratch->normed, row, t, DS4_N_EMBD);
                 ok = norm && m5_graph_dense_mm(g->idx_ki_raw, m, l->m5_idx_wk, norm, t) &&
