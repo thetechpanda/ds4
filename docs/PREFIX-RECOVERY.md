@@ -13,6 +13,8 @@ chat-anchor snapshot behavior.
 
 Both slot routing and execution recognize this snapshot when its token prefix
 matches the incoming prompt and no incoming image starts inside that prefix.
+For text requests, execution first checks for a compatible disk checkpoint
+that covers more tokens than the in-memory snapshot.
 For image requests with disk caching enabled, execution first looks for a
 compatible image-conditioned disk checkpoint. That path reports
 `cache_source: disk-vision` and can reuse the history through earlier images.
