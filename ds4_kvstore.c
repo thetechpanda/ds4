@@ -1225,23 +1225,52 @@ int ds4_kvstore_find_text_prefix(ds4_kvstore *kc, const char *prompt_text,
     if (!prompt_text) return -1;
     const size_t prompt_bytes = strlen(prompt_text);
     kv_cache_refresh(kc);
-    int best = -1;
+    kv_text_candidate *cand = kv_xmalloc((size_t)(kc->len ? kc->len : 1) * sizeof(cand[0]));
+    int n = 0;
     for (int i = 0; i < kc->len; i++) {
         ds4_kvstore_entry *e = &kc->entry[i];
-        if (e->text_bytes > prompt_bytes || e->text_bytes > SIZE_MAX) continue;
+        if (e->text_bytes > prompt_bytes) continue;
         if ((int)e->tokens < kc->opt.min_tokens) continue;
         if (e->model_id != (uint8_t)model_id) continue;
         if ((uint32_t)ctx_size < e->ctx_size) continue;
         if (kc->reject_different_quant && e->quant_bits != (uint8_t)quant_bits) continue;
-        if (best >= 0) {
-            ds4_kvstore_entry *b = &kc->entry[best];
-            if (e->text_bytes < b->text_bytes) continue;
-            if (e->text_bytes == b->text_bytes && e->tokens <= b->tokens) continue;
-        }
-        char sha[41];
-        ds4_kvstore_sha1_bytes_hex(prompt_text, (size_t)e->text_bytes, sha);
-        if (!strcmp(sha, e->sha)) best = i;
+        cand[n++] = (kv_text_candidate){ e->text_bytes, i };
     }
+    qsort(cand, (size_t)n, sizeof(cand[0]), kv_text_candidate_cmp);
+
+    int best = -1;
+    int longest_rejected = -1;
+    sha1_ctx running;
+    sha1_init(&running);
+    uint64_t hashed = 0;
+    char sha[41] = {0};
+    for (int k = 0; k < n; k++) {
+        const ds4_kvstore_entry *e = &kc->entry[cand[k].idx];
+        if (k == 0 || cand[k].bytes != hashed) {
+            sha1_update(&running, prompt_text + hashed, (size_t)(cand[k].bytes - hashed));
+            hashed = cand[k].bytes;
+            sha1_ctx done = running;
+            uint8_t digest[20];
+            sha1_final(&done, digest);
+            hex20(digest, sha);
+        }
+        if (strcmp(sha, e->sha)) {
+            if (longest_rejected < 0 ||
+                e->text_bytes > kc->entry[longest_rejected].text_bytes)
+                longest_rejected = cand[k].idx;
+            continue;
+        }
+        /* Ascending length order: a match is at least as long as best. */
+        if (best >= 0 && e->text_bytes == kc->entry[best].text_bytes &&
+            e->tokens <= kc->entry[best].tokens) continue;
+        best = cand[k].idx;
+    }
+    free(cand);
+    /* Only a rejected entry longer than the winner is worth explaining: it is
+     * the checkpoint the caller expected to hit. */
+    if (longest_rejected >= 0 &&
+        (best < 0 || kc->entry[longest_rejected].text_bytes > kc->entry[best].text_bytes))
+        kv_log_longest_rejected(kc, prompt_text, &kc->entry[longest_rejected]);
     return best;
 }
 
