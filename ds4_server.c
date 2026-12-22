@@ -11836,6 +11836,24 @@ static int kv_cache_chat_anchor_pos(const kv_disk_cache *kc,
     return ds4_kvstore_chat_anchor_pos(kc, prompt, user_token_id, assistant_token_id);
 }
 
+/* Preserve a bounded cold graph snapshot for long client prompts too. */
+static int kv_cache_cold_store_target(const kv_disk_cache *kc,
+                                      const ds4_tokens *prompt,
+                                      int user_token_id,
+                                      int assistant_token_id) {
+    if (!kc->enabled || !prompt ||
+        prompt->len < kc->opt.min_tokens ||
+        kc->opt.cold_max_tokens < kc->opt.min_tokens ||
+        kc->opt.cold_max_tokens <= 0) return 0;
+    const int anchor = kv_cache_chat_anchor_pos(kc, prompt,
+                                               user_token_id, assistant_token_id);
+    if (anchor >= kc->opt.min_tokens && anchor <= kc->opt.cold_max_tokens)
+        return anchor;
+    const int bounded = prompt->len < kc->opt.cold_max_tokens ?
+                        prompt->len : kc->opt.cold_max_tokens;
+    return kv_cache_store_len(kc, bounded);
+}
+
 
 static int kv_cache_continued_store_target(const kv_disk_cache *kc, int live_tokens) {
     return ds4_kvstore_continued_store_target(kc, live_tokens);
@@ -14973,17 +14991,10 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
 
     bool cold_saved = false;
     int cold_store_len = 0;
-    if (!multimodal && cached == 0 &&
-        s->kv.enabled &&
-        prompt_for_sync->len >= s->kv.opt.min_tokens &&
-        s->kv.opt.cold_max_tokens > 0 &&
-        prompt_for_sync->len <= s->kv.opt.cold_max_tokens)
-    {
-        const int anchor = kv_cache_chat_anchor_pos(&s->kv, prompt_for_sync,
-                                                    ds4_token_user(s->engine),
-                                                    ds4_token_assistant(s->engine));
-        cold_store_len = anchor >= s->kv.opt.min_tokens ?
-                         anchor : kv_cache_store_len(&s->kv, prompt_for_sync->len);
+    if (!multimodal && cached == 0 && image_prefix_store_len == 0) {
+        cold_store_len = kv_cache_cold_store_target(&s->kv, prompt_for_sync,
+                                                   ds4_token_user(s->engine),
+                                                   ds4_token_assistant(s->engine));
     }
     int suppressed_continued_last = -1;
     if (cold_store_len >= s->kv.opt.min_tokens) {
