@@ -160,12 +160,13 @@ yields early if all its sessions are unready after the decode coalescing wait.
 An MTP step can accept more than one token. The scheduler still checks for
 prefill at every batch boundary.
 
-Set `DS4_CONCURRENT_PP=1` to admit one prompt at a time. A prompt
-keeps its prefill admission across chunks and releases it when it starts
-generation or exits. Positive values are capped at the number of resident
-slots. Unset settings allow all slots. The limits apply
-with the default, exclusive, and polite schedulers. Resident KV memory
-is sized by `--batched-session` and `--ctx`.
+Set `DS4_CONCURRENT_PP=4` to divide the prefill turn budget among up to four
+ready prompts. The server runs one prompt slice per GPU turn and rotates
+through every ready slot. With six waiting prompts, the fifth and sixth get
+their turns before the first four finish. Setting `DS4_CONCURRENT_PP=1`
+gives each prompt a full slice and still rotates after each slice. The setting
+applies with the default, exclusive, and polite schedulers. Resident KV
+memory is sized by `--batched-session` and `--ctx`.
 
 When prefills contend in either mode, the scheduler divides the turn budget
 among ready requests and rotates through them. With Qwen's prefill chunk set
