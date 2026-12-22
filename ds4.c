@@ -43228,6 +43228,13 @@ static bool ds41_attention_publish(ds41_gpu_graph *g, const ds4_model *m,
     return true;
 }
 
+/* DS4_METAL_V41_INDEX_SCALAR=1 keeps the one-row indexer kernel for decode. */
+static bool ds41_index_scalar(void) {
+    static int v = -1;
+    if (v < 0) v = getenv("DS4_METAL_V41_INDEX_SCALAR") != NULL;
+    return v != 0;
+}
+
 static bool ds41_attention_candidates(ds41_gpu_graph *g, uint32_t il) {
     const uint32_t pos = g->pos, ratio = ds4_layer_compress_ratio(il);
     const uint32_t n_comp = ratio ? (pos + 1u) / ratio : 0u;
@@ -43295,19 +43302,14 @@ static bool ds41_attention_select_published(ds41_gpu_graph *g, const ds4_model *
             !ds41_index_q_rope_quantize(g, il, pos) ||
             !ds41_matmul(g->index_weights, m, l->indexer_proj, g->norm, true)) return false;
 #ifdef __APPLE__
-        /* past layer 20 only its candidate blocks can be selected; the list is built once per mask */
-        if (il > 20u && (n_comp + 7u) / 8u > 2048u &&
-            ds4_gpu_dsv41_indexer_candidates_tensor(g->selected_comp, g->index_scores, g->block_list,
-                g->index_q, g->index_weights, g->index_cache[owner], g->block_mask, n_comp,
-                1.0f / 64.0f, DS4_N_INDEXER_TOP_K, g->block_list_mask == g->block_mask)) {
-            g->block_list_mask = g->block_mask;
-            return true;
-        }
-        if (il > 20 && n_comp > 2048u * 8u && g->score_selected_blocks) {
-            if (!ds4_gpu_dsv41_indexer_score_blocks(g->index_scores, g->index_q, g->index_weights,
-                    g->index_cache[owner], g->block_selected, n_comp, 2048u)) return false;
-        } else if (!ds4_gpu_dsv41_indexer_score_row(g->index_scores, g->index_q, g->index_weights, g->index_cache[owner],
-                                             g->index_bf16_ok ? g->index_bf16[owner] : NULL, n_comp)) return false;
+            /* The one-row kernel re-reads q per compressed row (16 KiB each):
+             * past a few thousand rows the tiled batch kernel, padded to one
+             * token, reads the cache once and is far cheaper. */
+        if (!(n_comp >= 1024u && !ds41_index_scalar() ?
+              ds4_gpu_dsv41_indexer_scores_batch(g->index_scores, g->index_q, g->index_weights,
+                g->index_cache[owner], n_comp, 1, pos, ratio) :
+              ds4_gpu_glm_indexer_score_one_tensor(g->index_scores, g->index_q, g->index_weights,
+                g->index_cache[owner], n_comp, DS4_N_INDEXER_HEAD, 128, 1.0f / 64.0f, false))) return false;
 #else
 #ifndef DS4_ROCM_BUILD
         /* The later reindex layers can skip rejected eight-key blocks.
