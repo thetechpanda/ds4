@@ -53,8 +53,14 @@ static void require_ok(int ok, const char *what) {
     }
 }
 
+static bool finite_f32_bits(float value) {
+    uint32_t bits = 0;
+    memcpy(&bits, &value, sizeof(bits));
+    return (bits & 0x7f800000u) != 0x7f800000u;
+}
+
 static void require_close(const char *what, float actual, float expected, float tolerance) {
-    if (!isfinite(actual) || fabsf(actual - expected) > tolerance) {
+    if (!finite_f32_bits(actual) || fabsf(actual - expected) > tolerance) {
         fprintf(stderr, "%s: got %.9g, expected %.9g (tolerance %.9g)\n",
                 what, actual, expected, tolerance);
         exit(1);
@@ -216,6 +222,27 @@ int main(void) {
                "BF16 prefill output read");
     for (uint32_t i = 0; i < BF16_ROWS * BF16_OUT; i++)
         require_close("BF16 prefill matmul", bf16_actual[i], bf16_expected[i], 2e-4f);
+    /* BF16 tile inputs are F32; values above half's 65504 limit must stay finite. */
+    const float bf16_wide = 1048576.0f;
+    bool wide_input_seen = false;
+    for (uint32_t i = 0; i < BF16_ROWS * BF16_IN; i++) {
+        bf16_input[i] *= bf16_wide;
+        uint32_t bits = 0;
+        memcpy(&bits, &bf16_input[i], sizeof(bits));
+        const uint32_t magnitude = bits & 0x7fffffffu;
+        wide_input_seen |= finite_f32_bits(bf16_input[i]) && magnitude > 0x477fe000u;
+    }
+    require_ok(wide_input_seen, "BF16 wide activation range");
+    require_ok(ds4_gpu_tensor_write(bf16_x, 0, bf16_input, sizeof(bf16_input)),
+               "BF16 wide input write");
+    require_ok(ds4_gpu_glm53_matmul_bf16(
+        bf16_out, model, MODEL_BYTES, BF16_OFFSET,
+        BF16_IN, BF16_OUT, bf16_x, BF16_ROWS), "BF16 wide prefill matmul");
+    require_ok(ds4_gpu_tensor_read(bf16_out, 0, bf16_actual, sizeof(bf16_actual)),
+               "BF16 wide output read");
+    for (uint32_t i = 0; i < BF16_ROWS * BF16_OUT; i++)
+        require_close("BF16 wide prefill matmul", bf16_actual[i],
+                      bf16_expected[i] * bf16_wide, 2e-4f * bf16_wide);
 
 #ifdef DS4_ROCM_BUILD
     test_block_q4_K *q4_weights = (test_block_q4_K *)(model + Q4_OFFSET);

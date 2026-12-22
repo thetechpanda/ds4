@@ -2393,18 +2393,3 @@ kernel void m5_vis_attend(
 typedef decltype(m5_vis_attend<1>) m5_vis_attend_t;
 template [[host_name("kernel_m5_vis_attend")]] kernel m5_vis_attend_t m5_vis_attend<1>;
 template [[host_name("kernel_m5_vis_attend4")]] kernel m5_vis_attend_t m5_vis_attend<4>;
-
-/* The tiles stay in F32. A half cannot hold every activation: the last
- * SwiGLU of the Mistral 5 image encoder goes above 65504. */
-typedef decltype(kernel_mul_mm<
-        float, float4x4, simdgroup_float8x8,
-        float, float2x4, simdgroup_float8x8,
-        glm53_bf16_block16, 1, glm53_dequantize_bf16,
-        float, float4x4, float, float2x4>) m5_mul_mm_bf16_t;
-
-template [[host_name("kernel_m5_mul_mm_bf16_f32")]]
-kernel m5_mul_mm_bf16_t kernel_mul_mm<
-        float, float4x4, simdgroup_float8x8,
-        float, float2x4, simdgroup_float8x8,
-        glm53_bf16_block16, 1, glm53_dequantize_bf16,
-        float, float4x4, float, float2x4>;

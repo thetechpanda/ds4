@@ -74418,14 +74418,9 @@ static bool m5_vis_gpu(const ds4_model *vm, const ds4_mistral5_vision_weights *v
 #endif
     for (uint32_t i = 0; ok && i < vw->n_layers; i++) {
         if (i % batch == 0 && !ds4_gpu_begin_commands()) { ok = false; break; }
-#ifdef __APPLE__
-#define M5_VIS_BF16 ds4_gpu_m5_vision_matmul_bf16
-#else
-#define M5_VIS_BF16 ds4_gpu_glm53_matmul_bf16
-#endif
 #define M5_VIS_MM(dst, src, field) \
-        M5_VIS_BF16(dst, vm->map, vm->size, vw->layer[i].field->abs_offset, \
-                    vw->layer[i].field->dim[0], vw->layer[i].field->dim[1], src, rows)
+        ds4_gpu_glm53_matmul_bf16(dst, vm->map, vm->size, vw->layer[i].field->abs_offset, \
+                                  vw->layer[i].field->dim[0], vw->layer[i].field->dim[1], src, rows)
         ok = ds4_gpu_m5_rmsnorm_tensor(norm, x, vm->map, vm->size,
                     vw->layer[i].attn_norm->abs_offset, rows, vw->dim, 0, vw->norm_eps) &&
              M5_VIS_MM(q, norm, attn_q) && M5_VIS_MM(k, norm, attn_k) && M5_VIS_MM(v, norm, attn_v) &&
@@ -74436,7 +74431,6 @@ static bool m5_vis_gpu(const ds4_model *vm, const ds4_mistral5_vision_weights *v
              M5_VIS_MM(gate, norm, ffn_gate) && M5_VIS_MM(up, norm, ffn_up) &&
              ds4_gpu_swiglu_tensor(gate, gate, up, ff, 0.0f, 1.0f) &&
              M5_VIS_MM(q, gate, ffn_down) && ds4_gpu_add_tensor(x, x, q, n);
-#undef M5_VIS_BF16
 #undef M5_VIS_MM
         if (!ok || i + 1 == vw->n_layers || (i + 1) % batch == 0) {
             if (!ds4_gpu_end_commands()) ok = false;
