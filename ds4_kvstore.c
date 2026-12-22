@@ -755,6 +755,25 @@ bool ds4_kvstore_byte_prefix_match(const char *text, size_t text_len,
            (prefix_len == 0 || memcmp(text, prefix, prefix_len) == 0);
 }
 
+size_t ds4_kvstore_text_suffix_offset(const char *cached_text, const char *prompt_text,
+                                      size_t prefix_bytes, uint8_t ext_flags,
+                                      const ds4_tokens *exact_prefix,
+                                      int eos_token, bool is_qwen) {
+    /* Old Qwen tool-visible keys omitted EOS even when the exact payload had
+     * already committed it. Skip only that duplicated incoming boundary. Keys
+     * and payloads without committed EOS retain their original suffix. */
+    const char *end = "</tool_call>", *eos = "<|im_end|>";
+    if (!is_qwen || !(ext_flags & DS4_KVSTORE_EXT_THINKING_VISIBLE) ||
+        !exact_prefix || exact_prefix->len <= 0 || eos_token < 0 ||
+        exact_prefix->v[exact_prefix->len - 1] != eos_token ||
+        strncmp(prompt_text + prefix_bytes, eos, strlen(eos))) return prefix_bytes;
+    size_t n = prefix_bytes;
+    while (n && isspace((unsigned char)cached_text[n - 1])) n--;
+    if (n >= strlen(end) && !memcmp(cached_text + n - strlen(end), end, strlen(end)))
+        return prefix_bytes + strlen(eos);
+    return prefix_bytes;
+}
+
 /* Match the complete visible turn, including its closing delimiter, so an
  * edited answer that just starts the same cannot hit. Decoding stops BEFORE
  * evaluating EOS, however. In that case the next sync must evaluate it.
@@ -1334,7 +1353,7 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
               ds4_session_save_payload(session, fp, save_err, sizeof(save_err)) == 0;
     const off_t end = ok ? ftello(fp) : -1;
     ok = end >= 0 && (uint64_t)end >= payload_start;
-    const uint64_t payload_bytes = ok ? (uint64_t)end - payload_start : 0;
+    payload_bytes = ok ? (uint64_t)end - payload_start : 0;
     uint64_t file_bytes = 0, required_bytes = 0, trailer_bytes = 0;
     const bool estimate_over = ok && !ds4_kvstore_file_size_fits(
         kc, text_len, payload_bytes, trailer_est_bytes, &file_bytes, &required_bytes);
@@ -1357,7 +1376,7 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
     /* Trailer hooks may have changed size since the estimate. Recheck
      * admission before publication, while all prior files remain intact. */
     if (ok && reason_code == DS4_KVSTORE_REASON_NEAR_TAIL &&
-        !kv_cache_tail_admit(kc, final_file_bytes, final_required_bytes)) {
+        !kv_cache_tail_admit(kc, file_bytes, required_bytes)) {
         saved_errno = ENOSPC;
         ok = false;
     }
@@ -1378,7 +1397,7 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
     }
     const double save_ms = (kv_now_sec() - save_t0) * 1000.0;
     if (!ok) {
-        if (estimate_over || final_over) {
+        if (estimate_over) {
             kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
                     "%s: kv cache skipped tokens=%d reason=%s because %s file size %.2f MiB (%.2f MiB with safety) exceeds budget %.2f MiB save=%.1f ms",
                     kv_log_name(kc),
@@ -1656,8 +1675,12 @@ int ds4_kvstore_try_load_text(ds4_kvstore *kc,
                     offset = ds4_kvstore_visible_suffix_offset(
                         engine, loaded_tokens, prompt_text, offset);
                 }
+                offset = ds4_kvstore_text_suffix_offset(
+                    cached_text, prompt_text, offset, hdr.ext_flags,
+                    loaded_tokens, ds4_token_eos(engine), ds4_engine_is_qwen4(engine));
                 ds4_kvstore_build_prompt_from_exact_prefix_and_text_suffix(
-                    engine, loaded_tokens, prompt_text + offset, effective_prompt);
+                    engine, loaded_tokens, prompt_text + offset,
+                    effective_prompt);
             }
             if (hooks && hooks->load && (hdr.ext_flags & hooks->ext_flag)) {
                 hooks->load(hooks->ud, fp, hooks->load_wanted);
