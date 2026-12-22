@@ -1282,6 +1282,70 @@ bool ds4_kvstore_maybe_store_continued(ds4_kvstore *kc,
     return false;
 }
 
+/* Printable excerpt of a key/prompt window for the divergence log: control
+ * bytes become '.', so a newline or tab shows up as a visible difference. */
+static void kv_excerpt(char *out, size_t out_len, const char *text,
+                       size_t text_len, size_t at) {
+    const size_t before = 24;
+    size_t start = at > before ? at - before : 0;
+    size_t n = 0;
+    for (size_t i = start; i < text_len && n + 1 < out_len; i++) {
+        unsigned char c = (unsigned char)text[i];
+        out[n++] = c < 0x20 || c == 0x7f ? '.' : (char)c;
+    }
+    out[n] = '\0';
+}
+
+/* Diagnostic for a lookup that skipped a longer candidate whose hash did not
+ * match: read that entry's key text and report where it first differs from
+ * the prompt.  This is the one-line answer to "why did my checkpoint not
+ * match after the restart" (issue #1053 asked for exactly this). */
+static void kv_log_longest_rejected(ds4_kvstore *kc, const char *prompt_text,
+                                    const ds4_kvstore_entry *e) {
+    if (!kc->log) return;
+    FILE *fp = fopen(e->path, "rb");
+    if (!fp) return;
+    ds4_kvstore_entry hdr = {0};
+    uint32_t text_bytes = 0;
+    char *text = NULL;
+    if (ds4_kvstore_read_header(fp, &hdr, &text_bytes) && text_bytes > 0 &&
+        text_bytes == e->text_bytes) {
+        text = kv_xmalloc((size_t)text_bytes);
+        if (fread(text, 1, text_bytes, fp) != text_bytes) {
+            free(text);
+            text = NULL;
+        }
+    }
+    fclose(fp);
+    if (!text) return;
+    size_t at = 0;
+    while (at < text_bytes && text[at] == prompt_text[at]) at++;
+    char key_x[72], prompt_x[72];
+    kv_excerpt(key_x, sizeof(key_x), text, text_bytes, at);
+    kv_excerpt(prompt_x, sizeof(prompt_x), prompt_text, strlen(prompt_text), at);
+    kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
+            "%s: kv cache lookup skipped longer entry tokens=%u text=%u key=%s "
+            "reason=key-diverges-at-byte=%zu key_text=\"%s\" prompt_text=\"%s\" file=%s",
+            kv_log_name(kc), e->tokens, e->text_bytes,
+            ds4_kvstore_key_kind(e->ext_flags), at, key_x, prompt_x, e->path);
+    free(text);
+}
+
+typedef struct {
+    uint64_t bytes;
+    int idx;
+} kv_text_candidate;
+
+static int kv_text_candidate_cmp(const void *a, const void *b) {
+    const kv_text_candidate *x = a, *y = b;
+    if (x->bytes != y->bytes) return x->bytes < y->bytes ? -1 : 1;
+    return x->idx - y->idx;
+}
+
+/* Find the entry whose text is the longest prefix of prompt_text (more tokens
+ * on ties, then the earlier entry).  Candidates are hashed in order of text
+ * length with one running SHA-1, finalizing a copy at each length, so the
+ * prompt is read once however many checkpoints the directory holds. */
 int ds4_kvstore_find_text_prefix(ds4_kvstore *kc, const char *prompt_text,
                                  int model_id, int quant_bits, int ctx_size) {
     if (!prompt_text) return -1;
