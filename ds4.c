@@ -75836,27 +75836,26 @@ static bool m5_index_keys_only(uint32_t pos, uint32_t rows) {
 }
 
 /* Research switch scoped to one prefill call, so decode uses its existing kernels. */
-typedef enum { M5_Q8_DEFAULT, M5_Q8_EXACT_ROWS, M5_Q8_TILED } m5_prefill_q8_mode;
+typedef enum { M5_Q8_DEFAULT, M5_Q8_EXACT } m5_prefill_q8_mode;
 static __thread m5_prefill_q8_mode m5_prefill_fixed_q8;
 #define M5_PREFILL_WIDE_ROWS 64u
-#ifdef __APPLE__
+/* Exact-schedule mode replays each member's serial dispatch on its own rows,
+ * so the packed logits are bit-identical to independent serial prefills. */
+static __thread uint32_t m5_exact_widths[M5_SESSION_BATCH_MAX];
+static __thread int m5_exact_n;
 static bool m5_prefill_fixed_requested(void) {
     const char *setting = getenv("DS4_M5_Q8_FIXED_ROWS");
     return setting && strcmp(setting, "1") == 0;
 }
-
-static bool m5_prefill_tile_fits(uint32_t rows, uint32_t cap, uint32_t tile) {
-    return (cap / tile) * tile >= rows;
-}
-
+#ifdef __APPLE__
 static bool m5_prefill_grouped_allowed(void) {
     const char *setting = getenv("DS4_M5_BATCH_GROUPED_MOE");
     return !setting || strcmp(setting, "0") != 0;
 }
 #endif
 
-static bool m5_graph_dense_mm(ds4_gpu_tensor *out, const ds4_model *m, const ds4_tensor *w,
-                              const ds4_gpu_tensor *x, uint32_t T) {
+static bool m5_graph_dense_mm_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_tensor *w,
+                                   const ds4_gpu_tensor *x, uint32_t T) {
     const uint64_t in_dim = w->dim[0];
     const uint64_t out_dim = w->ndim >= 2 ? w->dim[1] : 1u;
     int rc = 0;
@@ -75864,12 +75863,6 @@ static bool m5_graph_dense_mm(ds4_gpu_tensor *out, const ds4_model *m, const ds4
 #if defined(__APPLE__) || defined(DS4_ROCM_BUILD)
     case DS4_TENSOR_Q8_0:
 #ifdef __APPLE__
-        if (m5_prefill_fixed_q8 == M5_Q8_EXACT_ROWS)
-            return ds4_gpu_matmul_q8_0_decode_rows_exact_tensor(out, m->map, m->size,
-                       w->abs_offset, in_dim, out_dim, x, T) != 0;
-        if (m5_prefill_fixed_q8 == M5_Q8_TILED)
-            return ds4_gpu_m5_matmul_q8_0_fixed_tensor(out, m->map, m->size,
-                       w->abs_offset, in_dim, out_dim, x, T) != 0;
         if (T >= 12 && T < 32 &&
             ds4_gpu_m5_matmul_q8_0_padded_tensor(out, m->map, m->size,
                                                  w->abs_offset, in_dim, out_dim, x, T)) {
@@ -75911,6 +75904,44 @@ static bool m5_graph_dense_mm(ds4_gpu_tensor *out, const ds4_model *m, const ds4
         break;
     }
     return rc != 0;
+}
+
+static bool m5_graph_dense_mm(ds4_gpu_tensor *out, const ds4_model *m, const ds4_tensor *w,
+                              const ds4_gpu_tensor *x, uint32_t T) {
+    if (m5_prefill_fixed_q8 == M5_Q8_EXACT) {
+        uint32_t sum = 0;
+        for (int i = 0; i < m5_exact_n; i++) sum += m5_exact_widths[i];
+        /* Calls that cover only part of the packed rows (per-member DSA
+         * projections, the one-row-per-member logits read) keep their own
+         * serial-width dispatch. */
+        if (sum == T) {
+            if (m5_exact_n == 1) {
+                /* A single-member view would shrink the buffer below the
+                 * padded Q8 tile's 32-row guard (ds4_gpu_m5_matmul_q8_0_
+                 * padded_tensor) and silently fall back to the generic kernel,
+                 * breaking bit-exactness against a serial prefill. Pass the
+                 * original full-capacity tensors so the dispatch matches. */
+                return m5_graph_dense_mm_rows(out, m, w, x, T);
+            }
+            const uint64_t in_dim = w->dim[0];
+            const uint64_t out_dim = w->ndim >= 2 ? w->dim[1] : 1u;
+            uint32_t row = 0;
+            for (int i = 0; i < m5_exact_n; i++) {
+                const uint32_t t = m5_exact_widths[i];
+                ds4_gpu_tensor *xo = ds4_gpu_tensor_view(x, (uint64_t)row * in_dim * sizeof(float),
+                                                         (uint64_t)t * in_dim * sizeof(float));
+                ds4_gpu_tensor *oo = ds4_gpu_tensor_view(out, (uint64_t)row * out_dim * sizeof(float),
+                                                         (uint64_t)t * out_dim * sizeof(float));
+                bool ok = xo && oo && m5_graph_dense_mm_rows(oo, m, w, xo, t);
+                if (xo) ds4_gpu_tensor_free(xo);
+                if (oo) ds4_gpu_tensor_free(oo);
+                if (!ok) return false;
+                row += t;
+            }
+            return true;
+        }
+    }
+    return m5_graph_dense_mm_rows(out, m, w, x, T);
 }
 
 /* Decode sections of independent dispatches (see ds4_gpu_m5_concurrent_begin). */
@@ -77808,6 +77839,24 @@ static bool m5_graph_forward_session_batch(ds4_m5_gpu_graph **graphs,
     if (T > g->cap_tokens) return false;
     for (int i = 0; i < count; i++)
         if (!m5_reserve_kv(graphs[i], graphs[i]->pos + widths[i])) return false;
+    if (prefill && m5_prefill_fixed_q8 == M5_Q8_EXACT) {
+        /* Exact-schedule mode replays each member through the single-session
+         * forward at its serial width, so every kernel (dense matmuls, MoE
+         * experts, mixer/GDP state, attention) sees the same row count as an
+         * independent serial prefill. The batched T-wide launches can order
+         * reductions differently and break bit-exactness at small T. */
+        uint32_t row = 0;
+        for (int i = 0; i < count; i++) {
+            m5_exact_widths[0] = widths[i];
+            m5_exact_n = 1;
+            if (!m5_graph_forward_tokens_ex(graphs[i], m, w, tokens + row, widths[i],
+                                            false, logits_out + (size_t)i * DS4_N_VOCAB, NULL))
+                return false;
+            row += widths[i];
+        }
+        m5_exact_n = 0;
+        return true;
+    }
     const uint32_t E = DS4_N_EMBD, V = DS4_N_VOCAB;
     const uint32_t WR = g_ds4_m5.wide_residual_count;
     const float forget = g_ds4_m5.wide_residual_max_forget;
@@ -77874,7 +77923,8 @@ static bool m5_graph_forward_session_batch(ds4_m5_gpu_graph **graphs,
                  ds4_gpu_m5_sqrelu_tensor(g->ffn_h, T * FE, g_ds4_m5.sqrelu_clamp) &&
                  m5_graph_dense_mm(g->u_sh, m, l->ffn_down_shexp, g->ffn_h, T) &&
                  m5_graph_batch_experts(g, m, l->ffn_up_exps, l->ffn_down_exps,
-                                        T, m5_prefill_fixed_q8 != M5_Q8_EXACT_ROWS,
+                                        T, m5_prefill_fixed_q8 == M5_Q8_DEFAULT ||
+                                            m5_exact_widths[0] >= M5_PREFILL_WIDE_ROWS,
 #ifdef __APPLE__
                                         l->m5_up_order
 #else
@@ -77914,7 +77964,19 @@ static bool m5_graph_forward_session_batch(ds4_m5_gpu_graph **graphs,
             row += widths[i];
         }
     }
-    ok = ok && m5_graph_dense_mm(g->batch_logits, m, w->output, g->normed, head_rows);
+    if (ok && m5_prefill_fixed_q8 == M5_Q8_EXACT && head_rows == (uint32_t)count) {
+        /* A serial prefill projects its final row through the single-token
+         * Q8 path; replay that dispatch per member for bit-identical logits. */
+        for (uint32_t i = 0; ok && i < (uint32_t)count; i++) {
+            ds4_gpu_tensor *rx = ds4_gpu_tensor_view(g->normed, (uint64_t)i * E * sizeof(float), (uint64_t)E * sizeof(float));
+            ds4_gpu_tensor *ro = ds4_gpu_tensor_view(g->batch_logits, (uint64_t)i * V * sizeof(float), (uint64_t)V * sizeof(float));
+            ok = rx && ro && m5_graph_dense_mm_rows(ro, m, w->output, rx, 1);
+            if (rx) ds4_gpu_tensor_free(rx);
+            if (ro) ds4_gpu_tensor_free(ro);
+        }
+    } else {
+        ok = ok && m5_graph_dense_mm(g->batch_logits, m, w->output, g->normed, head_rows);
+    }
     if (!ds4_gpu_end_commands()) ok = false;
     if (!ok || !ds4_gpu_tensor_read(g->batch_logits, 0, logits_out,
                                    (uint64_t)head_rows * V * sizeof(float))) return false;
@@ -87256,9 +87318,9 @@ static int ds4_session_sync_internal(ds4_session *s, const ds4_tokens *prompt, c
 #ifdef __APPLE__
             if (!e->tp.active && !e->ssd_streaming && !s->sync_image_count &&
                 !getenv("DS4_M5_CALIBRATE_DIR") && m5_prefill_fixed_requested()) {
-                const uint32_t tile = ds4_gpu_m5_prefill_nax_tile();
-                if (tile && step < M5_PREFILL_WIDE_ROWS) m5_prefill_fixed_q8 = M5_Q8_EXACT_ROWS;
-                else if (tile && m5_prefill_tile_fits(step, cap, tile)) m5_prefill_fixed_q8 = M5_Q8_TILED;
+                m5_prefill_fixed_q8 = M5_Q8_EXACT;
+                m5_exact_widths[0] = step;
+                m5_exact_n = 1;
             }
 #endif
             const bool ok = m5_graph_forward_tokens(&s->m5_graph, &e->model, &e->weights,
@@ -97056,15 +97118,12 @@ int ds4_sessions_prefill_mistral_batch(ds4_prefill_item *items, int count,
     const bool fixed_q8 = m5_prefill_fixed_requested();
     const bool wide = widths[0] >= M5_PREFILL_WIDE_ROWS;
     if (fixed_q8) {
-        /* Different arithmetic policies cannot share the same projection.
-         * Let the caller use scalar sync, without touching any checkpoint. */
-        const uint32_t tile = ds4_gpu_m5_prefill_nax_tile();
-        if (!tile || (wide && !m5_prefill_tile_fits(total, graphs[0]->cap_tokens, tile)))
-            return DS4_PREFILL_BATCH_UNSUPPORTED;
+        /* A mixed wide/short pack would give one member a serial chunk the
+         * other never had, so its arithmetic could not match. Let the caller
+         * use scalar sync, without touching any checkpoint. */
         for (int i = 0; i < count; i++) {
             const uint32_t cap = graphs[i]->cap_tokens;
             if ((widths[i] >= M5_PREFILL_WIDE_ROWS) != wide ||
-                (wide && !m5_prefill_tile_fits(widths[i], cap, tile)) ||
                 widths[i] > cap - starts[i] % cap) return DS4_PREFILL_BATCH_UNSUPPORTED;
         }
     }
@@ -97087,7 +97146,13 @@ int ds4_sessions_prefill_mistral_batch(ds4_prefill_item *items, int count,
         memcpy(tokens + row, items[i].prompt->v + starts[i], (size_t)widths[i] * sizeof(*tokens));
         row += widths[i];
     }
-    m5_prefill_fixed_q8 = !fixed_q8 ? M5_Q8_DEFAULT : (wide ? M5_Q8_TILED : M5_Q8_EXACT_ROWS);
+    if (fixed_q8) {
+        m5_prefill_fixed_q8 = M5_Q8_EXACT;
+        for (int i = 0; i < count; i++) m5_exact_widths[i] = widths[i];
+        m5_exact_n = count;
+    } else {
+        m5_prefill_fixed_q8 = M5_Q8_DEFAULT;
+    }
     bool ok = m5_graph_forward_session_batch(graphs, tokens, widths, count,
                                               &e->model, &e->weights, logits, true);
     m5_prefill_fixed_q8 = M5_Q8_DEFAULT;

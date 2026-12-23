@@ -14582,10 +14582,15 @@ static int server_mistral_prefill_batch_budget(int scheduler_budget, int slot_ca
     return scheduler_budget;
 }
 
+/* Native packing is safe for growth prefills (frontier > 0) as well as initial
+ * ones: m5_graph_forward_session_batch already handles per-member positions,
+ * and batching keeps co-resident sessions lockstep so their first decode is a
+ * shared batched step rather than a per-worker scalar step that lets one
+ * session run ahead and desynchronize the MTP decode trajectory. */
 static bool server_mistral_prefill_initial_candidate(const server *s,
         int frontier, int prompt_len) {
-    return s && s->mistral5_native_prefill && frontier == 0 &&
-           prompt_len > 0 && prompt_len <= SERVER_MISTRAL_PREFILL_SHORT_MAX;
+    (void)frontier;
+    return s && s->mistral5_native_prefill && prompt_len > 0;
 }
 
 /* One bounded turn. Return UNSUPPORTED before registering when scalar sync
@@ -14781,7 +14786,11 @@ static int server_session_sync(server *s, server_slot *slot,
     int common = ds4_session_common_prefix(slot->session, prompt);
     int done = common == live && prompt->len >= live ? live : 0;
     bool called = false;
-    const bool long_scalar = server_mistral_prefill_long_scalar(s, prompt->len - done);
+    /* Growth prefills (done > 0) stay on the batched path so co-resident
+     * sessions advance in lockstep; only fresh long prompts use the scalar
+     * path. */
+    const bool long_scalar = done == 0 &&
+            server_mistral_prefill_long_scalar(s, prompt->len - done);
 
     while (!g_stop_requested && !slot_job_cancelled(slot) &&
            (!called || done < prompt->len)) {

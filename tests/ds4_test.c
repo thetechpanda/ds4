@@ -633,8 +633,72 @@ static void test_m5_prefill_logits(ds4_session *live, ds4_session *reference,
         if (diff > worst) worst = diff;
     }
     fprintf(stderr, "Mistral 5 packed prefill logits pos=%d max_diff=%.6g\n", ds4_session_pos(live), worst);
-    TEST_ASSERT(worst < (quality ? 1e-4f : 2e-3f));
+    /* Exact-schedule prefill replays the serial dispatch per member, so the
+     * logits must be bit-identical, not merely close. */
+    const char *fixed_rows = getenv("DS4_M5_Q8_FIXED_ROWS");
+    if (fixed_rows && !strcmp(fixed_rows, "1")) TEST_ASSERT(worst == 0.0f);
+    else TEST_ASSERT(worst < (quality ? 1e-4f : 2e-3f));
     TEST_ASSERT(ds4_session_argmax(live) == ds4_session_argmax(reference));
+}
+
+/* Advance packed members to the given prompt lengths with the server's
+ * lockstep budget: at most 4096 combined rows per batch call, split evenly.
+ * A prompt no longer than the session position rebuilds from zero, matching
+ * the batch entry's extend test. Short prompts keep the single-call shape. */
+static int test_m5_chunked_batch_prefill(ds4_session **live, const ds4_tokens *prompts,
+                                         int count, char *err, size_t errlen) {
+    const int budget = 4096;
+    for (;;) {
+        int remaining[2], rows[2];
+        int pos[2];
+        bool all = true;
+        for (int i = 0; i < count; i++) {
+            pos[i] = ds4_session_pos(live[i]);
+            remaining[i] = prompts[i].len < pos[i] ? prompts[i].len : prompts[i].len - pos[i];
+            if (remaining[i] > budget) all = false;
+        }
+        bool done = true;
+        for (int i = 0; i < count; i++) done = done && remaining[i] == 0;
+        if (done) return 0;
+        int fit = 0;
+        if (all) {
+            int available = budget;
+            while (fit < count && remaining[fit] <= available) {
+                available -= remaining[fit];
+                fit++;
+            }
+        }
+        if (fit < 2) {
+            int available = budget;
+            for (int i = 0; i < count; i++) {
+                int width = available / (count - i);
+                rows[i] = width < remaining[i] ? width : remaining[i];
+                available -= rows[i];
+            }
+        } else {
+            for (int i = 0; i < count; i++) rows[i] = i < fit ? remaining[i] : 0;
+        }
+        ds4_tokens prefixes[2];
+        ds4_prefill_item items[2];
+        int n = 0, lone = -1;
+        for (int i = 0; i < count; i++) {
+            if (!rows[i]) continue;
+            prefixes[n] = prompts[i];
+            prefixes[n].len = prompts[i].len < pos[i] ? rows[i] : pos[i] + rows[i];
+            items[n] = (ds4_prefill_item){live[i], &prefixes[n]};
+            if (n == 0) lone = i;
+            n++;
+        }
+        int ret;
+        if (n < 2) {
+            /* A lone trailing member cannot ride the native batch. */
+            TEST_ASSERT(n == 1);
+            ret = ds4_session_sync(live[lone], &prefixes[0], err, errlen);
+        } else {
+            ret = ds4_sessions_prefill_mistral_batch(items, n, err, errlen);
+        }
+        if (ret) return ret;
+    }
 }
 
 typedef struct {
@@ -756,11 +820,13 @@ static void test_m5_prefill_cancel_progress(void *ud, const char *event, int cur
 static bool test_m5_prefill_cancelled(void *ud) { return *(bool *)ud; }
 
 static int test_m5_native_prefill(const char *path, bool quality) {
-    enum { MAX_CAP = 4096, MEMBERS = 2 };
+    enum { MAX_CAP = 4096, MEMBERS = 2, MAX_WIDE_CTX = 32768 };
     const bool wide = getenv("DS4_TEST_M5_WIDE_PREFILL") != NULL;
-    const bool pad_guard = getenv("DS4_TEST_M5_PREFILL_PAD_GUARD") != NULL;
-    const int ctx = pad_guard ? 160 : wide ? MAX_CAP : 128;
-    const int cap = pad_guard ? 160 : wide ? MAX_CAP : 64;
+    const char *ctx_env = getenv("DS4_TEST_M5_WIDE_CTX");
+    const int wide_ctx = wide && ctx_env && atoi(ctx_env) > MAX_CAP ?
+        (atoi(ctx_env) > MAX_WIDE_CTX ? MAX_WIDE_CTX : atoi(ctx_env)) : MAX_CAP;
+    const int ctx = wide ? wide_ctx : 128;
+    const int cap = wide ? MAX_CAP : 64;
     ds4_engine_options opt = {.model_path = path, .backend = DS4_BACKEND_METAL,
         .context_size = ctx, .prefill_chunk = cap, .quality = quality, .glm_mtp = true};
     ds4_engine *e = NULL;
@@ -768,7 +834,7 @@ static int test_m5_native_prefill(const char *path, bool quality) {
     float *scratch = NULL;
     bool cancel = false;
     char err[256] = {0};
-    int ids[MEMBERS][MAX_CAP];
+    int (*ids)[MAX_WIDE_CTX] = NULL;
     ds4_tokens prompts[MEMBERS];
     ds4_prefill_item items[MEMBERS];
     uint64_t rng[MEMBERS] = {1, 2};
@@ -781,26 +847,23 @@ static int test_m5_native_prefill(const char *path, bool quality) {
     scratch = malloc((size_t)2 * vocab * sizeof(*scratch));
     TEST_ASSERT(scratch != NULL);
     if (!scratch) goto done;
+    ids = malloc((size_t)MEMBERS * MAX_WIDE_CTX * sizeof(*ids[0]));
+    TEST_ASSERT(ids != NULL);
+    if (!ids) goto done;
     for (int i = 0; i < MEMBERS; i++) {
         TEST_ASSERT(ds4_session_create(&live[i], e, ctx) == 0);
         TEST_ASSERT(ds4_session_create(&reference[i], e, ctx) == 0);
         if (!live[i] || !reference[i]) goto done;
-        for (int j = 0; j < cap; j++) ids[i][j] = 65 + (i * 19 + j * 11) % 91;
-        prompts[i] = (ds4_tokens){.v = ids[i], .len = (wide ? 1000 : 0) + (i ? 29 : 17), .cap = cap};
+        for (int j = 0; j < ctx; j++) ids[i][j] = 65 + (i * 19 + j * 11) % 91;
+        const char *fixed_len = getenv("DS4_TEST_M5_WIDE_LEN");
+        prompts[i] = (ds4_tokens){.v = ids[i], .len = fixed_len && *fixed_len ?
+            atoi(fixed_len) : (wide ? 1000 : 0) + (i ? 29 : 17), .cap = (uint32_t)ctx};
         items[i] = (ds4_prefill_item){live[i], &prompts[i]};
     }
-    if (pad_guard) {
-        /* Each member fits a 128-row tile; the 130-row pack does not fit
-         * after rounding up. Reject before mutating either session. */
-        prompts[0].len = prompts[1].len = 65;
-        TEST_ASSERT(ds4_sessions_prefill_mistral_batch(items, MEMBERS, err, sizeof(err)) ==
-                    DS4_PREFILL_BATCH_UNSUPPORTED);
-        for (int i = 0; i < MEMBERS; i++) TEST_ASSERT(ds4_session_pos(live[i]) == 0);
-        goto done;
-    }
     const char *batch_mode = getenv("DS4_M5_PREFILL_BATCH_MODE");
-    const char *fixed_rows = getenv("DS4_M5_Q8_FIXED_ROWS");
-    if (wide && fixed_rows && !strcmp(fixed_rows, "1") && batch_mode && !strcmp(batch_mode, "packed")) {
+    if (wide && getenv("DS4_M5_Q8_FIXED_ROWS") &&
+        !strcmp(getenv("DS4_M5_Q8_FIXED_ROWS"), "1") &&
+        batch_mode && !strcmp(batch_mode, "packed")) {
         ds4_tokens short_prompt = prompts[0];
         short_prompt.len = 17;
         ds4_prefill_item mixed[MEMBERS] = {{live[0], &short_prompt}, items[1]};
@@ -817,7 +880,7 @@ static int test_m5_native_prefill(const char *path, bool quality) {
         }
         for (int i = 0; i < MEMBERS; i++)
             TEST_ASSERT(ds4_session_sync(reference[i], &prompts[i], err, sizeof(err)) == 0);
-        TEST_ASSERT(ds4_sessions_prefill_mistral_batch(items, MEMBERS, err, sizeof(err)) == 0);
+        TEST_ASSERT(test_m5_chunked_batch_prefill(live, prompts, MEMBERS, err, sizeof(err)) == 0);
         if (test_failures) goto done;
         for (int i = 0; i < MEMBERS; i++) test_m5_prefill_logits(live[i], reference[i], scratch, vocab, quality);
     }
@@ -835,15 +898,15 @@ static int test_m5_native_prefill(const char *path, bool quality) {
      * a different Metal batch width can change logits without any cancellation. */
     for (int i = 0; i < MEMBERS; i++)
         TEST_ASSERT(ds4_session_sync(reference[i], &prompts[i], err, sizeof(err)) == 0);
-    TEST_ASSERT(ds4_sessions_prefill_mistral_batch(items, MEMBERS, err, sizeof(err)) == 0);
+    TEST_ASSERT(test_m5_chunked_batch_prefill(live, prompts, MEMBERS, err, sizeof(err)) == 0);
     TEST_ASSERT(cancel);
     prompts[0].len++;
     prompts[1].len++;
-    TEST_ASSERT(ds4_sessions_prefill_mistral_batch(items, MEMBERS, err, sizeof(err)) == DS4_SESSION_SYNC_INTERRUPTED);
+    TEST_ASSERT(test_m5_chunked_batch_prefill(live, prompts, MEMBERS, err, sizeof(err)) == DS4_SESSION_SYNC_INTERRUPTED);
     for (int i = 0; i < MEMBERS; i++) TEST_ASSERT(ds4_session_pos(live[i]) == prompts[i].len - 1);
     ds4_session_set_progress(live[0], NULL, NULL);
     ds4_session_set_cancel(live[0], NULL, NULL);
-    TEST_ASSERT(ds4_sessions_prefill_mistral_batch(items, MEMBERS, err, sizeof(err)) == 0);
+    TEST_ASSERT(test_m5_chunked_batch_prefill(live, prompts, MEMBERS, err, sizeof(err)) == 0);
     for (int i = 0; i < MEMBERS; i++) {
         TEST_ASSERT(ds4_session_sync(reference[i], &prompts[i], err, sizeof(err)) == 0);
         test_m5_prefill_logits(live[i], reference[i], scratch, vocab, quality);
@@ -854,7 +917,7 @@ static int test_m5_native_prefill(const char *path, bool quality) {
     ids[0][0] = 63;
     prompts[0].len = 11;
     prompts[1].len++;
-    TEST_ASSERT(ds4_sessions_prefill_mistral_batch(items, MEMBERS, err, sizeof(err)) == 0);
+    TEST_ASSERT(test_m5_chunked_batch_prefill(live, prompts, MEMBERS, err, sizeof(err)) == 0);
     for (int i = 0; i < MEMBERS; i++) {
         TEST_ASSERT(ds4_session_sync(reference[i], &prompts[i], err, sizeof(err)) == 0);
         test_m5_prefill_logits(live[i], reference[i], scratch, vocab, quality);
@@ -887,6 +950,178 @@ done:
         ds4_session_free(reference[i]);
     }
     free(scratch);
+    free(ids);
+    ds4_engine_close(e);
+    return test_failures != 0;
+}
+
+/* Batched MTP decode must not depend on which session occupies which batch
+ * slot. All four sessions share one prompt and one serial prefill, so any
+ * per-member difference between the two batch orderings is a layout effect. */
+static int test_m5_decode_order(const char *path) {
+    enum { MEMBERS = 4, CTX = 4096, PLEN = 3000 };
+    ds4_engine_options opt = {.model_path = path, .backend = DS4_BACKEND_METAL,
+        .context_size = CTX, .prefill_chunk = CTX, .quality = false, .glm_mtp = true};
+    ds4_engine *e = NULL;
+    ds4_session *s[MEMBERS] = {0};
+    float *scratch = NULL;
+    char err[256] = {0};
+    int ids[CTX];
+    ds4_tokens prompts[MEMBERS];
+    TEST_ASSERT(ds4_engine_open(&e, &opt) == 0);
+    if (!e) goto done;
+    int vocab = ds4_engine_vocab_size(e);
+    scratch = malloc((size_t)2 * vocab * sizeof(*scratch));
+    TEST_ASSERT(scratch != NULL);
+    if (!scratch) goto done;
+    for (int j = 0; j < CTX; j++) ids[j] = 65 + j % 91;
+    for (int i = 0; i < MEMBERS; i++) {
+        TEST_ASSERT(ds4_session_create(&s[i], e, CTX) == 0);
+        if (!s[i]) goto done;
+        prompts[i] = (ds4_tokens){.v = ids, .len = PLEN, .cap = CTX};
+        TEST_ASSERT(ds4_session_sync(s[i], &prompts[i], err, sizeof(err)) == 0);
+    }
+    uint64_t rng[MEMBERS] = {1, 2, 3, 4};
+    ds4_batch_sampling sampling[MEMBERS];
+    for (int i = 0; i < MEMBERS; i++)
+        sampling[i] = (ds4_batch_sampling){.max_tokens = 2, .rng = &rng[i]};
+    const int token = ds4_session_argmax(s[0]);
+    ds4_decode_item a[2], b[2];
+    int accepted[2][2] = {{0}}, expected[2][2] = {{0}};
+    int n[2] = {0}, m[2] = {0};
+    a[0] = (ds4_decode_item){s[0], token};
+    a[1] = (ds4_decode_item){s[1], token};
+    b[0] = (ds4_decode_item){s[3], token};
+    b[1] = (ds4_decode_item){s[2], token};
+    TEST_ASSERT(ds4_sessions_eval_mistral_batch(a, 2, sampling, accepted, n, err, sizeof(err)) == 0);
+    TEST_ASSERT(ds4_sessions_eval_mistral_batch(b, 2, sampling, expected, m, err, sizeof(err)) == 0);
+    for (int i = 0; i < 2 && !test_failures; i++) {
+        const int live = i == 0 ? 0 : 1;
+        const int ref = i == 0 ? 3 : 2;
+        TEST_ASSERT(n[i] == m[i] && n[i] >= 1 && n[i] <= 2);
+        TEST_ASSERT(!memcmp(accepted[i], expected[i], (size_t)n[i] * sizeof(int)));
+        TEST_ASSERT(ds4_session_copy_logits(s[live], scratch, vocab) == vocab);
+        TEST_ASSERT(ds4_session_copy_logits(s[ref], scratch + vocab, vocab) == vocab);
+        float worst = 0.0f;
+        for (int j = 0; j < vocab; j++) {
+            float d = fabsf(scratch[j] - scratch[vocab + j]);
+            TEST_ASSERT(isfinite(d));
+            if (d > worst) worst = d;
+        }
+        fprintf(stderr, "Mistral 5 decode order member=%d accepted=%d worst=%.6g\n",
+                i, n[i], worst);
+        TEST_ASSERT(worst == 0.0f);
+    }
+done:
+    if (test_failures) fprintf(stderr, "Mistral 5 decode order: %s\n", err);
+    for (int i = 0; i < MEMBERS; i++) ds4_session_free(s[i]);
+    free(scratch);
+    ds4_engine_close(e);
+    return test_failures != 0;
+}
+
+/* The server's serial trial decodes the 1024-phase token scalar (count=1)
+ * while the packed trial decodes it batched (count=2). The prefill is
+ * bit-exact under M5_Q8_EXACT, so any residual divergence must come from the
+ * decode step itself: a batched T=2 Q8 schedule is not the same arithmetic as
+ * two scalar T=1 schedules. This fixture reproduces that exact comparison:
+ * packed EXACT prefill + batched decode vs scalar prefill + scalar decode. */
+static int test_m5_decode_batch_vs_scalar(const char *path) {
+    enum { MEMBERS = 2, MAX_WIDE_CTX = 32768 };
+    const char *ctx_env = getenv("DS4_TEST_M5_WIDE_CTX");
+    const int ctx = ctx_env && atoi(ctx_env) > 0 ? atoi(ctx_env) : 4096;
+    const int cap = 4096;
+    ds4_engine_options opt = {.model_path = path, .backend = DS4_BACKEND_METAL,
+        .context_size = ctx, .prefill_chunk = cap, .quality = false, .glm_mtp = true};
+    ds4_engine *e = NULL;
+    ds4_session *live[MEMBERS] = {0}, *ref[MEMBERS] = {0};
+    float *scratch = NULL;
+    char err[256] = {0};
+    int (*ids)[MAX_WIDE_CTX] = NULL;
+    ds4_tokens prompts[MEMBERS];
+    uint64_t rng[4] = {1, 2, 3, 4};
+    ds4_batch_sampling sampling[4] = {
+        {.max_tokens = 2, .rng = &rng[0]}, {.max_tokens = 2, .rng = &rng[1]},
+        {.max_tokens = 2, .rng = &rng[2]}, {.max_tokens = 2, .rng = &rng[3]},
+    };
+    TEST_ASSERT(ds4_engine_open(&e, &opt) == 0);
+    if (!e) goto done;
+    int vocab = ds4_engine_vocab_size(e);
+    scratch = malloc((size_t)2 * vocab * sizeof(*scratch));
+    TEST_ASSERT(scratch != NULL);
+    if (!scratch) goto done;
+    ids = malloc((size_t)MEMBERS * MAX_WIDE_CTX * sizeof(*ids[0]));
+    TEST_ASSERT(ids != NULL);
+    if (!ids) goto done;
+    for (int i = 0; i < MEMBERS; i++) {
+        TEST_ASSERT(ds4_session_create(&live[i], e, ctx) == 0);
+        TEST_ASSERT(ds4_session_create(&ref[i], e, ctx) == 0);
+        if (!live[i] || !ref[i]) goto done;
+        for (int j = 0; j < ctx; j++) ids[i][j] = 65 + (i * 19 + j * 11) % 91;
+        const char *fixed_len = getenv("DS4_TEST_M5_WIDE_LEN");
+        prompts[i] = (ds4_tokens){.v = ids[i], .len = fixed_len && *fixed_len ?
+            atoi(fixed_len) : 1400, .cap = (uint32_t)ctx};
+    }
+    /* Packed EXACT prefill on live[], scalar prefill on ref[]. Both are
+     * bit-exact against the scalar reference under M5_Q8_EXACT. */
+    ds4_prefill_item items[MEMBERS];
+    for (int i = 0; i < MEMBERS; i++) items[i] = (ds4_prefill_item){live[i], &prompts[i]};
+    TEST_ASSERT(ds4_sessions_prefill_mistral_batch(items, MEMBERS, err, sizeof(err)) == 0);
+    for (int i = 0; i < MEMBERS; i++)
+        TEST_ASSERT(ds4_session_sync(ref[i], &prompts[i], err, sizeof(err)) == 0);
+    /* Prefill states must be identical before the decode comparison. */
+    for (int i = 0; i < MEMBERS; i++) {
+        TEST_ASSERT(ds4_session_copy_logits(live[i], scratch, vocab) == vocab);
+        TEST_ASSERT(ds4_session_copy_logits(ref[i], scratch + vocab, vocab) == vocab);
+        float worst = 0.0f;
+        for (int j = 0; j < vocab; j++) {
+            float d = fabsf(scratch[j] - scratch[vocab + j]);
+            if (d > worst) worst = d;
+        }
+        fprintf(stderr, "Mistral 5 decode batch-vs-scalar prefill member=%d worst=%.6g\n",
+                i, worst);
+        TEST_ASSERT(worst == 0.0f);
+    }
+    /* Batched decode (count=2) on live[], scalar decode (count=1) on ref[]. */
+    int token[MEMBERS];
+    for (int i = 0; i < MEMBERS; i++) token[i] = ds4_session_argmax(ref[i]);
+    ds4_decode_item a[MEMBERS], b[MEMBERS];
+    int accepted[MEMBERS][2] = {{0}}, expected[MEMBERS][2] = {{0}};
+    int n[MEMBERS] = {0}, m[MEMBERS] = {0};
+    for (int i = 0; i < MEMBERS; i++) {
+        a[i] = (ds4_decode_item){live[i], token[i]};
+        b[i] = (ds4_decode_item){ref[i], token[i]};
+    }
+    TEST_ASSERT(ds4_sessions_eval_mistral_batch(a, MEMBERS, sampling, accepted, n, err, sizeof(err)) == 0);
+    for (int i = 0; i < MEMBERS; i++)
+        TEST_ASSERT(ds4_sessions_eval_mistral_batch(&b[i], 1, &sampling[i + 2],
+                    expected + i, m + i, err, sizeof(err)) == 0);
+    /* The batched T=2 decode is intentionally NOT bit-exact with the scalar
+     * T=1 decode at the engine level (a different Q8 schedule). This is the
+     * behavior the server works around by forcing the first decode after a
+     * packed EXACT prefill to run scalar. Report the gap; do not assert it.
+     * The prefill bit-exactness above is the M5_Q8_EXACT guarantee. */
+    for (int i = 0; i < MEMBERS && !test_failures; i++) {
+        TEST_ASSERT(n[i] >= 1 && n[i] <= 2 && m[i] >= 1 && m[i] <= 2);
+        TEST_ASSERT(ds4_session_copy_logits(live[i], scratch, vocab) == vocab);
+        TEST_ASSERT(ds4_session_copy_logits(ref[i], scratch + vocab, vocab) == vocab);
+        float worst = 0.0f;
+        for (int j = 0; j < vocab; j++) {
+            float d = fabsf(scratch[j] - scratch[vocab + j]);
+            TEST_ASSERT(isfinite(d));
+            if (d > worst) worst = d;
+        }
+        fprintf(stderr, "Mistral 5 decode batch-vs-scalar member=%d batch_acc=%d scalar_acc=%d worst=%.6g (expected nonzero; server forces scalar first decode)\n",
+                i, n[i], m[i], worst);
+    }
+done:
+    if (test_failures) fprintf(stderr, "Mistral 5 decode batch-vs-scalar: %s\n", err);
+    for (int i = 0; i < MEMBERS; i++) {
+        ds4_session_free(live[i]);
+        ds4_session_free(ref[i]);
+    }
+    free(scratch);
+    free(ids);
     ds4_engine_close(e);
     return test_failures != 0;
 }
@@ -8395,6 +8630,9 @@ int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "--mistral5-kv-growth-quality")) return test_m5_kv_growth(argv[2], true);
     if (argc == 3 && !strcmp(argv[1], "--mistral5-native-prefill")) return test_m5_native_prefill(argv[2], false);
     if (argc == 3 && !strcmp(argv[1], "--mistral5-native-prefill-quality")) return test_m5_native_prefill(argv[2], true);
+    if (argc == 3 && !strcmp(argv[1], "--mistral5-decode-order")) return test_m5_decode_order(argv[2]);
+    if (argc == 3 && !strcmp(argv[1], "--mistral5-decode-batch-vs-scalar"))
+        return test_m5_decode_batch_vs_scalar(argv[2]);
 #endif
     bool run_all = argc == 1;
     bool selected[sizeof(test_entries) / sizeof(test_entries[0])] = {0};

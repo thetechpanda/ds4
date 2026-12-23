@@ -1573,3 +1573,100 @@ its `moe_reduce` is not bit-exact with the scalar fma schedule, and the
 TensorOps candidate already meets the correctness and speed bar, so the
 prototype solves no remaining problem. The `edge` and `mistral+edge`
 branches remain untouched; nothing was pushed.
+
+### Exact per-member dispatch (`M5_Q8_EXACT`) — 24 December 2026
+
+The 128-row TILED hybrid above was retired and replaced by `M5_Q8_EXACT`,
+which replays each packed member through the single-session forward at its
+own serial width (`m5_graph_forward_tokens_ex` with `m5_exact_n = 1`) so
+every kernel sees the same row count an independent serial prefill would.
+The 23 December retain decision's known boundary — "do not deploy where
+long-history text identity is a requirement" — is resolved: packed EXACT is
+now bit-identical to serial, including the ~32K cached turn.
+
+**Root cause of the last residual divergence.** Both modes are
+deterministic and were bit-identical through position 31,891 of the 32K
+continuation (all 155 persistent-state buffers identical at the 31,864
+pre-state of the final T=28 prefill). The final T=28 prefill's state write
+diverged (152/155 buffers at 31,892; last-28 `kv_k` rows off by 1–2 f16
+ulp). Layer dumps of block 5 in that prefill showed the layer input `normed`
+differing in 4/28 rows while `k_buf` — the plain `dense_mm(normed, W_k)`
+output — differed in all 28: a silent kernel switch, not input
+propagation.
+
+The switch is the padded Q8 tile's 32-row buffer guard. For 12 <= T < 32,
+`m5_graph_dense_mm_rows` dispatches Q8_0 through
+`ds4_gpu_m5_matmul_q8_0_padded_tensor`, which requires
+`ds4_gpu_tensor_bytes(x) >= 32 * in_dim * sizeof(float)`. Serial passes the
+full-capacity graph buffers (guard passes -> padded 32-row-tile TensorOps
+kernel); packed EXACT passed a per-member `ds4_gpu_tensor_view` sized to
+exactly 28 rows (guard fails -> generic `ds4_gpu_qwen4_matmul_q8_0_tensor`
+fall-through). Different kernels, same inputs, different bits. The switch
+only bites when 12 <= T < 32 and the member width < 32 rows — exactly the
+final 28-row prefill in the 32K continuation, which is why everything
+before position 31,892 was bit-exact.
+
+**Fix.** `m5_graph_dense_mm` passes the original full-capacity tensors
+(not the width-sized view) to `m5_graph_dense_mm_rows` when the EXACT
+dispatch covers a single member (`m5_exact_n == 1`); the view is at offset
+0, so the data is identical and the padded-kernel dispatch now matches
+serial. The dead tile machinery
+(`ds4_gpu_m5_matmul_q8_0_fixed_tensor`, `ds4_gpu_m5_prefill_nax_tile`, the
+fixed-tile NAX branch) was removed from `ds4_metal.m`/`ds4_gpu.h`, and the
+server's growth prefills (frontier > 0) now batch as well as initial
+prefills, keeping co-resident sessions lockstep.
+
+**Earlier hypotheses, ruled out.** 1024-phase batched-vs-scalar decode
+(the final-phase MTP decodes are batched in both modes and the trajectory
+stayed aligned across them; a server-side forced-scalar first decode does
+not remove the divergence). Growth-prefill ordering (31,864 pre-state
+identical). Batched-MTP slot/member order (`--mistral5-decode-order`
+fixture: `worst=0`, identical accepted tokens). On-disk KV cache
+(no-`--kv-disk-dir` run reproduced the divergence).
+
+**Post-fix evidence (real Nano, packed EXACT vs serial).** Layer dumps in
+the final T=28 prefill: all nine block-5 tensors byte-identical. Persistent
+state at 31,892: 155/155 buffers identical (was 152/155); 31,849 and the
+31,864 pre-state also identical. MTP trunk readout: 138/138 per-position
+files identical. Matched 32K continuation
+(`bench-mistral-continuation-same.py`): all six response+reasoning SHA-256
+hashes identical per worker and phase — 1024 `dac13b08`/1 tok, 32K
+`6fdb916b`/14 tok, cached-generation w0 `f1a4e6aa`/110 tok, w1
+`f2c14fcf`/113 tok (previously packed w1 was `5584c7d1`/110). All eight
+standard fixtures (standard + quality, grouped experts on/off, short +
+wide) `max_diff=0` — 112 assertions, zero non-zero. The
+`--mistral5-decode-batch-vs-scalar` fixture documents that the batched T=2
+decode remains intentionally not bit-exact with the scalar T=1 decode at
+the engine level (a different Q8 schedule); that gap is outside the prefill
+bit-exactness guarantee.
+
+**Serving cost (8-trial, 12 concurrent x 1,000-token requests).**
+serial/packed x4 in alternating pairs, `bench-mistral.sh` with
+`--prefill-chunk 4096`, 12/12 successful requests in every trial:
+
+| Trial | Active PP t/s | Active TG t/s | Request latency (ms) | ITL (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 1-serial | 1,191.08 | 208.25 | 58,148.99 | 52.64 |
+| 2-packed | 1,026.35 | 204.20 | 59,486.20 | 53.16 |
+| 3-packed | 1,025.90 | 206.79 | 62,417.94 | 54.22 |
+| 4-serial | 1,043.77 | 212.14 | 60,707.00 | 52.80 |
+| 5-packed | 1,058.66 | 209.27 | 57,339.32 | 51.83 |
+| 6-serial | 1,063.89 | 208.98 | 58,567.55 | 52.46 |
+| 7-serial | 1,072.24 | 209.86 | 58,647.19 | 52.04 |
+| 8-packed | 1,069.61 | 213.04 | 58,877.46 | 51.69 |
+| serial mean | 1,092.74 | 209.81 | 59,017.68 | 52.48 |
+| packed mean | 1,045.13 | 208.32 | 59,530.23 | 52.73 |
+
+Packed EXACT is -4.36% active prefill throughput, -0.71% active decode,
++0.87% request latency — flat. The cost is expected, not a regression:
+EXACT mode replays each member through a single-session forward at its own
+width, so the 12-session lockstep budget (~341 rows/member/round for a
+1,000-token prompt at the 4096 budget) runs 36 smaller forwards where
+serial runs 12 larger ones. The TILED variant's +10.5% active PP came from
+the batched 4092-row GEMM that EXACT mode deliberately gives up for
+bit-exactness. In the 2-session 32K continuation the member widths
+(1,400-2,048) are wide enough that per-member replay costs nothing: both
+modes sustain ~1,350-1,385 t/s on the 4,096-row growth prefills. Enable
+`DS4_M5_Q8_FIXED_ROWS=1 DS4_M5_PREFILL_BATCH_MODE=packed` where
+long-history text identity is required; use `DS4_M5_PREFILL_BATCH_MODE=serial`
+when raw short-prompt prefill throughput matters more.

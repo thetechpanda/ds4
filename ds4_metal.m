@@ -20591,14 +20591,6 @@ int ds4_gpu_dsv4_topk_mask_tensor(
     return ds4_gpu_dsv4_topk_mask_tensor_impl(mask, topk, n_comp, n_tokens, top_k, n_comp);
 }
 
-uint32_t ds4_gpu_m5_prefill_nax_tile(void) {
-    if (!ds4_gpu_device_is_m5_apple_silicon()) return 0;
-    const char *setting = getenv("DS4_M5_PREFILL_NAX_TILE");
-    if (!setting || strcmp(setting, "128") == 0) return 128;
-    if (strcmp(setting, "64") == 0) return 64;
-    return strcmp(setting, "32") == 0 ? 32 : 0;
-}
-
 static int ds4_gpu_matmul_q8_0_legacy_tensor(
         ds4_gpu_tensor       *out,
         const void             *model_map,
@@ -20781,14 +20773,7 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
          */
         const bool split_nax_prefix =
             !g_quality_mode && n_tok >= 192u && (n_tok % 32u) != 0u;
-        const uint64_t fixed_tile = force_tiled ? ds4_gpu_m5_prefill_nax_tile() : 0;
-        const uint64_t padded_rows = fixed_tile ? (n_tok + fixed_tile - 1u) & ~(fixed_tile - 1u) : 0;
-        /* Extra activation/output rows are scratch, as in the padded decode
-         * tile. Do not dispatch this shape through an unpadded view. */
-        const bool fixed_nax = fixed_tile && n_tok >= 64u && padded_rows <= INT32_MAX && in_dim && out_dim &&
-            ds4_gpu_tensor_bytes(x) / sizeof(float) / in_dim >= padded_rows &&
-            ds4_gpu_tensor_bytes(out) / sizeof(float) / out_dim >= padded_rows;
-        const uint64_t nax_rows = fixed_nax ? padded_rows : force_tiled ? 0 :
+        const uint64_t nax_rows = force_tiled ? 0 :
             (n_tok % 32u) == 0u ? n_tok :
             (split_nax_prefix ? n_tok - (n_tok % 32u) : 0u);
         uint64_t generic_row0 = 0u;
@@ -20798,9 +20783,7 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
             (in_dim % 64u) == 0 &&
             (out_dim % 64u) == 0) {
             uint64_t nax_tile_n = 32u;
-            if (fixed_nax) {
-                nax_tile_n = fixed_tile;
-            } else if ((nax_rows % 128u) == 0) {
+            if ((nax_rows % 128u) == 0) {
                 nax_tile_n = 128u;
             } else if ((nax_rows % 64u) == 0) {
                 nax_tile_n = 64u;
@@ -20829,7 +20812,7 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
                      threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
                 ds4_gpu_end_compute_encoder(cb, enc);
 
-                if (nax_rows >= n_tok) {
+                if (nax_rows == n_tok) {
                     if (!ds4_gpu_finish_command_buffer(cb, owned, "Q8_0 NAX tensor matmul")) {
                         return 0;
                     }
@@ -20841,16 +20824,6 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
             if (!pipeline) ds4_gpu_warn_mpp_fallback();
         }
 
-        if (fixed_tile && n_tok >= 64u && !g_quality_mode) {
-            static bool warned = false;
-            if (!warned) {
-                fprintf(stderr, "ds4: fixed Q8 prefill used the generic tiled fallback "
-                        "(%llu tokens, %llu x %llu projection, %llu-row TensorOps tile)\n",
-                        (unsigned long long)n_tok, (unsigned long long)in_dim,
-                        (unsigned long long)out_dim, (unsigned long long)fixed_tile);
-                warned = true;
-            }
-        }
         const bool bc_inp = (in_dim % 32u) != 0;
         const bool bc_out = force_tiled ||
             (out_dim % 64u) != 0 || (generic_rows % 32u) != 0;
@@ -21068,13 +21041,6 @@ int ds4_gpu_qwen4_matmul_q8_0_tensor(
     return ds4_gpu_matmul_q8_0_tensor_impl(out, model_map, model_size, weight_offset, in_dim, out_dim, x, n_tok,
         ds4_gpu_device_name_contains("M3 Ultra") ||
         (g_ssd_streaming_mode && n_tok >= 8192u && ds4_gpu_qwen4_legacy_tuning()), true, 0, NULL);
-}
-
-int ds4_gpu_m5_matmul_q8_0_fixed_tensor(ds4_gpu_tensor *out, const void *model_map, uint64_t model_size,
-        uint64_t weight_offset, uint64_t in_dim, uint64_t out_dim, const ds4_gpu_tensor *x, uint32_t n_rows) {
-    if (!n_rows) return 0;
-    return ds4_gpu_matmul_q8_0_legacy_tensor(out, model_map, model_size, weight_offset,
-            in_dim, out_dim, x, n_rows, false, false, false, 0, NULL, true);
 }
 
 /* The M5 direct RHS tile needs 32 input rows. Resident Mistral decode
