@@ -1499,3 +1499,77 @@ same worker-1 cached turn. The observed output change follows the new
 arithmetic policy without packing. Keep the candidate opt-in, where lower
 short-prompt TTFT is useful and strict ordinary-serial text identity is
 not required. This is not proof that arbitrary packed histories match.
+
+### Guarded opt-in gate (`62433d88`)
+
+An independent read-only review of the diff found no memory-safety
+blockers: the NAX dispatch reads and writes exactly the checked
+`padded_rows` range, exact rows are capacity-validated, batch rejection is
+state-free (the wide fixture asserts both sessions stay at position 0),
+and the mode is `__thread`-scoped to two prefill entry points with
+unconditional resets, leaving decode, MTP verify, and the MTP predictor on
+their original kernels. It flagged two gate-scope items, both now closed:
+
+- `DS4_M5_PREFILL_NAX_TILE` defaults to the validated 128-row schedule
+  (`ds4_gpu_m5_prefill_nax_tile`); an unrecognized value declines fixed
+  mode before mutating state instead of silently degrading to the generic
+  kernel. Image prefill and calibration runs are excluded from fixed mode.
+- Wide packs are declined when the rounded tile does not fit the member
+  capacity (`m5_prefill_tile_fits`), single and batch; a new synthetic
+  fixture (`DS4_TEST_M5_PREFILL_PAD_GUARD`) asserts that a 65+65-token
+  pack is rejected without advancing either session.
+- A one-time stderr note records a fixed wide chunk that falls back to the
+  generic tiled kernel (standard mode with the Tensor API disabled).
+
+The quality-mode single-schedule invariant is structurally preserved: the
+NAX dispatch sits inside the existing `ds4_gpu_mpp_available()` gate
+(`g_metal4_tensor_api_enabled && !g_quality_mode`), so `--quality` never
+dispatches the 128-row tile; the quality fixtures validate the generic
+bc_out schedule that fixed mode uses there.
+
+With only `DS4_M5_Q8_FIXED_ROWS=1` set (tile env unset, default 128), all
+eight real-Nano fixtures passed again, the padding-guard rejection passed
+in standard and quality, and the synthetic `test-mistral5` suite passed.
+Logs are under `guarded-rows/`.
+
+The guarded build also re-ran the 12-request serving comparison with the
+exact shipping environment (only `DS4_M5_Q8_FIXED_ROWS=1` and
+`DS4_M5_PREFILL_BATCH_MODE=packed`; no tile env). All 48 requests
+succeeded with 12,443 prompt tokens each:
+
+| Trial | Mode | Active PP t/s | Active TG t/s | Output t/s | Mean TTFT (s) |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | Ordinary serial | 1183.67 | 213.18 | 179.73 | 9.856 |
+| 2 | Guarded packed | 1385.93 | 217.69 | 187.61 | 8.367 |
+| 3 | Guarded packed | 1263.23 | 215.37 | 182.84 | 9.206 |
+| 4 | Ordinary serial | 1094.90 | 212.14 | 176.34 | 10.676 |
+
+Paired gains were +17.09% and +15.37% active PP (average +16.26%,
+1,324.58 versus 1,139.29 t/s) and -15.11% / -13.77% mean TTFT (average
+-14.41%, 8.786 versus 10.266 s). Active TG averaged +1.82% and output
++4.04%. Logs are under `final-rows/`.
+
+### Retain decision for the packed Nano prefill research
+
+**Retain as an explicit opt-in, not a default.** The candidate on
+`research/nano-packed-matmul` (`62433d88`) is the only packed variant that
+passes every real-Nano correctness gate — cold short and ~1K prompts,
+mixed-width continuation, cancellation and resume, and a subsequent decode
+check, in standard and quality with grouped experts allowed and disabled —
+while also beating the ordinary-serial control in the 12-request workload:
++10.5% average active prefill throughput across all four matched pairs,
+-9.9% mean TTFT, flat output throughput, and 12/12 exact greedy outputs.
+Enable it with `DS4_M5_Q8_FIXED_ROWS=1` and
+`DS4_M5_PREFILL_BATCH_MODE=packed` (default tile 128) where short-prompt
+TTFT matters and exact ordinary-serial text identity is not required. The
+guarded build's four-trial shipping-environment check measured +16.26%
+average active PP and -14.41% mean TTFT, confirming the eight-trial
+result with the exact operator configuration.
+Known boundary: the ~32K cached-turn text change follows the new
+arithmetic, as proven by the matched-arithmetic serial control, so do not
+deploy it where long-history text identity is a requirement. The untested
+MXFP4 route-pair prototype (`research/nano-packed-grouped`) is not pursued:
+its `moe_reduce` is not bit-exact with the scalar fma schedule, and the
+TensorOps candidate already meets the correctness and speed bar, so the
+prototype solves no remaining problem. The `edge` and `mistral+edge`
+branches remain untouched; nothing was pushed.
