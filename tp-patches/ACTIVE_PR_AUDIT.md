@@ -1226,12 +1226,15 @@ Single trials with grouped experts disabled, session batching disabled
 and serial prefill yielded 31.11, 44.41 and 49.32 t/s respectively.
 The simple edit does not resolve the real Nano packed logit discrepancies.
 
-The Mistral parity suite passed with the optional NumPy fitting case skipped.
-Offline maintenance replayed all 86 steps including the Edge documentation
-patch, matched all 73 cached PR heads and the source history, built the
-server and CLI, and passed the server and Qwen memory checks. The local
-boot script passed Bash syntax and argument checks. Benchmark servers
-were shut down after their runs.
+The Mistral parity suite passed on `b51923e3` with the optional NumPy fitting
+case skipped. At that checkpoint, offline maintenance replayed all 86
+then-current steps including the Edge documentation patch, matched all 73
+cached PR heads and the source history, built the server and CLI, and passed
+the server and Qwen memory checks. The local boot script passed Bash syntax
+and argument checks. Benchmark servers were shut down after their runs. The
+86-step recipe before 0026.03 bundled the 48 Mistral commits into step 0000;
+the older 126-step recipe was the pre-aggregation history. The full
+maintenance replay of the new 87-step recipe remains pending.
 
 ### Historical Edge binary comparison — 23 December 2026
 

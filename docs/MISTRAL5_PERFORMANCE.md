@@ -87,6 +87,33 @@ showed median system-wide GPU memory in use of 95.5 and 68.1 GiB respectively
 setting starts with 8,192 rows per session and never had to grow during this
 short workload. Long conversations can incur a copy when they cross a boundary.
 
+### Historical Edge backup versus current Edge
+
+On 23 December 2026, separate clean builds of the historical backup
+`0393095a` and current Edge `1adc4fed` were compared with the same resident
+Nano model and matched 12-request settings. Packed prefill, progressive KV
+and MTP timing were enabled; sparse-up and lookup were disabled; sampling
+used the defaults. In backup/current/current/backup order, the results were:
+
+| Order | Build | Active PP | Active TG | Output t/s | Mean TTFT (s) |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | Backup | 782.25 | 149.71 | 123.83 | 14.99 |
+| 2 | Current | 859.99 | 174.86 | 142.87 | 13.62 |
+| 3 | Current | 1040.68 | 170.20 | 144.90 | 11.20 |
+| 4 | Backup | 922.01 | 166.19 | 139.24 | 12.69 |
+
+All 48 requests completed without errors. Current Edge averaged 172.53 active
+TG t/s versus 157.95 for the backup (+9.23%); the lead was 16.8% in the first
+order and 2.4% in reverse. Mean TTFT was 12.41 s versus 13.84 s. Neither
+build reproduced the earlier 205.57 active TG record. Two runs per build and
+variable completion lengths limit precision, so this is a matched observation,
+not a general performance promise. A separate 12-worker greedy check produced
+276 completion tokens per build and matched all 12 answers, reasoning, finish
+reasons and token counts; it does not establish general text or logit parity.
+See the [direct comparison](../tp-patches/validation-20261223/README.md#backup-versus-current-edge)
+and [raw CSV](../tp-patches/validation-20261223/edge-backup.csv) for settings,
+acceptance and per-run records.
+
 ### Greedy code edits by setting
 
 These short tests ran through the local `init.d/mistral5-nano.sh` launcher,
@@ -309,12 +336,19 @@ evidence are summarized in the [patch recipe](../tp-patches/README.md).
 
 ## Current verification
 
-On 23 December 2026, `bash -n init.d/mistral5-nano.sh` and
-`git diff --check` passed. `make -j4 test-mistral5` passed its synthetic
-Mistral parity suite, including Metal, SSD, MTP, snapshots, vision, packed and
-serial independent prefill, cancellation, and two-rank TCP TP. Its optional
-calibration-fitting case skipped because NumPy is unavailable in the current
-Python environment.
+The 23 December validation record reports that `bash -n
+init.d/mistral5-nano.sh` and `git diff --check` passed at that checkpoint.
+`make -j4 test-mistral5` passed on Mistral head `b51923e3`, including its
+synthetic Metal, SSD, MTP, snapshots, vision, packed and serial independent
+prefill, cancellation, and two-rank TCP TP cases. Its optional calibration-
+fitting case skipped because NumPy is unavailable in the current Python
+environment.
+
+The matched backup/current performance build was `1adc4fed`; the later
+`80b4dc31` commit added only audit and validation evidence, not a new benchmark
+build. The `0026.03` documentation update has not been built or tested, and
+the synthetic suite does not resolve the real-Nano packed-prefill continuation
+failure.
 
 ## Reproducing the measurements
 

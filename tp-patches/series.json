@@ -1,7 +1,7 @@
 {
   "version": 1,
   "base": "dd23541a2df726dae82fbba1cbb4fb233a6e5f02",
-  "target_tree": "331bf240ae9fd6ded57963a606d463625e7c47aa",
+  "target_tree": "491eefecb8eaefec98e35fdc5f25bab721d3a561",
   "steps": [
     {
       "kind": "local",
@@ -2596,6 +2596,14 @@
       "reason": "Document Edge Nano launch settings, measured throughput and output differences",
       "tree": "331bf240ae9fd6ded57963a606d463625e7c47aa",
       "sha256": "3ddf74a1d317e9dfb2bbd759ddf76a787a86d6653df93529aab37ca239a62240"
+    },
+    {
+      "kind": "local",
+      "role": "documentation",
+      "file": "0026.03-edge-mistral-performance-comparison.patch",
+      "reason": "Document the matched historical Edge backup and current Edge performance comparison",
+      "tree": "491eefecb8eaefec98e35fdc5f25bab721d3a561",
+      "sha256": "4a3c708ea9b6b20cb74976ddef44fe68b716aa4b259626e58cc4242fc4284f86"
     }
   ],
   "tracked_heads": {
