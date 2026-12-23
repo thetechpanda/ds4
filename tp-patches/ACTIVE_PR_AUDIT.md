@@ -1233,8 +1233,11 @@ cached PR heads and the source history, built the server and CLI, and passed
 the server and Qwen memory checks. The local boot script passed Bash syntax
 and argument checks. Benchmark servers were shut down after their runs. The
 86-step recipe before 0026.03 bundled the 48 Mistral commits into step 0000;
-the older 126-step recipe was the pre-aggregation history. The full
-maintenance replay of the new 87-step recipe remains pending.
+the older 126-step recipe was the pre-aggregation history. The subsequent
+offline maintenance run at `51390ee4` matched all 87 steps and the pinned
+tree `491eefecb8eaefec98e35fdc5f25bab721d3a561`. Server and Qwen memory
+checks passed, as did the synthetic Mistral suite with the optional NumPy
+case skipped.
 
 ### Historical Edge binary comparison — 23 December 2026
 
@@ -1247,3 +1250,52 @@ The backup also ran below its earlier 205.57 t/s. No revision slowdown
 was reproduced. All 12 separate greedy edits matched across revisions.
 See the [direct comparison](validation-20261223/README.md#backup-versus-current-edge)
 for commands, target timing, actual token counts and interpretation.
+
+### Matched Edge benchmark repeat — 23 December 2026
+
+Clean detached builds of backup `0393095a` and current `51390ee4` ran
+backup/current/current/backup, then current/backup/backup/current. The
+workload and serving settings matched the historical comparison above.
+All 96 requests completed without errors, and all runs reported 12,443
+prompt tokens. The two builds use the same decode kernels; progressive KV
+was selected on current to match the backup, and both used packed prefill.
+
+| Trial | Build | Active PP t/s | Active TG t/s | Output t/s | Mean TTFT (s) | Completion tokens | Draft acceptance | Median target ms at 12.00 sessions / 23.62 rows |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | Backup | 1313.08 | 217.61 | 186.75 | 8.841 | 11558 | 66.06% | 73.22 |
+| 2 | Current | 1291.62 | 208.06 | 179.24 | 8.994 | 11500 | 63.05% | 74.36 |
+| 3 | Current | 1196.15 | 209.05 | 177.15 | 9.732 | 11185 | 64.65% | 76.61 |
+| 4 | Backup | 1201.86 | 215.59 | 183.14 | 9.692 | 11682 | 67.67% | 75.47 |
+| 5 | Current | 1179.21 | 215.14 | 182.06 | 9.889 | 11766 | 64.21% | 75.03 |
+| 6 | Backup | 1212.05 | 215.16 | 182.12 | 9.613 | 11498 | 65.11% | 74.59 |
+| 7 | Backup | 1215.02 | 210.85 | 178.75 | 9.587 | 11367 | 64.77% | 74.46 |
+| 8 | Current | 1221.14 | 216.61 | 183.59 | 9.536 | 11606 | 66.18% | 74.38 |
+
+Backup and current averaged 214.80 and 212.22 active TG t/s, respectively
+(-1.20% on current); paired changes were -4.39%, -3.03%, -0.01% and +2.73%.
+The earlier +9.23% lead did not reproduce. The ranges overlap, and completion
+lengths and draft acceptance varied, so this does not establish a regression.
+Both builds exceeded the earlier 205.57 t/s figure in all eight runs.
+At the matched width, run medians were 73.22–76.61 ms (1–4 windows per
+run), below the 84.20–108.78 ms medians in the previous comparison.
+The tests do not identify the cause of that earlier slowdown.
+
+### Real-Nano prefill recheck on `51390ee4`
+
+The native-prefill fixture used the resident Nano Q8_0/MXFP4 model with
+adaptive MTP disabled. Packed mode failed the standard and quality logit
+tolerances (worst absolute error 3.2099 and 2.79939 respectively); it failed
+on the initial unequal-width prompts and did not reach the ordinary
+continuation pass. Serial standard passed the full fixture. Serial quality
+matched logits exactly at positions 17, 29, 20 and 48, then failed after
+cancellation at position 51 (0.000133514 against the 0.0001 limit). These
+are fixture logits; the recheck did not measure generated-response parity.
+
+Disabling padded Q8 alone left both modes failing the cold checks.
+Disabling grouped MoE alone brought the cold quality checks within tolerance,
+but standard mode still failed there. Disabling both brought the cold checks
+below 0.000003 in both modes. The shorter continuation still failed at
+position 20 (0.6737 standard, 0.274901 quality), and the cancellation sequence
+still failed at position 22 (0.961042 standard, 0.0320761 quality). No packed
+setting passed; the ablations narrow the cold-prompt discrepancy and leave
+the continuation discrepancy open.

@@ -88,6 +88,17 @@ The [backup comparison](validation-20261223/README.md#backup-versus-current-edge
 is complete. Both builds ran below the historical rate. Current Edge led
 in both orders with matched settings, and all 12 greedy edits matched.
 
+The [eight-run repeat](ACTIVE_PR_AUDIT.md#matched-edge-benchmark-repeat--23-december-2026)
+did not reproduce that lead. Both builds exceeded 205.57 active TG t/s in
+all runs, and the difference between the builds was smaller than their
+run-to-run spread. Use `51390ee4` as the control for follow-up experiments.
+The [real-Nano recheck](ACTIVE_PR_AUDIT.md#real-nano-prefill-recheck-on-51390ee4)
+reproduced the packed and serial-quality failures. Next, compare the shorter
+position-20 continuation with the scalar reference, with padded Q8 and
+grouped MoE off, and locate the first layer where state diverges. Only measure
+a packed-prefill candidate for retention once it passes real-Nano continuation
+and cancellation checks.
+
 ## Final state of the original optimization work
 
 **Complete.** Final local Edge source tree `b984cbc304d7142def1b3f14c39ea5f49bcc3c1a`, 126 pinned steps and 73 current upstream PR refs. All phase gates have evidence in [ACTIVE_PR_AUDIT.md](ACTIVE_PR_AUDIT.md), including complete first/reverse mixed and medium A/B, final clean mixed12 comparison, long-context capacity and exact disk restore, live tool/EOS and cancellation, real image migration and parity, full synthetic model/Metal/CPU/SSD/TP tests, and full maintenance replay/history verification. No further measured optimization variant justified retention after the tested alternatives; the final parser partial PR leaves broader renderer/agent semantics for separate dedicated reference/cache review. M5 Ultra performance remains unmeasured on this M5 Max. The default cache disk budget limits larger simultaneous long-context workloads, so validated capacity is 12×64K, 2×128K and 1×240K (all at 262144 configured context).
