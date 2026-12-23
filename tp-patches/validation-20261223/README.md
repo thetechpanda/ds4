@@ -65,6 +65,27 @@ fault injection, memory impact of the newer #1457 changes, or production
 tail latency. Generated responses differed between revisions. Exact
 source reconstruction of Edge does not establish inference parity.
 
+## Serial-policy follow-up
+
+The local Mistral branch was extended after the measurements above with
+`b668c6f7` and `b51923e3`. The aggregate patch now has 48 reviewable source
+commits. No speed or performance check was run for these commits.
+
+`DS4_M5_PREFILL_BATCH_MODE=serial` runs each member through ordinary
+single-session sync. It only affects `ds4_sessions_prefill_mistral_batch`;
+the standard server does not call that API. On real Nano, serial mode matched
+the scalar reference exactly at positions 17, 29, 20 and 48. After the
+cancellation sequence, standard errors were 0.000238 at position 22 and
+0.000299 at 51, below the 0.002 limit. Quality mode was 0.0000937 at 22 and
+0.0001335 at 51, so it exceeded the 0.0001 limit at the final check. This
+removes the large mixed-width continuation error while leaving a smaller
+quality-mode cancellation-history discrepancy.
+
+`make -j4 test-mistral5` passed on the current head. It exercises packed and
+serial behavior with synthetic Mistral 5 fixtures. Real Nano serial checks
+used the model and the two native-prefill test options. No response-text
+divergence has been established from these logit checks.
+
 ## Server data
 
 [Server metrics](server.csv) list each run. The first 15 fields include

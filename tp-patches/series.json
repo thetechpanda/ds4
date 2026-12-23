@@ -1,7 +1,7 @@
 {
   "version": 1,
   "base": "dd23541a2df726dae82fbba1cbb4fb233a6e5f02",
-  "target_tree": "b984cbc304d7142def1b3f14c39ea5f49bcc3c1a",
+  "target_tree": "c9f8c6372884ce7310c56fcd418be7f9fa93cc9b",
   "steps": [
     {
       "kind": "local",
@@ -251,7 +251,7 @@
           "source_commits": [
             "d45a66a04731b2d94b85f8595cffc0254ea9edd0"
           ],
-          "scope": "Reuse inactive scratch for larger DSA tiles; preserve native batch and Flash alignment, and use an explicit shared FFN layout only when its combined mixer and indexer auxiliaries fit. CPU estimator/layout fixture added; M5 Nano 4,096 × 262,144 score logits byte-identical and GPU state passed. Server A/B: PP -2.48% within control variation, reverse mixed active TG +4.9%, E2E +4.5%, zero errors.",
+          "scope": "Reuse inactive scratch for larger DSA tiles; preserve native batch and Flash alignment, and use an explicit shared FFN layout only when its combined mixer and indexer auxiliaries fit. CPU estimator/layout fixture added; M5 Nano 4,096 \u00d7 262,144 score logits byte-identical and GPU state passed. Server A/B: PP -2.48% within control variation, reverse mixed active TG +4.9%, E2E +4.5%, zero errors.",
           "subject": "Reuse inactive Mistral convolution storage for Metal DSA",
           "review_tree": "a1750c413a57485b5db2f903f25bf1c2c3881c9f"
         },
@@ -517,7 +517,7 @@
           "file": "0064-mistral-batch-qkv-overlap.patch",
           "sha256": "9d3d9f23a26a6c252b6a309e8aa9cb38ccde829aa606662212bdab34513f1494",
           "tree": "b3881c9d27d5008efa54a2dacbf65288434a0757",
-          "scope": "Mistral Apple M5, 12–31 native target rows; separate output buffers; default with opt-out",
+          "scope": "Mistral Apple M5, 12\u201331 native target rows; separate output buffers; default with opt-out",
           "subject": "Overlap independent padded Q8 QKV projections in resident M5 batches",
           "review_tree": "577408795be6fdd4f9c13a759f066cb295679a63"
         },
@@ -686,10 +686,30 @@
           "source_commits": [
             "8e0a4d10462083a6e9d73c7ae7c236d9cd65a735"
           ]
+        },
+        {
+          "kind": "local",
+          "role": "feature",
+          "reason": "Make progressive Mistral 5 Metal KV allocation opt-in",
+          "subject": "Make progressive Mistral 5 Metal KV allocation opt-in",
+          "review_tree": "b2ac87f903cf9011cdea4c04eae718dedadaa339",
+          "source_commits": [
+            "b668c6f7c09ab84f84e1a846ba2d7ab5a8d81e3a"
+          ]
+        },
+        {
+          "kind": "local",
+          "role": "feature",
+          "reason": "Add serial mode for Mistral batch prefill",
+          "subject": "Add serial mode for Mistral batch prefill",
+          "review_tree": "c7b4e1d16674732f06c1086b3f43670e83c0ab0a",
+          "source_commits": [
+            "b51923e3761dc835be12f87d8aeb7ebf2a1245c3"
+          ]
         }
       ],
-      "tree": "2debb6088321fb081ae54789228d7abe2d6167e2",
-      "sha256": "44e8005253a58aed7afe695c978a2ee5f3dda5dc154d46f2ccb88131d3703791"
+      "tree": "c7b4e1d16674732f06c1086b3f43670e83c0ab0a",
+      "sha256": "e07ddf8d36932494fba631c61ccc0fdf870b137f7c0dd096ae206d0366ba4327"
     },
     {
       "kind": "local",
@@ -697,7 +717,7 @@
       "reason": "Vectorize vocabulary maximum search on ARM and inline finite-value tests in CPU sampling",
       "file": "0000.01-vectorized-vocabulary-sampling.patch",
       "sha256": "3c9b47ddc23060444a1aa04e93014f83b0d1141c1cd46fdd722ef41ff1e87416",
-      "tree": "0326a0b382f3d3cb18adbaa0c41dc42723805e71"
+      "tree": "6b76487d655441894df8c14389fe707a01269d1f"
     },
     {
       "kind": "local",
@@ -705,7 +725,7 @@
       "reason": "Write server KV payloads once in cache directory",
       "file": "0000.02-pr1471-direct-kv-checkpoint.patch",
       "sha256": "93b9e01ff8487e970cdab284bd335f9b64cc2cbd3e0598d2efd7f282ee79f0b7",
-      "tree": "70b2537ef4f4fba3566a89458b3e9bcbb76adeb1",
+      "tree": "2db6f93be7e7db9afb1f53b597c1d631215e93db",
       "pr": 1471,
       "head_at_audit": "2ead80184370d79382854e1d21f4e78970b5a5f7",
       "source_commits": [
@@ -719,7 +739,7 @@
       "reason": "Allocate full threadgroup staging for non-packed routed MPP kernels",
       "file": "0000.03-metal-mpp-threadgroup-scratch.patch",
       "sha256": "30ed381f870b9a63577f1f358f0e2a8fce1e633fea736925f94d33a11db49d1d",
-      "tree": "7c029caf127f6fa948015c1a2197a1c81e130b56",
+      "tree": "f7f1e782fe31f3d94633eed2e9cdd8b9954d7afa",
       "scope": "Shared Metal routed experts including MXFP4, IQ2, Q4; full and partial tiles"
     },
     {
@@ -727,7 +747,7 @@
       "role": "integration",
       "reason": "Extend Mistral vision F32 activation tiles to shared BF16 dispatch on Edge",
       "file": "0000.04-shared-bf16-activation-tiles.patch",
-      "tree": "2d201484251405de90e4610f81b3531c31b77f9c",
+      "tree": "0b2d585f9ceea64f03162f41b3e7b98fa90ffa76",
       "sha256": "2202d0a2f910907025475555d189cfe3e09dd1bb86f13aa14bb46fd792236a3c"
     },
     {
@@ -736,7 +756,7 @@
       "reason": "Residual Edge integration adjustments against upstream main",
       "file": "0001-rebase-on-main.patch",
       "sha256": "2c89b1e9983a4b27bc0c4cd5b84aaf218700bdcf0573e250c5a244de0c9e7f3e",
-      "tree": "8f705f89b8f7e7bbe7aaa004c6ed66e676707fa6",
+      "tree": "df9bec420138d81b1254acc1b2ca165a42a8d096",
       "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
     },
     {
@@ -745,7 +765,7 @@
       "reason": "Linear BPE tokenizer and detokenizer",
       "file": "0001.01-pr1219-linear-tokenizer.patch",
       "sha256": "5850c991b22d1ed1c8662021fcdf7185fb3bcaaa03972dfcf0de2ed65e614806",
-      "tree": "50c6c0298ec8a9f9399030947710806319a5d036",
+      "tree": "d07e3793152059af6db998591daa3033cbfc9b8f",
       "pr": 1219,
       "head_at_audit": "b3f552f7c41ed917179ac249bbec48df40f77f7c",
       "source_commits": [
@@ -781,7 +801,7 @@
       "reason": "Keep literal chat markers out of the special-token path",
       "file": "0001.02-pr1284-literal-chat-markers.patch",
       "sha256": "f763d77c31959438a2c624bc76c873d2c78b4ec1eb6707ae367ea9bb1ee8c2bd",
-      "tree": "eff2a71f4956bde369ff28c6c8b306a147143746",
+      "tree": "a2d89308c321b053b0242c727eadabd4deffa1fb",
       "pr": 1284,
       "head_at_audit": "138cb394cbba9a0a7a924422945c84ec6fd29b7d",
       "source_commits": [
@@ -833,7 +853,7 @@
       "reason": "Rewind stop boundaries and retain text-only continuations",
       "file": "0001.03-pr1000-stop-boundary-rewind.patch",
       "sha256": "32942f55b705eb674ae539fe6b47c845b054a5f934c8ccf6ccf9d6e0dd1126ab",
-      "tree": "c87c296caf4af1c34e67d29e548d3b78680702bb",
+      "tree": "578306b875fdf8a8d7f0c6f994e0511d9f3f13b5",
       "pr": 1000,
       "head_at_audit": "933e3246a041250b6d2c04f68d39b526cd96c31d",
       "source_commits": [
@@ -862,7 +882,7 @@
       "reason": "Radix-select top-k for the V4.1 indexer",
       "file": "0001.04-pr1060-radix-topk.patch",
       "sha256": "f5c9ee6a55a9dffc26041d0ff72e2d6463f8b397a20891f3463ff380a8b3103d",
-      "tree": "5ce85f9d798752ff442a901d59eca864ecedc990",
+      "tree": "379c56e9c3e7d61384eb67eea8ee6f749f45ac1c",
       "pr": 1060,
       "head_at_audit": "be6a8ce4c07bd46a46dc67c5d53703393b7e445b",
       "source_commits": [
@@ -890,7 +910,7 @@
       "reason": "Schedule batched prefill, decode and KV swaps",
       "file": "0001.05-pr601-batched-prefill-scheduling.patch",
       "sha256": "db1193db974094335148c955e15b51d53b8c1eec123f0ff567e4901af056e234",
-      "tree": "18eab06c48cb44f4db310f3bb2f467ead501a3cf",
+      "tree": "87d5abec10b1c8f3028d7d2fb2b670929d0246ed",
       "pr": 601,
       "head_at_audit": "8a12a63e1585afbe19260e57ca76d8ce0595ad6a",
       "source_commits": [
@@ -930,7 +950,7 @@
       "reason": "Decode-shaped V4.1 indexer kernels",
       "file": "0001.06-pr1061-decode-indexer.patch",
       "sha256": "8377c986d34217633a765d1aed432710e6439b0f8bf135f49214b74973b4f89d",
-      "tree": "55b9361e6da4df0b92f7dd6fdd5297c42cc57868",
+      "tree": "8633ced5f19291a9bbb97373d3cfdd54ff7b5584",
       "pr": 1061,
       "head_at_audit": "6856a23af3df4264402750a886143e6685c7436a",
       "source_commits": [
@@ -957,7 +977,7 @@
       "reason": "Allow prefill bench chunks",
       "file": "0001.07-allow-prefill-bench-chunks.patch",
       "sha256": "e7cc9a3f5cd50cb36c1eaa7fbcea8c9ce52867a302aa9f6aa9050605ebfca73f",
-      "tree": "0c62fd19090a04d6841832e1c31b3c98fc4ecef8",
+      "tree": "2200de87e69598ddd7ac0a94ffb257901a2fc241",
       "source_commits": [
         "0552b28c72e7eb71f1997374fb38a3ed93963c4e"
       ],
@@ -972,7 +992,7 @@
       "reason": "Tensor attention comparison",
       "file": "0001.08-tensor-attention-comparison.patch",
       "sha256": "9c20cba7f60aecac7c635ef769807e3cc0d09c98784db5304eac38972707fe6b",
-      "tree": "ec3f3261d4291aa90683a0260e46fe77aadc07ae",
+      "tree": "f8667c7926065b964f542c22e1806a5328223ca4",
       "source_commits": [
         "7c53feea67b94bb8af3cb935200dec13bddae459"
       ],
@@ -987,7 +1007,7 @@
       "reason": "Experimental kv restore",
       "file": "0001.09-experimental-kv-restore.patch",
       "sha256": "02d7c53a40bf5782674098a83b81195f901aa550a778d61619f2e8cdfc3c3d5d",
-      "tree": "c2b72991a06f3b54611fe1ec364100cc086e624c",
+      "tree": "5ff7fa46abe7f288ae6ce4d67d276db85ff360c7",
       "source_commits": [
         "d61e4b6863ac6d6190fbb92c17f2a6356aef0f2a"
       ],
@@ -1021,7 +1041,7 @@
       "reason": "Find rendered-token disk checkpoints and prefer deeper matches",
       "file": "0001.10-pr1059-rendered-token-disk-lookup.patch",
       "sha256": "694a11b0f5474b34020c19ec480ee02765f5dbb9520e6dd9335290e874c1f7d6",
-      "tree": "c16a60ca012c86a88bbf55f7888519e0dc764495",
+      "tree": "e4987b26e8106416899b635505e1264baf277657",
       "pr": 1059,
       "head_at_audit": "0e4d448b1fd258b100a4ae2d9e9a1b6f108bb968",
       "source_commits": [
@@ -1051,7 +1071,7 @@
       "reason": "One pass text prefix checkpoint",
       "file": "0001.11-one-pass-text-prefix-checkpoint.patch",
       "sha256": "f858ccd8ed2d869414456618373faf52baa1c657a9a49a77f26a39db355a9196",
-      "tree": "f13af5a7f73b9176908aec23baaf8eb72859e380",
+      "tree": "ee5dc116b7f2a9d062d343d8bfe65368df842a2e",
       "source_commits": [
         "e6f1e9bf6f1f2df93ee437458d06878191d26f14"
       ],
@@ -1085,7 +1105,7 @@
       "reason": "Qwen api guide",
       "file": "0001.12-qwen-api-guide.patch",
       "sha256": "c2d73bcf44afb16f50e5010d487c21a25caa1a3570e5bd047474d160c8989284",
-      "tree": "efec0b5f1dc44b4ce6211ac973052dd57f3ebacc",
+      "tree": "633d022565fce1b08d712e825844c6d78742e9ea",
       "source_commits": [
         "2db0cba4c24e53c8b1139a5e8bf60ae8b1f34e08"
       ],
@@ -1100,7 +1120,7 @@
       "reason": "Honor rewritten history in live tool continuations",
       "file": "0001.13-pr1175-rewritten-history.patch",
       "sha256": "97c64c297356d69038e0ac6aaad3d7f254da97e1d7d880da33eeeb122071eb0c",
-      "tree": "1c9b94dfc63645b34068cf7c745bc8f04824b3d2",
+      "tree": "f3c89105ff2d45c5d8e2f010b97cd9d7068521dc",
       "pr": 1175,
       "head_at_audit": "4e113c7a742bd40f15ffa508a6204f0f3b2c9411",
       "source_commits": [
@@ -1129,7 +1149,7 @@
       "reason": "Preserve Qwen Responses final-answer cache reuse",
       "file": "0001.14-pr1206-responses-final-cache.patch",
       "sha256": "6ef747272d228c76a7770be1c39a13fcfde697349503290ed173d61faa4405e8",
-      "tree": "954a234f1423f3e667cea1102d7dc74dc1860912",
+      "tree": "2d35a46895856d2bda3b9457e406f4383a6b89f6",
       "pr": 1206,
       "head_at_audit": "c7a0d8aac82a07ff894c631a862c2e44130198ba",
       "source_commits": [
@@ -1173,7 +1193,7 @@
       "reason": "Restore pre-image text from an in-memory prefix snapshot",
       "file": "0001.15-pr1153-image-prefix-snapshot.patch",
       "sha256": "8ad6a9bf9f0143603557d4628f528db5bf2615822388307424e6b6e0d1290510",
-      "tree": "f3dff96caa6e73722ee42c53f0cdd3b32b00d070",
+      "tree": "a6c7c1ab9f00110abf4d7734eb095813d0d133ee",
       "pr": 1153,
       "head_at_audit": "ca9df3af273523d1f7bcc8358450dd1d273beeb7",
       "source_commits": [
@@ -1219,7 +1239,7 @@
       "reason": "Accept WebP images and preserve Pixel orientation",
       "file": "0001.16-pr976-webp-imageio.patch",
       "sha256": "9068dec85e0229bf146a1c20bd4612e5596ec35477af5f28f3f75301055cfa34",
-      "tree": "d54955262edaa5885dbb0fbdb5a91283bb4562e5",
+      "tree": "8bd0e510e289d1595b6c1ea5e498f6899468c044",
       "pr": 976,
       "head_at_audit": "f40aedb29cb5c5b76f0c594eca864d530d5d1210",
       "source_commits": [
@@ -1238,7 +1258,7 @@
       "reason": "Parallel fp8 kv reduction",
       "file": "0001.17-parallel-fp8-kv-reduction.patch",
       "sha256": "e003506c165a561b85689ebe5dfb581e6a867df33f04e0956cfa3d8e2316925c",
-      "tree": "778ddbaa4238d44835df0a48d8a65494c23495b3",
+      "tree": "8154fa3f776b87de5ea25047099e11d92015ea4e",
       "source_commits": [
         "7061e4a7df87edcc6e0095a22b1b1be4e88f7630",
         "ee9e657075de49cdc11dd5d9c0db1ea906c279e7"
@@ -1255,7 +1275,7 @@
       "reason": "M5 q2 sum6 decode",
       "file": "0001.18-m5-q2-sum6-decode.patch",
       "sha256": "6375d30e70878fea9446a2089d401bfee22168bd6bdc2d20e757610acdb5cd53",
-      "tree": "1f5be5f1029bfe601815840c6ff8f1a410b50c24",
+      "tree": "f0349d6384ac431853fcebcbe3880c76c7f3b80d",
       "source_commits": [
         "dc1e7e27f96a05762988719e43fa3910b6b2a55b"
       ],
@@ -1297,7 +1317,7 @@
       "reason": "Protect the disk KV checkpoint used by the next request",
       "file": "0001.19-pr1170-protect-disk-checkpoint.patch",
       "sha256": "cdd7dc232bc4439318387aafe43b4b4a27a6618171b9017e68f1c077053f6d60",
-      "tree": "f93f4b804acc927b7785b6bb97a379148b581c74",
+      "tree": "9ad0ed112f3db44b7f29e364b68e0315280c802c",
       "pr": 1170,
       "head_at_audit": "80db39cb95839174c1ea859bce0e49d54449cf1b",
       "source_commits": [
@@ -1318,7 +1338,7 @@
       "reason": "Defer hyper-connection writes and retain CUDA linkage",
       "file": "0001.20-pr1150-deferred-hc-write.patch",
       "sha256": "12ea120d246cba0ad8def21790e1809b61d3a3d9dac4297a40ed8cf78fb9bd41",
-      "tree": "9cfbcb502ceb84a35d6729a60e8129c035076601",
+      "tree": "29ea40eb1ed348aa4b37907616777116f981f079",
       "pr": 1150,
       "head_at_audit": "04dbebe768ac00d3144b39363a00244a2117e994",
       "source_commits": [
@@ -1398,7 +1418,7 @@
       "reason": "Glm kda q8 decode shape",
       "file": "0001.21-glm-kda-q8-decode-shape.patch",
       "sha256": "08b8e7d814776875a8dd8f757e5f6b3d7cd5d6498f9a26ae4e0ea56102a7192c",
-      "tree": "8fe3b1b26fe5d26154082b4f5aa20936faa7cc14",
+      "tree": "aeb5a064f115e6ac1c57cbc30bd21a44599c7689",
       "source_commits": [
         "85d567f542a7981867fcc0846644684bf7799cc1"
       ],
@@ -1441,7 +1461,7 @@
       "reason": "Qwen native bf16 tensors",
       "file": "0001.22-qwen-native-bf16-tensors.patch",
       "sha256": "fe58ad928c4fb5493fb5888ce824a0eb370a75c262c9ea0e2f151ec55def8c8c",
-      "tree": "b21955b8ed406a1be7de88cf3a577f52cf7813df",
+      "tree": "6e875a3400622f5e84c0248b1d7b5aa7333e88c7",
       "source_commits": [
         "a591c2cab884b08b9eeebe0aa775fd1e638f7e0c"
       ],
@@ -1456,7 +1476,7 @@
       "reason": "Qwen qsa tensor prefill",
       "file": "0001.23-qwen-qsa-tensor-prefill.patch",
       "sha256": "8c9c0f49889546d38dbe473761e3a6aa0d6176b0468ef5aa5a315519b6cf76a6",
-      "tree": "07f4723a1c8a9455a89b5fcc38b1703e4987544f",
+      "tree": "3a5d19ebf8089a8c349a02e4d4e463e5343c5258",
       "source_commits": [
         "5a2724f847b795b839eec15f3bb54a71f453615d"
       ],
@@ -1471,7 +1491,7 @@
       "reason": "Reconcile local Qwen Metal tuning with upstream",
       "file": "0001.24-pr1056-qwen-metal-tuning.patch",
       "sha256": "c08dfca2e6a909d5505a1f69ca120127a141fd740f86c01a7b44bbd4feb73e9a",
-      "tree": "8039781bfb018399b169f5dd64b1c35089565745",
+      "tree": "66abf6e33d6238fbf6d7a229a7d17ca4c3a6aa5d",
       "pr": 1056,
       "head_at_audit": "9eb4a12f253407719f5a14d5de7b1a46267b0c12",
       "source_commits": [
@@ -1517,7 +1537,7 @@
       "reason": "Specialize m5 resident moe",
       "file": "0001.25-specialize-m5-resident-moe.patch",
       "sha256": "df8d868e7d55cc4f04f7954db5f1ffd21dd4fea1f91572f95e2d1df0f8bbdaeb",
-      "tree": "6b6a902eb0753a1095d44b8e106c81471e677a47",
+      "tree": "a88b2a79ba79e3cb945d7efefda3b6f6df89e54d",
       "source_commits": [
         "8ffe285dbbd379dd83d3ade0488254aa86025f77",
         "c7643ebe23f0323b7a9dc5a26fe5985ace5ac138"
@@ -1563,7 +1583,7 @@
       "reason": "Key tool-conversation KV checkpoints by the visible transcript",
       "file": "0001.26-pr1058-visible-tool-kv-keys.patch",
       "sha256": "81156f9a1dfbfa764dbab3eeb67321400305f987d70143a1d4c9dd8273ac8e52",
-      "tree": "f441d7319fbf69cbd2faabc8c0967103715cc1da",
+      "tree": "fd4ac1759addb1d0475b3825c8319b82edefeab2",
       "pr": 1058,
       "head_at_audit": "889b2c0210c730158120a089fb2d39cba372d4aa",
       "source_commits": [
@@ -1646,7 +1666,7 @@
       "reason": "Retain bounded Qwen Responses prompt checkpoints",
       "file": "0001.27-pr1200-bounded-prompt-checkpoints.patch",
       "sha256": "96671996857e2a6f7bb64074b3dcd0dd9096a6627f8351f9bfc96ef952bb7fb3",
-      "tree": "9f5d8de3cc964f1ff715d173b02369f9efaa5f9d",
+      "tree": "07fbbdbf1dfc752198b0b6a74eaad4a67faa602f",
       "pr": 1200,
       "head_at_audit": "06d48c0dcff4a9f47ca7e6722cc7759998d5644b",
       "source_commits": [
@@ -1701,7 +1721,7 @@
       "reason": "Validate live tool parent history",
       "file": "0001.28-validate-live-tool-parent-history.patch",
       "sha256": "a715ecd2336fd28444ed18741435a9572ab33e29c8c18a6c9d4a6786c6fd37a6",
-      "tree": "01fe291c19642c05c60c1f0eb7f79f7504bf96fa",
+      "tree": "ae67cfcc00400f2d9351f07c7193e57191996f0a",
       "source_commits": [
         "c747f239cba3707e47e8ae9494031511856d4ca4"
       ],
@@ -1778,7 +1798,7 @@
       "reason": "Preserve exact tool-call replay across KV checkpoint restores",
       "file": "0001.29-pr1169-exact-tool-replay.patch",
       "sha256": "d189104d762fcfbf6977a1254fbafc4a5b55be6f1d3d086cd7960f633dd7a624",
-      "tree": "65a777249a6594266d03a251c3e9bd21251d5fb7",
+      "tree": "cad5de97a2c6d1b4b6f950153d8e23cfd616be39",
       "pr": 1169,
       "head_at_audit": "83b3e88ab81b160ae5a01c978284430242601535",
       "source_commits": [
@@ -1817,7 +1837,7 @@
       "reason": "Recover incomplete tool call",
       "file": "0001.30-recover-incomplete-tool-call.patch",
       "sha256": "4fee7ba1e54328f06596d5bbae482ef6b664f62dcb023f180555ea46f92375ef",
-      "tree": "6dab0872eb53b6c3d40f7fa695490b154396a58e",
+      "tree": "88843f9c06546d4537e022a9e192afe20427f63d",
       "source_commits": [
         "4c8757e8a664f8e88016e9b1564681a5d0877b8d"
       ],
@@ -1832,7 +1852,7 @@
       "reason": "Png and multimodal cache",
       "file": "0001.31-png-and-multimodal-cache.patch",
       "sha256": "33aaee8c8e13d56c75839a0496235ccd6b535fdad39cbdfc9906b481a43ea2b9",
-      "tree": "13f035e91880a54e4daf3299bf1404c6e16e2e0d",
+      "tree": "9687d430ed9694d56387d03b3c0595cf14e62d2d",
       "source_commits": [
         "a2e700323938fbac43e7407de118b736d25fd6e3"
       ],
@@ -1858,7 +1878,7 @@
       "reason": "Recover text prefixes",
       "file": "0001.32-recover-text-prefixes.patch",
       "sha256": "0cd27381f3ee960c184e5873d6bb0b004ba1a14109e1d636b3d2d1f448ac4232",
-      "tree": "279caf831b6ebbda1c7f25233b53412df17e21a8",
+      "tree": "df634c6b69b5f19bd0c7800d983d4c07d51e8417",
       "source_commits": [
         "ec3010b85af82483b418721387a926f563850158"
       ],
@@ -1887,7 +1907,7 @@
       "reason": "Replace invalid utf8",
       "file": "0001.33-replace-invalid-utf8.patch",
       "sha256": "c7045d4b25b4ba04fd17cb4ce9af3b310db4a4445e82b31902f898f34661e33a",
-      "tree": "d3cc9b8f78d6cfe4e45142106bc6e782165a8dc1",
+      "tree": "2409d00e7e5ca4dac829b3fbf038843f44de34d2",
       "source_commits": [
         "4a07ccab61d1d5078767b03445a963c3818f2701"
       ],
@@ -1902,7 +1922,7 @@
       "reason": "Fix quant fit overflow",
       "file": "0001.34-fix-quant-fit-overflow.patch",
       "sha256": "2c5c4a64b9b96746dd1b24f7ad9ae11a61f6898d685f27354bc4b54a404fc64f",
-      "tree": "4ca2f6ac26e34d492bee58f0f10e138e6f2291bd",
+      "tree": "a4dd5063f3fc2a9a9f203d528611bf53989fe9e3",
       "source_commits": [
         "0c2c47cdd28d1f48683129ca22d7db9452bca5ab"
       ],
@@ -1917,7 +1937,7 @@
       "reason": "Preserve bounded cold cache prefix",
       "file": "0001.35-preserve-bounded-cold-cache-prefix.patch",
       "sha256": "ce0fab4402d964eafe65cc4ee1634352c92b3924126ddd562c689445896b24f5",
-      "tree": "2d21e8d9350b515e20e96feb3759261d9cde397c",
+      "tree": "a2fa8554ef5bf6a85b01f1bca8848cc02edc70ab",
       "source_commits": [
         "06f5de7bed844e04973c9f19528590d3b029adba"
       ],
@@ -1932,7 +1952,7 @@
       "reason": "Stop repeated invalid tool calls",
       "file": "0001.36-stop-repeated-invalid-tool-calls.patch",
       "sha256": "52c4c4d8b057436127e4c077390c41805d87a8c9d79035851427c3f079467b10",
-      "tree": "061c8c7ff0d5d5ccafa5614aae7277979551c12d",
+      "tree": "63e6c77c2ae8974c6bfc81b240a4d8c371b1ee45",
       "source_commits": [
         "7c2b1a3d0fb65e95c937224494470ded2b4cdb67"
       ],
@@ -1947,7 +1967,7 @@
       "reason": "Link qwen memory darwin",
       "file": "0001.37-link-qwen-memory-darwin.patch",
       "sha256": "9bca54530ec2df13b2d843333df685fee445511cc592d04a8e4b94199f145ef5",
-      "tree": "a18a7140e4bf4cbce5b2925ddfbe9ef8481b22b7",
+      "tree": "b8da4fc21071cb10b6032bffbabce18b98021396",
       "source_commits": [
         "669977dd9f059597428c92ac2b4c22f35ac4f24c"
       ],
@@ -1962,7 +1982,7 @@
       "reason": "Queue resident V4.1 decode through the logits tail",
       "file": "0001.38-pr1041-queued-v41-decode.patch",
       "sha256": "3c9f526ef05bd41695f6c1bed81a85452892ead67c6e41587fff774b1441240c",
-      "tree": "cc5027ccd98eb0d3248b5febb2d16acee1ff2430",
+      "tree": "9ab0ae8d3566944981c0acf3ebc43575473090a1",
       "pr": 1041,
       "head_at_audit": "fdbf7f27ec074251badbdbb6c21ec9e3c3f09759",
       "source_commits": [
@@ -2030,7 +2050,7 @@
       "reason": "Wide-tile V4.1 indexer prefill scorer",
       "file": "0001.39-pr830-wide-tile-indexer.patch",
       "sha256": "ed3310d91f513246a601d66bbb91714f48a1e70f1efcef53f111c336e8cfaa1f",
-      "tree": "71bd342f64356fac6869ce90d549eb15ccf46175",
+      "tree": "b931a9755dc66180361962fc32fb65602fbe255a",
       "pr": 830,
       "head_at_audit": "55b7103746d578a1ed931fa5c782efcb32a8e7f5",
       "source_commits": [
@@ -2047,7 +2067,7 @@
       "reason": "Optimize IQ2_XXS MoE prefill with half LUT and split MPP",
       "file": "0001.40-pr864-iq2-moe-prefill.patch",
       "sha256": "0f2b022887540ebb8c282ad715b943f65cc692aa2bdd1b1d6e55394914519a1f",
-      "tree": "1e82d9d5673c62d4a769ca26e8ffcccd25cf9ea5",
+      "tree": "dbea9b5d96ec5987e067612beae22182ce257ef2",
       "pr": 864,
       "head_at_audit": "482e246a4479c8bf3a6ebbae93987322f0776e37",
       "source_commits": [
@@ -2064,7 +2084,7 @@
       "reason": "Reuse DSpark snapshots for immediate session rewinds",
       "file": "0001.41-pr1003-dspark-rewind.patch",
       "sha256": "48512c45ddbf676cc7bd151b153750bf5fffe38a4c4be05d0f8afb024b6a4181",
-      "tree": "f67bf77ff464104bafc6937d3901f7dc1550ad92",
+      "tree": "f14bf73eb2a98fba3b7240fd0ddaf232bc189d3a",
       "pr": 1003,
       "head_at_audit": "4e9574b49db02406bce37ba25c28aac6ee2c96da",
       "source_commits": [
@@ -2083,7 +2103,7 @@
       "reason": "Follow the engine prefill cap for idle prefill quantum",
       "file": "0001.42-pr827-idle-prefill-quantum.patch",
       "sha256": "1360319fa5307466cd35036dfccbfad0bdbfe320e02d76e65847961e39d0e08b",
-      "tree": "108b35335cb726e6644c9be3a56644cc0e23c3f1",
+      "tree": "8054502cd5e537499072fa1edf7c707d489fb1e1",
       "pr": 827,
       "head_at_audit": "82569b1002ee2753e9560af37c2a88ab3666cee3",
       "source_commits": [
@@ -2100,7 +2120,7 @@
       "reason": "Opt-in auto-reduction of over-budget image histories",
       "file": "0001.43-pr971-image-history-reduction.patch",
       "sha256": "7eab508ced38a42edd06a7472c1d138bbed9de8d631a4d2ea9459e7377eedaff",
-      "tree": "da98753ac00507d0fa9720f949a58204c39f4a6b",
+      "tree": "fb5aa2ff04f32a04ac223f5eb905342aa8e262e6",
       "pr": 971,
       "head_at_audit": "787364e9e04a783ad99a361b79b87e40bcf6c6b3",
       "source_commits": [
@@ -2117,7 +2137,7 @@
       "reason": "Retain eviction-victim accounting regression coverage",
       "file": "0001.44-pr765-eviction-regression.patch",
       "sha256": "b4ebbdc6e6c839aff6f07d588fa4a596eaf78e01e7222d1b0efb8991e4bf0756",
-      "tree": "4519b3f38f22542906df854b882b792d81d31248",
+      "tree": "f4edb8e7960990e5c8bfb6e8382cd57123c0274e",
       "pr": 765,
       "head_at_audit": "6ee3fb53b77daf533c4ced74d01195749e982ac3",
       "source_commits": [
@@ -2135,7 +2155,7 @@
       "reason": "Defer unterminated Qwen tool calls to parse-failure recovery",
       "file": "0001.45-pr1163-tool-parse-recovery.patch",
       "sha256": "98512b1e5a867356ecc5e8d627f8ffa635cef6fc9b27a0328d69daf1dfb56589",
-      "tree": "9acaf1c5b1ba93f02169f2a75264f1ef5aeb474b",
+      "tree": "eb8ac1616868da1dfb987b0149e859d9b2266719",
       "pr": 1163,
       "head_at_audit": "115ec4310894ba9b1a9905b71f8e1b2df69e8baf",
       "source_commits": [
@@ -2153,7 +2173,7 @@
       "reason": "Let the memory-text tier survive images",
       "file": "0001.46-pr1221-image-memory-text-tier.patch",
       "sha256": "07701a3efa16144a8897d8ec1063555c3fd5158323336a60981ce0b90b8c07d7",
-      "tree": "7de781e94afe62d2a229864974272f2335aefc70",
+      "tree": "b67be109285f1faeeabacd8750dd67e122049c76",
       "pr": 1221,
       "head_at_audit": "4b34fc0df8ac7e2d73d33f420851a5bbc244b2c7",
       "source_commits": [
@@ -2183,7 +2203,7 @@
       "reason": "Precompute vision resize tap weights",
       "file": "0001.47-pr1008-vision-resize-taps.patch",
       "sha256": "386e600e659f9acff9293a11610770181a6610f6e62d0a1c6da4cad3816f952a",
-      "tree": "893e46b913150ff3da49ccc3b5c8a0807d70f9dd",
+      "tree": "843de4a38329953d708cbb57b1c4a8724cb9f52c",
       "pr": 1008,
       "head_at_audit": "7d14832f4d97912e26d8ac6105d8b887c6c6deb5",
       "source_commits": [
@@ -2210,7 +2230,7 @@
       "reason": "Accept inline images on tool and function role messages",
       "file": "0001.48-pr944-tool-role-images.patch",
       "sha256": "4cab84c785041419a61357a3a035a9c2a974bd4fb3e84a14edbd23c0cd19364f",
-      "tree": "22e90509d020119ed25532b5292ad95ddf68a6f4",
+      "tree": "a8050ba5e44ccfb69f0a15c7209681fc286c9720",
       "pr": 944,
       "head_at_audit": "20a2c50c074f45056de24249ae99763932e8bdd8",
       "source_commits": [
@@ -2227,7 +2247,7 @@
       "reason": "Use tuned BF16 tensor-unit matmul for the GLM prefill router",
       "file": "0001.49-pr1177-glm-bf16-router.patch",
       "sha256": "1fd63f8c5b869c9d80b64ed272f1ef106ed8e51f32518216fbf2307531848c0f",
-      "tree": "efac04274068f2de3c2f1f3c785a59f637107626",
+      "tree": "b9eef109d9953eee33d271c7872ccf622c20613b",
       "pr": 1177,
       "head_at_audit": "71268a1e988bcbbcf71c7cc34683c0986b2ebfe4",
       "source_commits": [
@@ -2244,7 +2264,7 @@
       "reason": "Fix Qwen tool-turn disk keys for reasoning-echo histories",
       "file": "0001.50-pr1212-qwen-tool-turn-keys.patch",
       "sha256": "a9e7440110dedfc9c7f2c3feed0531fb276e313f023cabef1b0a4d1e618b5861",
-      "tree": "3321127e1850f62ab4e40ff5801f791b1e780c6d",
+      "tree": "a27cc41286d076fedb20f4a311efb307ffa4c2e5",
       "pr": 1212,
       "head_at_audit": "5cc8f274762a61d7088dc414ccf06e110b547f9f",
       "source_commits": [
@@ -2273,7 +2293,7 @@
       "reason": "Reuse Q8 weight loads for two to eight decode rows",
       "file": "0001.51-pr1286-q8-decode-rows.patch",
       "sha256": "a51214885306537c426c6ce38fd8c04c7da1b8e0e6e33e0dacb05850f9a4d226",
-      "tree": "c31731ca47c7a4716d1831c25421ac3dd88a4f58",
+      "tree": "cd195dccbe1503b1d8aa89543342a9e1bb9a984a",
       "pr": 1286,
       "head_at_audit": "ecfa7a1e060ef643de055a4a6ed79a6de96cdc41",
       "source_commits": [
@@ -2301,7 +2321,7 @@
       "reason": "Correct IQ1_S and IQ4_NL GGUF block sizes",
       "file": "0001.52-pr1156-gguf-block-sizes.patch",
       "sha256": "a3f95f74d5267ec02caf28dc1e1b5eec6295cfba8341f1e7a6cea4a45018deff",
-      "tree": "02fe009cc92a0a1dae9d626d7a6303bf71fbe8db",
+      "tree": "10432d37d48aa6653227dd7ca8319fb7173ae9f8",
       "pr": 1156,
       "head_at_audit": "f63ae1d8b691e3789ba6e3762cbbc2b26e199451",
       "source_commits": [
@@ -2319,7 +2339,7 @@
       "reason": "Ignore local workspace",
       "file": "0001.53-ignore-local-workspace.patch",
       "sha256": "7090c10d78712f86052ba66d0672daabe354337a921bb7a04210711a69d8aae0",
-      "tree": "14aaec6c77de65af961e63322c1924fa8d013678",
+      "tree": "4b36853103dcc01ceb3a31da87b192fc4646b1c9",
       "source_commits": [
         "0813a25e4163ad103abf6b00d731dfe2cc1ce1ee"
       ],
@@ -2334,7 +2354,7 @@
       "reason": "Glm prefill selection prefix",
       "file": "0001.54-glm-prefill-selection-prefix.patch",
       "sha256": "a1f0bdb5e05fe7637d690b00f45c1a9b56cf81ed9390ef40b8f1fb232442cb73",
-      "tree": "285cea1a064c62d43cb9f452a0d45fe3f20a291b",
+      "tree": "9e01114eb5e44c7bc7f4e6cdf62b5c54b4f86920",
       "source_commits": [
         "2d65a5f643c618004668a8d004011f6d80b38b63"
       ],
@@ -2351,7 +2371,7 @@
       "base": "b3f50180ec2c7324892be1f50bc83555ccb8d5e7",
       "commit": "2d48e3b7e1655d3787e099577d907a154f15fd88",
       "head_at_audit": "2d48e3b7e1655d3787e099577d907a154f15fd88",
-      "tree": "795259c5f935fcfafeddb5be62a15e1d8b760227",
+      "tree": "792b2321fc3cc376e6f3587b9318d59a7de8a3e3",
       "file": "0002-integrate-pr1328-streaming-overlap.patch",
       "sha256": "b3096154e328c3c79a7c32dc5ae37653c1d2f0121973a17161de11c756d07b40"
     },
@@ -2361,7 +2381,7 @@
       "reason": "Adapt image disk KV reuse to retained cache and snapshot behavior",
       "file": "0003-integrate-pr1322-image-disk-kv.patch",
       "sha256": "f6bba03ee10f8f4d8b274674fcf9514231354616f39ec3098078fdec4b1a743f",
-      "tree": "277abb9de7676a090e66f691702d0b475d9b2e7f",
+      "tree": "7f35da34e1452ff78e4bc938197b118a765d2811",
       "upstream_pr": 1322,
       "head_at_audit": "15b721628e9cbe4f061e4bdf0813fd372882d783",
       "pr": 1322
@@ -2372,7 +2392,7 @@
       "reason": "Adapt last-user cold KV anchor to retained cache and prompt handling",
       "file": "0004-integrate-pr1323-cold-anchor.patch",
       "sha256": "05da3a5cdaa08ebc792c44afe56ec5d309671aae69af071ef69e97643d55c0cf",
-      "tree": "01aeae58e8a5aeadfbe61c082f523b299b7a7cb8",
+      "tree": "db47f91946fd2f3681059d4e2436fafff3777a6f",
       "upstream_pr": 1323,
       "head_at_audit": "78ec082e4b5718bb66691111a2007cdb587a70a7",
       "pr": 1323
@@ -2383,7 +2403,7 @@
       "reason": "Keep the model-free CI gate and add portable coverage from the last PR revision and Edge regressions",
       "file": "0006-integrate-pr1312-ci-gate.patch",
       "sha256": "f86be1755470d90300916f1eb8c7ca74b6bbc4b09539f7b1bc4ddef9202cc199",
-      "tree": "9875c4d78b0e22bde8ba7eb3906bcac8dc004d4f",
+      "tree": "807a69314f6f507c84b0c28808ddffd0ea52b90d",
       "upstream_pr": 1312,
       "head_at_audit": "c8a953899fea89438a14bde12f20eb378568876c",
       "pr": 1312
@@ -2394,7 +2414,7 @@
       "reason": "Restore the merged Metal Q8, rotated GLM attention, and upstream IQ2_XXS shader paths",
       "file": "0007-repair-merged-metal-shaders.patch",
       "sha256": "217ff5fe3cd1f5792a58fed192915bdcc9ef4d21cba135c4217ae7b9ff5fa7de",
-      "tree": "2032d2b50f7ca9f2003bb48e8c52ac2ed80e1809"
+      "tree": "d73978dbda7d36f07241b6c2068a7a341e405677"
     },
     {
       "kind": "local",
@@ -2402,7 +2422,7 @@
       "reason": "Add native concurrent embeddings, nonblocking full-GGUF-hash IDs, per-second aggregate metrics, and an optional disable switch that skips the hash",
       "file": "0008-add-native-embeddings.patch",
       "sha256": "b8430e4a1c9aba06638a92bbc8c41024b537727d01ee6124e96a814489c23960",
-      "tree": "aab7a879ea81ddac638364d545def5f37bb20fff",
+      "tree": "3636f5f407cd41160c68133d15c486c56ba7490b",
       "folded_steps": [
         {
           "file": "0030-disable-embedding-endpoint-and-model-hash.patch",
@@ -2418,7 +2438,7 @@
       "reason": "Add an image-only batch client for higher vision request throughput",
       "file": "0009-add-vision-batch-client.patch",
       "sha256": "a82b578e2d19c92784f66fc814b65f3cecb029db89d9c3abb2b6ca91866754df",
-      "tree": "a5a469707cb4d5bf8709123db8e8341ee560564e",
+      "tree": "708fec2625c6b247d543558983e12a778dec3511",
       "pr": 1278,
       "head_at_audit": "deb67646769e337cfc925e161b3b318bdae25cd1"
     },
@@ -2428,7 +2448,7 @@
       "reason": "Add experimental server scheduling, fair shared turns, configurable waits and session limits",
       "file": "0010-add-server-scheduler.patch",
       "sha256": "43e7b13c04dfb142be646fd692c00f101cb72e95b1b73704f16d806f50ad7baf",
-      "tree": "86244ef1bea2a2ffb9b9d43d0a0d25fd8375fd27"
+      "tree": "f56a4a36686f8b0ef88d0fdc8eb38e768ad32cab"
     },
     {
       "kind": "local",
@@ -2436,7 +2456,7 @@
       "reason": "Adapt PR #1343 to persist and restore image-conditioned KV before the shallow text fallback",
       "file": "0011-integrate-pr1343-image-disk-kv.patch",
       "sha256": "9dce3b0e87c3b0a2fbb0c832a94adde28be71df5b59f33d10b6f7e7106da00ed",
-      "tree": "47862f8a9339033e64766edbec2672ef6007726f",
+      "tree": "49f36098e40961a5ac79f4b544b550a28bb2fb45",
       "upstream_pr": 1343,
       "head_at_audit": "fffc283ef0931743c2b35b0bd268f10a869c2ecb",
       "pr": 1343
@@ -2447,7 +2467,7 @@
       "reason": "Prefer compatible deeper text disk checkpoints before the slot prefix snapshot",
       "file": "0012-prefer-deeper-text-disk-checkpoints.patch",
       "sha256": "7428200e5d97198b4a293ef7893528f2860fe14a330e078dd8f5f26b54f1cc85",
-      "tree": "7ae6cf6178a2ceaff7d6af1288cfec1fbd7eaddd"
+      "tree": "0cfe87898c05e2452a3b3e52639a351ec46861e3"
     },
     {
       "kind": "local",
@@ -2455,7 +2475,7 @@
       "reason": "Canonicalize tool definition order so tool-list permutations preserve the cached prompt prefix",
       "file": "0013-stable-tool-sorting.patch",
       "sha256": "5431de474409daa3d55cab83e9862ac5975782ba4c435fdae3f21001cea23e9a",
-      "tree": "82557634a144abe608f14bf29f6dbee01bb10dd4"
+      "tree": "74c65e2545c7185b70a345e6300f1b1e573b974e"
     },
     {
       "kind": "local",
@@ -2463,7 +2483,7 @@
       "reason": "Preserve system-turn order and literal content across full rendering and live continuation",
       "file": "0014-preserve-system-turn-order.patch",
       "sha256": "d8f490a7a804ebe9d21219c22a86567d2476b852130a4fcc8217d25dbe6f7e19",
-      "tree": "c1a8cd4ee748da1fbc3cf4de2637f1d34080cf4e"
+      "tree": "4261fa6e756a495229ca795ee72aa23f0c92ea00"
     },
     {
       "kind": "local",
@@ -2471,7 +2491,7 @@
       "reason": "Rotate prefill slices across ready sessions and cap the prompt turn-budget divisor",
       "file": "0015-rotate-prefill-turns.patch",
       "sha256": "0fc96cbd75d2c9945ddf3d5d2eeb28f2680685710c270d2e7720d8e96b816739",
-      "tree": "726f3ce894987a9156a68ed4f9f1c95600370059"
+      "tree": "bd8f43443530b890d693cf257ed4735c861219a5"
     },
     {
       "kind": "local",
@@ -2479,7 +2499,7 @@
       "reason": "Add bounded prefill groups and explicit scheduler defaults",
       "file": "0016-prefill-chunk-defaults.patch",
       "sha256": "1f51454639516802ee042e78cba36c41ab71ad365689bf672e024a2f37f38ef2",
-      "tree": "9af721ca1468cd6aaa7b1684bdc3cdb1e4d9e024"
+      "tree": "f0c29e08042dd5f62011cc40bdb7a94ee0b56afb"
     },
     {
       "kind": "local",
@@ -2487,7 +2507,7 @@
       "reason": "Yield idle exclusive prefill turns and trace batched requests through the scheduler",
       "file": "0017-exclusive-prefill-and-request-logging.patch",
       "sha256": "824e3a20cd72b11389d936298d04303271624ec8e5ccd457a094249666ffb3f3",
-      "tree": "c9179d5b4d301fbb44256ea48bca9e5a9f89ed67"
+      "tree": "6e845ea08c65a06c50118435e1845b58ccf58360"
     },
     {
       "kind": "local",
@@ -2495,7 +2515,7 @@
       "reason": "Serve an embedded dashboard for DS4 session and scheduler metrics",
       "file": "0018-add-server-performance-dashboard.patch",
       "sha256": "0404fd2327cb0fa0e39d96d24a2628cb8ba329a6a20c9e9def23cc68a7bf3e20",
-      "tree": "e10dbd9a0e7ff2bb9bd438e09ffdef17c698457c"
+      "tree": "5ab4d68f93b361f1f0e9e954876bfaeba7a16d60"
     },
     {
       "kind": "local",
@@ -2503,7 +2523,7 @@
       "reason": "Include Edge research notes, local ignore entries, and executable vision batch client",
       "file": "0019-sync-edge-tree.patch",
       "sha256": "22a943ee1822a5d8c560acff0d4654ca3e07a65bc63bbde1b78268b6c2650620",
-      "tree": "1cf5123817c38ff4824210508cc9053540855a47"
+      "tree": "ae992d7c49434cb5954870eaca3ce31f4dbc784e"
     },
     {
       "kind": "local",
@@ -2511,7 +2531,7 @@
       "reason": "Retry a bounded number of premature Qwen model stop tokens in an open tool call while honoring client stops",
       "file": "0020-recover-qwen-tool-call-stop.patch",
       "sha256": "30f1aa97e01ddec99cd192f7a9c2c170ff2a71d24fe8b7c09c6e155388d38cf5",
-      "tree": "455150e642c458ffe60230676336a98524c517f4"
+      "tree": "c062297f2c1967e74734f91d2de087d400d72147"
     },
     {
       "kind": "local",
@@ -2519,7 +2539,7 @@
       "reason": "Cap concurrent in-flight generation requests with a request admission gate (reject/delay/silent policies)",
       "file": "0021-request-admission-gate.patch",
       "sha256": "a63aa245c188e79c57f919e4ebf87173f5d6be652fbaa76e9b13625a1be62157",
-      "tree": "1e5ffb7f2e30136a07e4a265d9a72acbe298a4b2"
+      "tree": "2ead3e523ed157cefb324a766e82291771f69e83"
     },
     {
       "kind": "local",
@@ -2527,7 +2547,7 @@
       "reason": "Expose the request admission gate counters on /dashboard/stats",
       "file": "0022-dashboard-request-gate-fields.patch",
       "sha256": "5c60bca1c8cea869fcfe579623eb1ba0d54e68c0d135a49059ad5b7bdd5483d3",
-      "tree": "e66cb52914b14c44fc707a6371d989a8110e4696"
+      "tree": "ffb91c1c94dabfa8803c2bae18345aafdf9229c6"
     },
     {
       "kind": "local",
@@ -2535,7 +2555,7 @@
       "reason": "Report real decode numbers: wall-clock decode t/s, pause-visible batch lines (paused_s, zero-batch parked lines), mid-chunk prefill progress, no log I/O under model_mu",
       "file": "0023-report-real-decode-numbers.patch",
       "sha256": "1ebd17b14f3ea1fc49fd9834e767b32158aa738555b1ed474f7a6c589a0cb307",
-      "tree": "586131ee4997805c57665a367ff2333098359377"
+      "tree": "c9b6c3cbd85942dfcad48f3543229289cf7f9b84"
     },
     {
       "kind": "local",
@@ -2543,7 +2563,7 @@
       "reason": "Bound the decode gap during prefill: active-decode prefill quantum cap (DS4_ACTIVE_DECODE_PREFILL_QUANTUM) and bounded decode grace between prefill chunks (DS4_PREFILL_DECODE_GRACE_MS)",
       "file": "0024-bounded-decode-gaps.patch",
       "sha256": "5ad49d222f4c9fd961fef31f5bc5ded6bfa5295a300427508595bfafe4a9db05",
-      "tree": "70cfcaf8e8f939beb34be8ad91d8a92fbe70ce51"
+      "tree": "4c60085ba5834a85edcfa00e4a957dd25b9cec43"
     },
     {
       "kind": "local",
@@ -2551,7 +2571,7 @@
       "reason": "Retain Edge project and request admission gate documentation",
       "file": "0025-reconcile-edge-integration.patch",
       "sha256": "8827cc073ef3200eb08ca44608004823f8afc3541f7f2683f8488131177db68a",
-      "tree": "54e1f47127eb9289d39cc96517c36c916fd38008"
+      "tree": "580a17f002482f20b3b298c59e2406423c5753f3"
     },
     {
       "kind": "local",
@@ -2559,14 +2579,14 @@
       "reason": "Restore upstream V4.1 Metal candidate scoring and per-step selection state lost in the collapsed integration",
       "file": "0026-restore-upstream-v41-candidate-scoring.patch",
       "sha256": "00dcb4bb627159fb4d1538d09f098644fa2ac13882512eabd57c562bcd85fc49",
-      "tree": "85c27e15c14a2d075c311acb3b7848c1353ff355"
+      "tree": "5186febe8c5521e620b41849de83c9a0a7eb0610"
     },
     {
       "kind": "local",
       "role": "integration",
       "file": "0026.01-edge-integration.patch",
       "reason": "Connect standalone inference to Edge scheduling, tool recovery and checkpoint policies",
-      "tree": "b984cbc304d7142def1b3f14c39ea5f49bcc3c1a",
+      "tree": "c9f8c6372884ce7310c56fcd418be7f9fa93cc9b",
       "sha256": "8ef048074c8afe5b1865258e4f23ec8e853a8b917f534762e09f75a9ea583379"
     }
   ],
@@ -3310,7 +3330,7 @@
       "historical_source_head": "3175a9c978842bf07bfc5013c6d28165fa9dee7f",
       "observed_head": "d45a66a04731b2d94b85f8595cffc0254ea9edd0",
       "step": "0000-mistral.patch",
-      "head_review": "Updated PR head d45a66a04731 integrated with shared mixer scratch and CPU layout/estimator overflow fixture. Nano 4,096 × 262,144 DSA score logits byte-identical; GPU state passed. 12-concurrency server A/B: 4K/1 PP -2.48% within control variation, reverse mixed active TG +4.9%, E2E +4.5%, all zero errors."
+      "head_review": "Updated PR head d45a66a04731 integrated with shared mixer scratch and CPU layout/estimator overflow fixture. Nano 4,096 \u00d7 262,144 DSA score logits byte-identical; GPU state passed. 12-concurrency server A/B: 4K/1 PP -2.48% within control variation, reverse mixed active TG +4.9%, E2E +4.5%, all zero errors."
     },
     "1426": {
       "github_state": "open",
@@ -3342,7 +3362,7 @@
       "historical_source_head": "573c36fcd795855e91cfb3fc4ec13c75d9b7c293",
       "observed_head": "573c36fcd795855e91cfb3fc4ec13c75d9b7c293",
       "step": "0000-mistral.patch",
-      "head_review": "Metal kernels, F16/F32 CPU/Metal parity, cross-mode snapshot compatibility, native MTP and 12-request Nano final stack passed. Full-context KV 1.42→0.73 GiB. Final stack 218.50 active TG t/s, zero errors."
+      "head_review": "Metal kernels, F16/F32 CPU/Metal parity, cross-mode snapshot compatibility, native MTP and 12-request Nano final stack passed. Full-context KV 1.42\u21920.73 GiB. Final stack 218.50 active TG t/s, zero errors."
     },
     "1475": {
       "github_state": "open",
@@ -3382,7 +3402,7 @@
       "historical_source_head": "8c9ce845e2cfa5ac5500ef06677b88662e56080b",
       "observed_head": "8c9ce845e2cfa5ac5500ef06677b88662e56080b",
       "step": "0000-mistral.patch",
-      "head_review": "Actual Nano embedded five image median 28–57% lower; corrected F32 precision in #1440 restores CPU parity"
+      "head_review": "Actual Nano embedded five image median 28\u201357% lower; corrected F32 precision in #1440 restores CPU parity"
     },
     "1464": {
       "github_state": "open",
@@ -3390,7 +3410,7 @@
       "historical_source_head": "b92663016f57009fbe7a431dbdb16cf810943365",
       "observed_head": "b92663016f57009fbe7a431dbdb16cf810943365",
       "step": "0000-mistral.patch",
-      "head_review": "Exact reference fixture within 5.61e-7; combined actual Nano image speed 67–69% lower"
+      "head_review": "Exact reference fixture within 5.61e-7; combined actual Nano image speed 67\u201369% lower"
     },
     "1463": {
       "github_state": "open",
@@ -3398,7 +3418,7 @@
       "historical_source_head": "7cd76fb8ff1c87487304b3ab4a4a82819ad95a51",
       "observed_head": "7cd76fb8ff1c87487304b3ab4a4a82819ad95a51",
       "step": "0000-mistral.patch",
-      "head_review": "27/255/256/259/1531 rows and 2–16 heads all pass"
+      "head_review": "27/255/256/259/1531 rows and 2\u201316 heads all pass"
     },
     "1440": {
       "github_state": "open",
@@ -3446,7 +3466,7 @@
       "historical_source_head": "4221456af38ce7287c797c7212f96a7bb1e4e322",
       "observed_head": "4221456af38ce7287c797c7212f96a7bb1e4e322",
       "step": "0000-mistral.patch",
-      "head_review": "Actual equal-frontier 4096 cancellation: 0→4096 restored tokens, exact cold/restore response, 11.732→8.916s. Actual Nano direct fixture passed."
+      "head_review": "Actual equal-frontier 4096 cancellation: 0\u21924096 restored tokens, exact cold/restore response, 11.732\u21928.916s. Actual Nano direct fixture passed."
     },
     "1446": {
       "github_state": "open",
@@ -3454,7 +3474,7 @@
       "historical_source_head": "f98b224c98e9491e27f4e1817f4091c7988ed2a3",
       "observed_head": "f98b224c98e9491e27f4e1817f4091c7988ed2a3",
       "step": "0000-mistral.patch",
-      "head_review": "Real forced Nano image tool retry 9773→18 replay tokens with image identity retained, 17.450→11.453s; server tests passed."
+      "head_review": "Real forced Nano image tool retry 9773\u219218 replay tokens with image identity retained, 17.450\u219211.453s; server tests passed."
     },
     "1452": {
       "github_state": "open",
@@ -3462,7 +3482,7 @@
       "historical_source_head": "688d7c17fd0c3157047407b2d7a7db5108d3054f",
       "observed_head": "688d7c17fd0c3157047407b2d7a7db5108d3054f",
       "step": "0000-mistral.patch",
-      "head_review": "Reference correctness, real Nano relative L2 <=0.000187914; old same-row image checkpoint rejected, new exact repeat hit, changed image missed. Real same-row image median latency +3.5–5.3%, retain for correct preprocessing and lower temporary memory, not speed."
+      "head_review": "Reference correctness, real Nano relative L2 <=0.000187914; old same-row image checkpoint rejected, new exact repeat hit, changed image missed. Real same-row image median latency +3.5\u20135.3%, retain for correct preprocessing and lower temporary memory, not speed."
     },
     "1472": {
       "github_state": "open",
@@ -3470,7 +3490,7 @@
       "historical_source_head": "8ca3aaa70d0a7cf9f368e2df7d6d4d31d692d6a5",
       "observed_head": "8ca3aaa70d0a7cf9f368e2df7d6d4d31d692d6a5",
       "step": "0000-mistral.patch",
-      "head_review": "Nano 7 fixed requests 533→105 completion tokens, 9.033→2.507s sum request time, zero reasoning/markers and two valid tool calls instead of none; CPU server fixtures passed."
+      "head_review": "Nano 7 fixed requests 533\u2192105 completion tokens, 9.033\u21922.507s sum request time, zero reasoning/markers and two valid tool calls instead of none; CPU server fixtures passed."
     },
     "1437": {
       "github_state": "open",
@@ -3478,7 +3498,7 @@
       "historical_source_head": "0b674f4d81de6cfc13d2ec7a86c395ce987db66a",
       "observed_head": "0b674f4d81de6cfc13d2ec7a86c395ce987db66a",
       "step": "0000-mistral.patch",
-      "head_review": "Actual three-mode Nano forced retry: legacy drops call, text retry replays9799, multimodal reuses9781 and appends18, valid tool result, 18.427→10.729s. No raw malformed tool block emitted; diagnostic hooks excluded."
+      "head_review": "Actual three-mode Nano forced retry: legacy drops call, text retry replays9799, multimodal reuses9781 and appends18, valid tool result, 18.427\u219210.729s. No raw malformed tool block emitted; diagnostic hooks excluded."
     },
     "1431": {
       "github_state": "open",

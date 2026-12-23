@@ -5,7 +5,11 @@ and this directory local to the integration branch.
 
 The [source audit and commit map](MISTRAL_REVIEW.md), [PR draft](MISTRAL_PR.md)
 and [validation procedure](MISTRAL_VALIDATION.md) cover the current candidate.
-The [Metal results](validation-20261223/README.md) show a packed prefill parity failure. Resolve it and repeat the affected checks before submission.
+The [Metal results](validation-20261223/README.md) document a packed prefill
+parity failure. The current branch adds a serial mode for the independent
+session API, but a quality-mode cancellation comparison remains outside the
+existing tolerance. Resolve or explicitly scope this limitation and repeat
+the affected checks before submission.
 
 1. Fetch upstream main and confirm the base is still `dd23541a`. If it moved,
    replay the review commits in order, resolve changes in the owning commit,
