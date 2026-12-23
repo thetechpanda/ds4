@@ -84,6 +84,10 @@ boundary latency and offer progressive allocation for lower memory use.
 The [performance page](../docs/MISTRAL5_PERFORMANCE.md) distinguishes the
 short greedy output checks from the sampled coding workload.
 
+The [backup comparison](validation-20261223/README.md#backup-versus-current-edge)
+is complete. Both builds ran below the historical rate. Current Edge led
+in both orders with matched settings, and all 12 greedy edits matched.
+
 ## Final state of the original optimization work
 
 **Complete.** Final local Edge source tree `b984cbc304d7142def1b3f14c39ea5f49bcc3c1a`, 126 pinned steps and 73 current upstream PR refs. All phase gates have evidence in [ACTIVE_PR_AUDIT.md](ACTIVE_PR_AUDIT.md), including complete first/reverse mixed and medium A/B, final clean mixed12 comparison, long-context capacity and exact disk restore, live tool/EOS and cancellation, real image migration and parity, full synthetic model/Metal/CPU/SSD/TP tests, and full maintenance replay/history verification. No further measured optimization variant justified retention after the tested alternatives; the final parser partial PR leaves broader renderer/agent semantics for separate dedicated reference/cache review. M5 Ultra performance remains unmeasured on this M5 Max. The default cache disk budget limits larger simultaneous long-context workloads, so validated capacity is 12×64K, 2×128K and 1×240K (all at 262144 configured context).

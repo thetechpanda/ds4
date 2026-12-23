@@ -1232,3 +1232,15 @@ patch, matched all 73 cached PR heads and the source history, built the
 server and CLI, and passed the server and Qwen memory checks. The local
 boot script passed Bash syntax and argument checks. Benchmark servers
 were shut down after their runs.
+
+### Historical Edge binary comparison — 23 December 2026
+
+Separate clean builds of `0393095a` and `1adc4fed` used the original 12-slot
+M5 Max resident Nano Q8_0/MXFP4 settings, including progressive KV and MTP
+timing, with sparse-up and lookup disabled. In backup/current/current/backup
+order, active TG was 149.71 / 174.86 / 170.20 / 166.19 t/s. Current Edge
+led by 16.8% and 2.4% in the two orders. All 48 sampled requests succeeded.
+The backup also ran below its earlier 205.57 t/s. No revision slowdown
+was reproduced. All 12 separate greedy edits matched across revisions.
+See the [direct comparison](validation-20261223/README.md#backup-versus-current-edge)
+for commands, target timing, actual token counts and interpretation.

@@ -126,3 +126,63 @@ the listed overrides. Matches are counts out of 12 by worker against
 contains answer, reasoning, finish, prompt tokens and completion tokens.
 Serialization used Python `json.dumps` with `separators=(',', ':')` and
 UTF-8 encoding. Timing, scheduling order and labels are excluded.
+
+## Backup versus current Edge
+
+The [direct comparison](edge-backup.csv) uses separate clean builds of
+`backup/edge-before-update-20261223` (`0393095a`) and `edge` (`1adc4fed`).
+Only two audit files differ between the backup and the earlier benchmark
+commit `430329d1`. The earlier 205.57 active t/s came from two runs on
+that source. The comparison here uses fresh measurements for both builds.
+
+We built each detached checkout with `make -j4 ds4-server`. Starting
+from a clean shell, we ran the following in backup, current, current,
+backup order with the same resident Nano model on the M5 Max.
+
+```sh
+CONCURRENT=12 BENCH_CONTEXT=262144 BENCH_ISL=1000 BENCH_OSL=1024 \
+BENCH_TIMEOUT=1800 BENCH_MODEL="$MODEL" DS4_CONCURRENT_PP=4 \
+DS4_M5_NATIVE_PREFILL=1 DS4_M5_NATIVE_PREFILL_INITIAL_BURST=1 \
+DS4_M5_NATIVE_PREFILL_BATCH_BUDGET=4096 DS4_M5_PROGRESSIVE_KV=1 \
+./tp-patches/bench-mistral.sh "$CHECKOUT" "$LABEL" --prefill-chunk 4096
+```
+
+Each run used 12 streaming requests, a new cache, seed 42, packed prefill,
+MTP timing and default sampling. Sparse-up and lookup were off. The backup
+always starts with 8,192 KV rows on this backend. Setting progressive KV
+on the current build matches that behavior. This isolates the revision
+comparison from the full allocation used by the local launcher. The
+acceptance column divides total accepted drafts by total MTP cycles.
+
+| Order | Build | Active PP t/s | Active TG t/s | Output t/s | Mean TTFT (s) | Draft acceptance |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | Backup | 782.25 | 149.71 | 123.83 | 14.99 | 66.23% |
+| 2 | Current | 859.99 | 174.86 | 142.87 | 13.62 | 66.26% |
+| 3 | Current | 1040.68 | 170.20 | 144.90 | 11.20 | 66.16% |
+| 4 | Backup | 922.01 | 166.19 | 139.24 | 12.69 | 65.68% |
+
+All 48 requests finished with zero errors. Current Edge averaged 172.53
+active TG against 157.95 for the backup. Its lead shrank from 16.8% to
+2.4% in reverse order. Mean TTFT fell from 13.84 to 12.41 seconds.
+Neither build reproduced the earlier 205.57 t/s. This comparison found
+no slowdown attributable to the revision. Two runs per side and variable
+completion lengths limit the precision of the speed estimate.
+
+For a check at similar batch widths, we selected the MTP profile windows
+reporting 12.00 sessions and 23.62 rows. The two original Edge runs had
+median target times of 77.84 and 77.21 ms (three windows each). The fresh
+backup runs took 108.78 and 93.49 ms (two windows each). Median acceptance
+was 65.6% in both original runs and 65.25% and 66.0% on the fresh backup.
+More time went into target verification even on the same source. The
+measurements do not identify the cause of that variation.
+
+### Greedy response comparison
+
+With the same allocation and batching settings, we disabled timing and
+ran the [12-worker Go edit workload](../../docs/MISTRAL5_PERFORMANCE.md#greedy-code-edits-by-setting)
+once per build. Both produced 276 completion tokens. All 12 matched by
+worker for answer, reasoning, finish and token counts. Both digests matched
+the launcher control in `edge-greedy.csv`. Rates were 74.87 and 73.63
+server output tokens/s respectively. The sampled coding batches had
+different completion totals. This short greedy check cannot establish
+general text or logit parity.
