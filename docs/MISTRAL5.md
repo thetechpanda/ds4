@@ -1,5 +1,8 @@
 # Mistral 5 conversion notes
 
+See the [Mistral performance page](MISTRAL5_PERFORMANCE.md) for the measured
+Edge profile, feature-by-feature results, combined runs and output caveats.
+
 See [Models](MODELS.md#mistral-5) for the commands to convert and run
 [Nano](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview)
 and [Flash](https://huggingface.co/mistralai/NemoChonk-Flash-422B-A24B-Preview).
@@ -142,8 +145,9 @@ matrix kernels and produce different logits. Set
 single-session path and avoid those packed-width differences. Set the value
 to `packed` to select the default packed path explicitly. Serial mode does
 not promise bit-identical logits across different continuation or cancellation
-histories. This control applies to `ds4_sessions_prefill_mistral_batch`; it
-does not change ordinary CLI or server prefill.
+histories. This control applies to `ds4_sessions_prefill_mistral_batch`.
+The Edge server calls it for eligible native prompt groups. Ordinary CLI
+prefill and ungrouped requests use their usual single-session paths.
 
 Big batches are particularly useful with the SSD. Once we read an expert
 we can use it for all the tokens in the batch that need it. We also try
@@ -287,6 +291,67 @@ run we used 10,240 slots to make room for a batch of logits.
 The small differences go in both directions. These tests can catch a
 broken kernel but can't establish that two builds will always give the
 same answer.
+
+## Serving Nano with the Edge performance profile
+
+The Edge launcher enables the retained resident-Metal fast paths by default.
+For a 12-session Apple Silicon run, use a 262,144-token context, MTP, a
+4,096-token prefill chunk and the polite scheduler. The Nano boot script uses
+these settings and also caps the initial packed-prefill burst at 4,096 rows.
+
+```sh
+CONCURRENT=12
+DS4_CONCURRENT_TG=$CONCURRENT \
+DS4_CONCURRENT_PP=4 \
+DS4_MAX_REQUEST_GATE=$CONCURRENT \
+DS4_MAX_REQUEST_GATE_POLICY=delay \
+DS4_SCHEDULER=polite \
+DS4_PREFILL_DECODE_GRACE_MS=0 \
+DS4_ACTIVE_DECODE_PREFILL_QUANTUM=4096 \
+DS4_M5_SESSION_BATCH=1 \
+DS4_M5_MTP_BATCH_ADVANCE=1 \
+DS4_M5_MTP_BATCH_FULL=1 \
+DS4_M5_MTP_ADAPTIVE=1 \
+DS4_M5_BATCH_QKV_OVERLAP=1 \
+DS4_M5_BATCH_DSA_PROJECTIONS=1 \
+DS4_M5_BATCH_GROUPED_MOE=1 \
+DS4_M5_Q8_PADDED_MPP=1 \
+DS4_M5_SPARSE_UP=1 \
+DS4_M5_MTP_LOOKUP=1 \
+DS4_M5_PROGRESSIVE_KV=0 \
+DS4_M5_PREFILL_BATCH_MODE=packed \
+DS4_M5_NATIVE_PREFILL=1 \
+DS4_M5_NATIVE_PREFILL_INITIAL_BURST=1 \
+DS4_M5_NATIVE_PREFILL_BATCH_BUDGET=4096 \
+./ds4-server --metal --ctx 262144 --batched-session "$CONCURRENT" \
+    --prefill-chunk 4096 --mtp \
+    -m gguf/NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf
+```
+
+This profile enables resident Metal session batching, batched MTP prediction
+and cache advance, overlapping Q8 projections for supported batch widths, and
+bounded packed prefill for initial bursts. Direct MXFP4 prefill, grouped MoE,
+packed DSA projections and the faster snapshot paths are also active in their
+supported cases. EOS-aware live KV retention avoids replaying a long prefix
+after accepted stop tokens. These paths keep separate per-session attention,
+recurrent and sampling state.
+
+The launcher enables the measured repeat-edit MTP lookup. It was about 9%
+faster for greedy repeated edits, but 2.7–3.5% slower in the tested generic
+long-context case. Set `DS4_M5_MTP_LOOKUP=0` for that workload. Lookup
+requires greedy decoding. The standard sampling temperature is 1.
+
+The profile allocates full KV capacity up front. Set `DS4_M5_PROGRESSIVE_KV=1`
+to start with 8,192 rows per session on single-GPU Metal. Growing the cache
+can delay a decode step when a conversation crosses an allocation boundary.
+
+The scheduler can group fresh text prompts of up to 2,048 tokens apiece.
+The 4,096-row setting limits their combined work. Packed execution can
+change logits and generated text. Use `DS4_M5_PREFILL_BATCH_MODE=serial`
+to keep scheduling groups but run each member separately, or
+`DS4_M5_NATIVE_PREFILL=0` to disable native grouping. See the
+[current measurements and output comparisons](MISTRAL5_PERFORMANCE.md)
+before choosing a profile.
 
 ## Generating text with Nano
 
