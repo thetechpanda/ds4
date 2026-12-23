@@ -808,6 +808,10 @@ static int test_m5_native_prefill(const char *path, bool quality) {
     ds4_session_set_cancel(live[0], test_m5_prefill_cancelled, &cancel);
     prompts[0].len++;
     prompts[1].len += 2;
+    /* The uninterrupted reference must commit the same chunks. Otherwise
+     * a different Metal batch width can change logits without any cancellation. */
+    for (int i = 0; i < MEMBERS; i++)
+        TEST_ASSERT(ds4_session_sync(reference[i], &prompts[i], err, sizeof(err)) == 0);
     TEST_ASSERT(ds4_sessions_prefill_mistral_batch(items, MEMBERS, err, sizeof(err)) == 0);
     TEST_ASSERT(cancel);
     prompts[0].len++;
