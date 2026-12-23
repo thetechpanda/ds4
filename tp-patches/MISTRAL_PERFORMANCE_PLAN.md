@@ -96,12 +96,27 @@ The [real-Nano recheck](ACTIVE_PR_AUDIT.md#real-nano-prefill-recheck-on-51390ee4
 found that small packed/scalar differences in the short continuation can
 change expert selection, with the first changed set at layer 19. The serial
 quality cancellation comparison passes with matched chunk boundaries.
-Serial is the verified mitigation: the matched serving comparison measured its
-short-prompt PP and TTFT cost, and the greedy scalar comparison matched all
-12 responses. Extending the Q8 matvec width recovered the packed standard
-fixture, but quality still failed after cancellation. Do not retain that
-override. If packed work resumes, isolate the remaining position-22 quality
-error before considering a packed change for retention.
+Serial remains the verified default mitigation: the matched serving
+comparison measured its short-prompt PP and TTFT cost, and the greedy scalar
+comparison matched all 12 responses. Extending the Q8 matvec width recovered
+the packed standard fixture, but quality still failed after cancellation.
+Do not retain that override.
+
+Packed work resumed and found a width-stable fix: the exact-row/TensorOps
+hybrid on `research/nano-packed-matmul` (guard commit `62433d88`). It keeps
+exact-row Q8 for short chunks, uses the 128-row TensorOps tile for wide
+chunks, and declines mixed-width or unpadded packs before mutating state.
+All eight real-Nano fixtures pass in standard and quality with grouped
+experts allowed or disabled; the 12-request matched serving comparison
+measured +10.5% average active PP and -9.9% mean TTFT against ordinary
+serial in the eight-trial run, and +16.3% / -14.4% in the guarded
+build's four-trial shipping-environment check. It is retained as an
+explicit opt-in (`DS4_M5_Q8_FIXED_ROWS=1`) for short-prompt
+prefill/TTFT workloads. It is
+not text-identical to ordinary serial on long histories: the matched-
+arithmetic serial control showed the one observed ~32K cached-turn change
+follows the new prefill arithmetic, not packing. Full evidence is in
+[ACTIVE_PR_AUDIT.md](ACTIVE_PR_AUDIT.md#tensorops-128-row-candidate).
 
 ## Final state of the original optimization work
 
