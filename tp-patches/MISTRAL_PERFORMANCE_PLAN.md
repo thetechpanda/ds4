@@ -118,6 +118,131 @@ arithmetic serial control showed the one observed ~32K cached-turn change
 follows the new prefill arithmetic, not packing. Full evidence is in
 [ACTIVE_PR_AUDIT.md](ACTIVE_PR_AUDIT.md#tensorops-128-row-candidate).
 
+## Exact per-member dispatch (`M5_Q8_EXACT`) — 24 December 2026
+
+The TILED (128-row) hybrid above was retired. Its wide-chunk tile used a
+different Q8 GEMM schedule than the serial path. The replacement,
+`M5_Q8_EXACT` (`DS4_M5_Q8_FIXED_ROWS=1`), makes the packed prefill
+**bit-identical to the serial (scalar) path**. The engine switch
+`DS4_M5_PREFILL_BATCH_MODE` selects the schedule: `serial` runs each member
+through ordinary `ds4_session_sync`; `packed` runs
+`m5_graph_forward_session_batch`, which in EXACT mode replays **each member
+through the single-session forward at its own serial width**
+(`m5_graph_forward_tokens_ex` with `m5_exact_n = 1`), so every kernel —
+dense matmuls, MoE experts, mixer/GDP state, attention, the final single-row
+logits read — sees the same row count an independent serial prefill would.
+Mixed wide/short packs (a member on the ≥64-row grouped-MoE path and one on
+the scalar path) are rejected before any state mutation, since the two
+arithmetic policies cannot match. The dead tile machinery
+(`ds4_gpu_m5_matmul_q8_0_fixed_tensor`, `ds4_gpu_m5_prefill_nax_tile`, the
+fixed-tile NAX branch) was removed from `ds4_metal.m`/`ds4_gpu.h`.
+
+### Root cause of the last residual divergence
+
+Both modes are deterministic and bit-identical through position 31,891 of
+the 32K continuation (all 155 persistent-state buffers identical at the
+31,864 pre-state of the final T=28 prefill). The final T=28 prefill
+diverged: 152/155 state buffers differed at 31,892, and the last 28 `kv_k`
+rows differed by 1–2 f16 ulp while the earlier rows were identical — i.e.
+the state **write** of the final prefill diverged from identical inputs.
+
+Layer-level dumps of block 5 (an attention layer) in that final prefill
+showed the smoking gun: the layer input `normed` differed in only 4 of 28
+rows, yet `k_buf` — the plain `dense_mm(normed, W_k)` output — differed in
+**all 28 rows**. A linear projection cannot amplify a 4-row input
+difference into a 28-row output difference; the dense-matmul kernel itself
+was mode-dependent at T=28.
+
+The mode dependence was a **silent kernel switch in the padded Q8 tile**.
+For 12 ≤ T < 32, `m5_graph_dense_mm_rows` dispatches Q8_0 weights through
+`ds4_gpu_m5_matmul_q8_0_padded_tensor`, whose guard requires the input
+buffer to hold at least 32 rows:
+
+```c
+ds4_gpu_tensor_bytes(x) < 32u * in_dim * sizeof(float) ||
+ds4_gpu_tensor_bytes(out) < 32u * out_dim * sizeof(float)) return 0;
+```
+
+- **Serial** passes the original graph buffers (`g->normed`, `g->k_buf`,
+  …), allocated at full capacity (≥32 rows) → guard passes → the padded
+  32-row-tile TensorOps kernel (`kernel_mul_mm_q8_0_f32_nax_direct_rhs`).
+- **Packed EXACT** passed a per-member `ds4_gpu_tensor_view` sized to
+  exactly 28 rows → guard fails → fall-through to the generic
+  `ds4_gpu_qwen4_matmul_q8_0_tensor` kernel.
+
+Two different kernels, same inputs, different bits. The switch only bites
+when 12 ≤ T < 32 **and** the member width < 32 rows — which in the 32K
+continuation is exactly the final 28-row prefill (the 1024-phase and
+growth-prefill widths are all ≥ 1776, where both modes take the same
+non-padded path). That is why everything before position 31,892 was
+bit-exact and only the final phase diverged.
+
+**Fix.** In `m5_graph_dense_mm`, when the EXACT dispatch covers a single
+member (`m5_exact_n == 1`, the per-member replay), pass the original
+full-capacity tensors to `m5_graph_dense_mm_rows` instead of a width-sized
+view. The view is at offset 0 — the original buffer's first rows — so the
+result is the same data through the same padded-kernel dispatch as serial.
+
+### Earlier hypotheses, ruled out
+
+- **1024-phase batched-vs-scalar decode.** The packed trial's 1024-phase
+  token is decoded batched (count=2) while the serial trial decodes it
+  scalar (count=1), and a T=2 Q8 schedule is not bit-identical to two T=1
+  schedules. But the 32K-phase and final-phase MTP decodes are batched in
+  **both** modes, and the divergence signature (identical state through
+  31,891, MTP input tokens identical through ≥31,975) shows the trajectory
+  stayed aligned across those decodes; the first divergence is the 31,893
+  state **write** of the final prefill. A server-side forced-scalar first
+  decode was tried and does not remove the divergence; it is not part of
+  the fix.
+- **Growth-prefill ordering.** Growth prefills (frontier > 0) now batch in
+  both the server and the fixture; the 31,864 pre-state is identical, so
+  growth-prefill scheduling is not the source.
+- **Batched-MTP slot/member order.** The `--mistral5-decode-order` fixture
+  (four identically serial-prefilled sessions decoded in two member orders)
+  gives `worst=0` and identical accepted tokens.
+- **On-disk KV cache.** A no-`--kv-disk-dir` run reproduced the same
+  divergence; the persisted cache is not involved.
+
+### Post-fix evidence (real Nano, `NemoChonk-Nano-95B-A7B-Preview-Q8_0-
+MXFP4.gguf`, packed EXACT vs serial)
+
+- **Layer dumps, final T=28 prefill, block 5:** all nine tensors
+  (`normed`, `idx_ki_raw`, `k_buf`, `idx_qin`, `idx_qi`, `idx_wi`,
+  `idx_sel`, `o_buf`, `R`) byte-identical serial/packed.
+- **Persistent state at 31,892:** 155/155 buffers identical (was 152/155
+  differing); 31,849 and the 31,864 pre-state also identical.
+- **MTP trunk readout:** 138/138 per-position `mtp_h` files identical.
+- **32K continuation, matched prompts:** all six response+reasoning SHA-256
+  hashes identical per worker and phase — 1024 `dac13b08`/1 tok, 32K
+  `6fdb916b`/14 tok, cached-generation w0 `f1a4e6aa`/110 tok, w1
+  `f2c14fcf`/113 tok (previously packed w1 was `5584c7d1`/110).
+- **Fixtures:** all eight standard combinations (standard + quality,
+  grouped experts on/off, short + wide prompts) `max_diff=0` — 112
+  assertions, zero non-zero.
+
+The in-process fixtures (`--mistral5-native-prefill[-quality]`,
+`--mistral5-decode-order`, `--mistral5-decode-batch-vs-scalar`) and the
+`bench-mistral-continuation-same.py` same-prompt driver are retained as
+regression evidence; the `batch-vs-scalar` fixture documents that the
+batched T=2 decode is intentionally not bit-exact with the scalar T=1
+decode at the engine level (a different Q8 schedule) — that gap is outside
+the prefill bit-exactness guarantee.
+
+**Serving cost.** In the 12-concurrent x 1,000-token workload (8-trial
+alternating serial/packed, full details in
+[ACTIVE_PR_AUDIT.md](ACTIVE_PR_AUDIT.md#exact-per-member-dispatch-m5_q8_exact--24-december-2026)),
+packed EXACT is -4.36% active prefill throughput, -0.71% active decode,
++0.87% request latency. That is the price of per-member serial replay: the
+lockstep budget runs ~341-row forwards per member per round where serial
+runs one 1,000-row forward, and the TILED variant's batched-GEMM gain is
+exactly what bit-exactness gives up. In the 2-session 32K continuation the
+member widths are wide enough that the replay costs nothing. Use
+`DS4_M5_PREFILL_BATCH_MODE=packed DS4_M5_Q8_FIXED_ROWS=1` where
+long-history text identity is a requirement and
+`DS4_M5_PREFILL_BATCH_MODE=serial` when raw short-prompt prefill
+throughput matters more.
+
 ## Final state of the original optimization work
 
 **Complete.** Final local Edge source tree `b984cbc304d7142def1b3f14c39ea5f49bcc3c1a`, 126 pinned steps and 73 current upstream PR refs. All phase gates have evidence in [ACTIVE_PR_AUDIT.md](ACTIVE_PR_AUDIT.md), including complete first/reverse mixed and medium A/B, final clean mixed12 comparison, long-context capacity and exact disk restore, live tool/EOS and cancellation, real image migration and parity, full synthetic model/Metal/CPU/SSD/TP tests, and full maintenance replay/history verification. No further measured optimization variant justified retention after the tested alternatives; the final parser partial PR leaves broader renderer/agent semantics for separate dedicated reference/cache review. M5 Ultra performance remains unmeasured on this M5 Max. The default cache disk budget limits larger simultaneous long-context workloads, so validated capacity is 12×64K, 2×128K and 1×240K (all at 262144 configured context).
