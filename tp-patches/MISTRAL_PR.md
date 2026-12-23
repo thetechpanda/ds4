@@ -16,8 +16,10 @@ literal tool syntax.
 
 **Draft · correctness issue open.** Measured on 23 December 2026 with Apple M5 Max,
 128 GiB, macOS 26.7.3, Apple clang 21.0.0 and Metal. Main is `dd23541a`
-and the candidate is `66eef824`. Both used the same resident
+and the measured candidate is `66eef824`. Both used the same resident
 `NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf` with embedded vision and MTP.
+The current source branch also contains `b668c6f7` and `b51923e3`; no
+performance check has been run on that later head.
 
 ### Single-session measurements
 
@@ -47,6 +49,10 @@ The control used one run per size with --ctx-alloc 65665 and equal
 --ctx-start and --ctx-max. It trades higher initial allocation for
 lower boundary latency and is excluded from the paired measurements.
 These are separate measurements from server time to first token.
+Follow-up commit `b668c6f7` makes full-context allocation the default and
+keeps progressive allocation behind `DS4_M5_PROGRESSIVE_KV=1`. The table
+predates that policy change, and no paired speed comparison has been run
+for it.
 
 <details>
 <summary>Individual runs at 65,536 tokens and reproduction commands</summary>
@@ -123,22 +129,35 @@ aiperf profile --model mistral-5-nano --tokenizer builtin --url http://127.0.0.1
 
 ## Correctness
 
-**Open failure on real Nano.** The packed prefill check fails in both
-standard and quality modes. The first two prompts have 17 and 29 tokens.
+**Packed-path failure on real Nano remains open.** The packed prefill check
+fails in both standard and quality modes. The first two prompts have 17 and
+29 tokens.
 Maximum absolute logit differences from scalar sync were 2.36333 and
 2.74222 in standard mode (limit 0.002), and 1.31263 and 2.70268 in quality
-mode (limit 0.0001). The largest observed errors including continuation were 3.2099 and
-2.79939 respectively. Setting both DS4_M5_BATCH_GROUPED_MOE=0 and
+mode (limit 0.0001). The largest observed errors including continuation were
+3.2099 and 2.79939 respectively. Setting both DS4_M5_BATCH_GROUPED_MOE=0 and
 DS4_M5_Q8_PADDED_MPP=0 reduced the initial
 differences below 0.000003 but continuation still failed. The standard
 server does not automatically schedule packed prompt bursts.
+
+Current head `b51923e3` adds `DS4_M5_PREFILL_BATCH_MODE=serial|packed` for
+the independent-session prefill API. In real-Nano serial runs, the cold and
+ordinary continuation checks at positions 17, 29, 20 and 48 matched exactly.
+After cancellation, standard mode stayed within its 0.002 limit (0.000238
+at position 22 and 0.000299 at 51). Quality mode passed position 22 at
+0.0000937 but exceeded its 0.0001 limit at position 51 with 0.0001335.
+Serial mode therefore removes the large mixed-width error and leaves a
+smaller cancellation-history issue in quality mode. It is not a bitwise
+parity guarantee. `make -j4 test-mistral5` passed on current head with the
+synthetic packed and serial cases. No speed benchmark was run for this mode.
 
 ```sh
 ./ds4_test --mistral5-native-prefill "$MODEL"
 ./ds4_test --mistral5-native-prefill-quality "$MODEL"
 ```
 
-- All 46 commits built independently. Both revisions built with `make cpu`.
+- The original 46 review commits were built independently. Both historical
+  revisions built with `make cpu`. Current head has 48 Mistral commits.
 - Both passed `make test-mistral5` (43 main, 52 candidate checks),
   `./ds4_test --server`, `./ds4_test --metal-kernels`, `make test-session-state`,
   `make test-mxfp4-metal`, `make test-glm53-kda` and `./tests/test_sampling`.

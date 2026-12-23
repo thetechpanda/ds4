@@ -10,7 +10,7 @@ rules. For ongoing Nano performance work, follow the [Mistral performance execut
 This directory rebuilds the experimental code tree from upstream `main` at
 `dd23541a` (full SHA and tree pins in `series.json`). The 85-step recipe starts with
 `0000-mistral.patch`. It applies directly to that base with `git apply --index`
-and produces the source tree of `mistral+main`. The 46 individual commits on
+and produces the source tree of `mistral+main`. The 48 individual commits on
 that branch are recorded under `components` with their review trees. Historical component
 file names, hashes and original trees describe the historical recipe at
 `0393095a`. References below to steps 0027–0073 use those historical IDs.
@@ -91,6 +91,8 @@ Step 0053 retains the already verified closing Mistral EOS in live KV when it is
 Steps 0055–0056 accelerate Mistral snapshot conversion and write the cache payload once. `DS4_KV_SNAPSHOT_NEON=0` and `DS4_KV_SNAPSHOT_DIRECT=0` provide scalar/staged controls. M5S1 disk compatibility is preserved.
 
 Step 0058 adds bounded native Mistral prefill packing for initial polite bursts before any current generation takes a decode turn. To use the measured Nano settings, set `DS4_M5_NATIVE_PREFILL=1`, `DS4_M5_NATIVE_PREFILL_INITIAL_BURST=1`, `DS4_M5_NATIVE_PREFILL_BATCH_BUDGET=4096`, `DS4_CONCURRENT_PP=4` and `--prefill-chunk 4096`. The native feature is disabled when its flag is unset or 0; long scalar turns retain a 2048 row cap.
+
+The independent-session Metal prefill API has `DS4_M5_PREFILL_BATCH_MODE=packed|serial`. `packed` is the default. `serial` runs each session through ordinary single-session sync to avoid packed-width kernel differences. It applies only to `ds4_sessions_prefill_mistral_batch`; it does not affect the server's native-initial-burst scheduler. Different continuation and cancellation histories can still produce small logit differences in serial mode.
 
 Steps 0059–0062 import the upstream Mistral vision improvements and BF16 activation precision fix. Actual embedded Nano image encoding is accelerated by Metal projection and grouped vision attention, with F32 activation staging to prevent overflow in later vision layers.
 

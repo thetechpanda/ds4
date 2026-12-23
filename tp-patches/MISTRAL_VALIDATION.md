@@ -1,6 +1,9 @@
 # Validation plan for antirez/ds4
 
-**Metal runs completed on 23 December.** See the [results and coverage gaps](validation-20261223/README.md). Packed prefill remains open.
+**Metal runs completed on 23 December, with a serial-policy follow-up.** See
+the [results and coverage gaps](validation-20261223/README.md). The packed
+mixed-width drift is avoidable through the new serial API mode; quality-mode
+cancellation parity remains open.
 
 Use isolated clean checkouts of
 `dd23541a` (A) and `66eef824` (B). Reconfirm the remote base before measuring.
@@ -35,6 +38,10 @@ make test-mistral5-vision-metal tests/test_mistral5_vision
 ./tests/test_mistral5_vision "$VISION"
 ./ds4_test --mistral5-native-prefill "$MODEL"
 ./ds4_test --mistral5-native-prefill-quality "$MODEL"
+DS4_M5_PREFILL_BATCH=1 DS4_M5_PREFILL_BATCH_MODE=serial \
+  ./ds4_test --mistral5-native-prefill "$MODEL"
+DS4_M5_PREFILL_BATCH=1 DS4_M5_PREFILL_BATCH_MODE=serial \
+  ./ds4_test --mistral5-native-prefill-quality "$MODEL"
 ```
 
 Use a compatible BF16 vision GGUF for VISION and the same Nano GGUF for MODEL.
