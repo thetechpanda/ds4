@@ -1076,9 +1076,12 @@ def test_metal_kv_growth(tmp: str) -> None:
         w.add_tensor(name, shape, m5c.QTYPE_F32, data.tobytes())
     path = os.path.join(tmp, "kv-growth.gguf")
     w.write(path)
-    for mode in ("--mistral5-kv-growth", "--mistral5-kv-growth-quality"):
-        run([os.path.join(REPO_ROOT, "ds4_test"), mode, path],
-            env={"DS4_LOCK_FILE": os.path.join(tmp, "ds4.lock"), "DS4_M5_SESSION_BATCH": "1"})
+    for growth in ("0", "1"):
+        for mode in ("--mistral5-kv-growth", "--mistral5-kv-growth-quality"):
+            proc = run([os.path.join(REPO_ROOT, "ds4_test"), mode, path],
+                       env={"DS4_LOCK_FILE": os.path.join(tmp, "ds4.lock"),
+                            "DS4_M5_SESSION_BATCH": "1", "DS4_M5_PROGRESSIVE_KV": growth})
+            assert ("progressive KV: initial_rows=8192" in proc.stderr) == (growth == "1")
     print("[PASS] Mistral 5 Metal F16/F32 KV growth and restore at 8,193 tokens match replay")
 
 

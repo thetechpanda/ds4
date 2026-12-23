@@ -1358,7 +1358,11 @@ static bool m5_cache_f16(ds4_backend backend, bool quality) {
 }
 
 static uint32_t m5_initial_kv_rows(ds4_backend backend, uint32_t ctx, bool tensor_parallel) {
-    return backend == DS4_BACKEND_METAL && !tensor_parallel && ctx > 8192u ? 8192u : ctx;
+    /* Growth copies the live cache synchronously on the decode path.
+     * Opt in only when reducing initial session memory matters more. */
+    if (backend != DS4_BACKEND_METAL || tensor_parallel || ctx <= 8192u) return ctx;
+    const char *growth = getenv("DS4_M5_PROGRESSIVE_KV");
+    return growth && !strcmp(growth, "1") ? 8192u : ctx;
 }
 
 static ds4_context_memory mistral5_context_memory_estimate(ds4_backend backend, uint32_t ctx,
