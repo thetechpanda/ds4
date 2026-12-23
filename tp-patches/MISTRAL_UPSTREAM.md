@@ -5,7 +5,7 @@ and this directory local to the integration branch.
 
 The [source audit and commit map](MISTRAL_REVIEW.md), [PR draft](MISTRAL_PR.md)
 and [validation procedure](MISTRAL_VALIDATION.md) cover the current candidate.
-Validation is paused until the rig is released.
+The [Metal results](validation-20261223/README.md) show a packed prefill parity failure. Resolve it and repeat the affected checks before submission.
 
 1. Fetch upstream main and confirm the base is still `dd23541a`. If it moved,
    replay the review commits in order, resolve changes in the owning commit,
@@ -18,7 +18,7 @@ Validation is paused until the rig is released.
 3. Review the standalone adaptations. Direct KV writes from #1471 stay in Edge. The native prefill API is present, while the initial
    burst scheduler depends on Edge. Check EOS retention against upstream
    rewind semantics and confirm live vision fingerprint isolation. Disk image migration is Edge-only.
-4. When testing resumes, build both endpoints and run model-free checks.
+4. Build both endpoints and run model-free checks.
    Compare parity, speculative rollback, sampled controls, image sessions,
    cancellation and cache restart against main. Check individual commits
    for buildability before asking for review.

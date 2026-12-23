@@ -8,8 +8,7 @@ links the authors and records the revisions used. The recipe groups the Mistral
 sources in `0000-mistral.patch`. Historical patch names below identify components.
 [#1457](https://github.com/antirez/ds4/pull/1457) is now **partial-local**.
 The branch retains `96566febaa4e`. Head `64154f09c85f` changes workspace
-lifetime and allocation fallback. No new results have been collected on the
-standalone branch. All earlier performance figures refer to their original trees.
+lifetime and allocation fallback. The standalone measurements appear in the 23 December ledger. All earlier performance figures refer to their original trees.
 
 ## 21 December 2026 — historical Edge recipe
 
@@ -775,6 +774,34 @@ them together unless the source measured them cumulatively.
   [#1205](https://github.com/antirez/ds4/pull/1205) — **open / not-applied**;
   live-KV checkpoint preservation across GLM tool turns may avoid repeated
   prompt processing, but no comparable PP/TG t/s result is reported.
+
+### Mistral 5 Nano (23 December 2026)
+
+Local Metal measurements for the [combined candidate](MISTRAL_REVIEW.md)
+at 66eef824 versus upstream dd23541a on M5 Max 128 GiB, resident
+Q8_0-MXFP4. No individual PR attribution. Across six pairs at 65,536
+tokens, median incremental prefill rose from 580.83 to 797.55 tokens/s
+and generation from 43.76 to 51.95 tokens/s. First decode increased
+from 27.02 to 89.05 ms. See [paired measurements](validation-20261223/paired.csv)
+and the [draft](MISTRAL_PR.md) for boundary probes, vision and streaming.
+One server batch per configuration limits confidence. Main failed multi-slot
+generation. [Correctness and missing coverage](validation-20261223/README.md)
+remain separate. The [#1457](https://github.com/antirez/ds4/pull/1457)
+partial-local revision remains pinned at 96566febaa4e.
+
+### Mistral 5 Nano (23 December 2026)
+
+Local Metal measurements for the [combined candidate](MISTRAL_REVIEW.md)
+at 66eef824 versus upstream dd23541a on M5 Max 128 GiB, resident
+Q8_0-MXFP4. No individual PR attribution. Across six pairs at 65,536
+tokens, median incremental prefill rose from 580.83 to 797.55 tokens/s
+and generation from 43.76 to 51.95 tokens/s. First decode increased
+from 27.02 to 89.05 ms. See [paired measurements](validation-20261223/paired.csv)
+and the [draft](MISTRAL_PR.md) for boundary probes, vision and streaming.
+One server batch per configuration limits confidence. Main failed multi-slot
+generation. [Correctness and missing coverage](validation-20261223/README.md)
+remain separate. The [#1457](https://github.com/antirez/ds4/pull/1457)
+partial-local revision remains pinned at 96566febaa4e.
 
 ### Mistral 5 (21 December 2026)
 
