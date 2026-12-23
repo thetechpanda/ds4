@@ -1,6 +1,8 @@
 # Validation plan for antirez/ds4
 
-**On hold until the rig is released.** Use isolated clean checkouts of
+**Metal runs completed on 23 December.** See the [results and coverage gaps](validation-20261223/README.md). Packed prefill remains open.
+
+Use isolated clean checkouts of
 `dd23541a` (A) and `66eef824` (B). Reconfirm the remote base before measuring.
 Keep raw output outside both checkouts. Never reuse an Edge binary or cache.
 
