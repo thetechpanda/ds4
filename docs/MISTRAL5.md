@@ -135,6 +135,16 @@ memory and 4,096 with SSD streaming. You can change this with
 allocation fails. The context and the expert cache stay the same. An
 explicit batch size disables this retry.
 
+The independent-session Metal prefill API packs several prompt suffixes into
+one layer-major pass by default. Different packed widths can select different
+matrix kernels and produce different logits. Set
+`DS4_M5_PREFILL_BATCH_MODE=serial` to sync each session through the ordinary
+single-session path and avoid those packed-width differences. Set the value
+to `packed` to select the default packed path explicitly. Serial mode does
+not promise bit-identical logits across different continuation or cancellation
+histories. This control applies to `ds4_sessions_prefill_mistral_batch`; it
+does not change ordinary CLI or server prefill.
+
 Big batches are particularly useful with the SSD. Once we read an expert
 we can use it for all the tokens in the batch that need it. We also try
 to keep the busiest experts of each layer in memory for the next batch.

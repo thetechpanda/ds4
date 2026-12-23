@@ -96056,8 +96056,11 @@ int ds4_sessions_prefill_mistral_batch(ds4_prefill_item *items, int count,
                                       char *err, size_t errlen) {
 #if defined(DS4_HAS_MISTRAL5_GPU) && defined(__APPLE__)
     const char *enabled = getenv("DS4_M5_PREFILL_BATCH");
+    const char *mode = getenv("DS4_M5_PREFILL_BATCH_MODE");
+    const bool serial = mode && strcmp(mode, "serial") == 0;
     if (!items || count < 2 || count > M5_SESSION_BATCH_MAX || !ds4_model_is_mistral5() ||
-        (enabled && strcmp(enabled, "0") == 0) || getenv("DS4_M5_CALIBRATE_DIR"))
+        (enabled && strcmp(enabled, "0") == 0) || getenv("DS4_M5_CALIBRATE_DIR") ||
+        (mode && !serial && strcmp(mode, "packed") != 0))
         return DS4_PREFILL_BATCH_UNSUPPORTED;
     ds4_engine *e = items[0].session ? items[0].session->engine : NULL;
     if (!e || e->backend != DS4_BACKEND_METAL || e->tp.active || e->ssd_streaming)
@@ -96090,6 +96093,13 @@ int ds4_sessions_prefill_mistral_batch(ds4_prefill_item *items, int count,
             payload_set_err(err, errlen, "interrupted");
             return DS4_SESSION_SYNC_INTERRUPTED;
         }
+    }
+    if (serial) {
+        for (int i = 0; i < count; i++) {
+            int rc = ds4_session_sync(items[i].session, items[i].prompt, err, errlen);
+            if (rc != 0) return rc;
+        }
+        return 0;
     }
     int *tokens = xmalloc((size_t)total * sizeof(*tokens));
     float *logits = xmalloc((size_t)count * DS4_N_VOCAB * sizeof(*logits));

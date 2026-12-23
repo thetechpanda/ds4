@@ -1200,9 +1200,12 @@ def test_mtp_speculative_parity(tmp: str) -> None:
             run([os.path.join(REPO_ROOT, "ds4_test"), "--mistral5-snapshot", gguf], env=lock_env)
             print("[PASS] Mistral 5 Metal F16 continuation, F32 import and CPU snapshot round trip")
             for mode in ("--mistral5-native-prefill", "--mistral5-native-prefill-quality"):
-                run([os.path.join(REPO_ROOT, "ds4_test"), mode, gguf],
-                    env={**lock_env, "DS4_M5_PREFILL_BATCH": "1", "DS4_M5_MTP_ADAPTIVE": "0"})
-            print("[PASS] Mistral 5 packed independent prefill, continuation, cancellation, and MTP parity")
+                for batch_mode in ("packed", "serial"):
+                    run([os.path.join(REPO_ROOT, "ds4_test"), mode, gguf],
+                        env={**lock_env, "DS4_M5_PREFILL_BATCH": "1",
+                             "DS4_M5_PREFILL_BATCH_MODE": batch_mode,
+                             "DS4_M5_MTP_ADAPTIVE": "0"})
+            print("[PASS] Mistral 5 packed and serial independent prefill, continuation, cancellation, and MTP parity")
         p_cpu = run([*cpu, *base_args], env=lock_env, binary=True)
         p_cpu_mtp = run([*cpu, "--mtp-timing", *base_args], env=lock_env, binary=True)
         assert p_cpu.stdout == p_cpu_mtp.stdout, f"{label} CPU MTP mismatch"

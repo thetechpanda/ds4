@@ -595,12 +595,17 @@ int ds4_sessions_eval_mistral_batch(ds4_decode_item *items, int count,
                                    int (*accepted)[2], int *n_accepted,
                                    char *err, size_t errlen);
 /* Synchronize independent text-only Mistral Metal sessions to one bounded
- * prompt prefix each, using one packed layer-major prefill. Callers own the
- * sessions exclusively for the entire operation. The sum of uncached rows
- * must fit the first session's prefill capacity. Unsupported combinations
- * leave every session untouched; callers may use ordinary sync instead.
- * Cancellation detected before launch leaves the sessions untouched. A failed
- * native batch invalidates all participating sessions. */
+ * prompt prefix each, using one packed layer-major prefill by default. Set
+ * DS4_M5_PREFILL_BATCH_MODE=serial to run ordinary single-session syncs
+ * instead of packed kernels. This avoids packed-width kernel differences but
+ * does not promise bit-identical logits across different continuation or
+ * cancellation histories. Callers own the sessions exclusively for the
+ * entire operation.
+ * Packed mode requires the sum of uncached rows to fit the first session's
+ * prefill capacity. Unsupported combinations leave every session untouched;
+ * callers may use ordinary sync instead. Cancellation detected before launch
+ * leaves the sessions untouched. A failed packed batch invalidates all
+ * participating sessions. */
 typedef struct {
     ds4_session *session;
     const ds4_tokens *prompt;
