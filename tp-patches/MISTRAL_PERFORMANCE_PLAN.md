@@ -75,7 +75,16 @@ For phases 1–7, implement and test the distinct avenues specified where the ha
 - `python3 tp-patches/maintain.py --offline` passes; verify current remote main/PR references and update the recipe appropriately if moved. Run affected Metal/session tests, verify the full sequential apply, source tree and one named source commit per step, then rebuild root `ds4-server` with the final source and confirm the model endpoint when the server is restored.
 - Report baseline and final statistics, all applied PRs and patch names/commits, rejected experiments and evidence, remaining hardware constraints, and log locations. Leave the canonical directory ready for the next upstream update.
 
-## Final state
+## Edge launcher follow-up — 23 December 2026
+
+The [launcher comparison](ACTIVE_PR_AUDIT.md#nano-launcher-comparison--23-december-2026)
+records the four current-profile runs and two matched blocks on `6939364f`.
+The run order changed the size of the gap. Keep full KV for predictable
+boundary latency and offer progressive allocation for lower memory use.
+The [performance page](../docs/MISTRAL5_PERFORMANCE.md) distinguishes the
+short greedy output checks from the sampled coding workload.
+
+## Final state of the original optimization work
 
 **Complete.** Final local Edge source tree `b984cbc304d7142def1b3f14c39ea5f49bcc3c1a`, 126 pinned steps and 73 current upstream PR refs. All phase gates have evidence in [ACTIVE_PR_AUDIT.md](ACTIVE_PR_AUDIT.md), including complete first/reverse mixed and medium A/B, final clean mixed12 comparison, long-context capacity and exact disk restore, live tool/EOS and cancellation, real image migration and parity, full synthetic model/Metal/CPU/SSD/TP tests, and full maintenance replay/history verification. No further measured optimization variant justified retention after the tested alternatives; the final parser partial PR leaves broader renderer/agent semantics for separate dedicated reference/cache review. M5 Ultra performance remains unmeasured on this M5 Max. The default cache disk budget limits larger simultaneous long-context workloads, so validated capacity is 12×64K, 2×128K and 1×240K (all at 262144 configured context).
 

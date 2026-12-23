@@ -8,7 +8,7 @@ See [AGENTS.md](AGENTS.md) for PR-status, review-document, and patch-maintenance
 rules. For ongoing Nano performance work, follow the [Mistral performance execution plan](MISTRAL_PERFORMANCE_PLAN.md).
 
 This directory rebuilds the experimental code tree from upstream `main` at
-`dd23541a` (full SHA and tree pins in `series.json`). The 85-step recipe starts with
+`dd23541a` (full SHA and tree pins in `series.json`). The 86-step recipe starts with
 `0000-mistral.patch`. It applies directly to that base with `git apply --index`
 and produces the source tree of `mistral+main`. The 48 individual commits on
 that branch are recorded under `components` with their review trees. Historical component
@@ -19,7 +19,8 @@ file names, hashes and original trees describe the historical recipe at
 0000.01–0000.04 add ARM sampling, direct KV writing, MPP scratch and shared
 BF16 activation tiles. Step
 0026.01 connects the standalone changes to Edge scheduling, tool handling,
-checkpoint policy and tests. The final packaging commit adds this directory.
+checkpoint policy and tests. Edge adds the serving guide and performance
+tables in 0026.02. The packaging commits maintain this directory.
 See the [upstream submission plan](MISTRAL_UPSTREAM.md).
 
 The original integration bundle was reconstructed
@@ -73,7 +74,8 @@ runner refuses an existing cache without its benchmark ownership marker.
 Steps 0043–0051 integrate the nine pending Mistral optimization PRs, including
 optional sparse expert maps (`DS4_M5_SPARSE_UP=1`), SSD paired chunks
 (`DS4_M5_SSD_PAIR=1`), typed FP16 Metal attention/index cache, and progressive
-8,192-row initial KV allocation bounded by the requested context. `--quality`
+8,192-row initial KV allocation bounded by the requested context when
+`DS4_M5_PROGRESSIVE_KV=1`. The default reserves the full context. `--quality`
 retains FP32 resident caches and disk snapshots keep the M5S1 format. #1465
 retains its progressive allocation feature and tests; competing M1/M5 Ultra
 kernels are deferred in the PR scope and audit ledger.
@@ -92,7 +94,12 @@ Steps 0055–0056 accelerate Mistral snapshot conversion and write the cache pay
 
 Step 0058 adds bounded native Mistral prefill packing for initial polite bursts before any current generation takes a decode turn. To use the measured Nano settings, set `DS4_M5_NATIVE_PREFILL=1`, `DS4_M5_NATIVE_PREFILL_INITIAL_BURST=1`, `DS4_M5_NATIVE_PREFILL_BATCH_BUDGET=4096`, `DS4_CONCURRENT_PP=4` and `--prefill-chunk 4096`. The native feature is disabled when its flag is unset or 0; long scalar turns retain a 2048 row cap.
 
-The independent-session Metal prefill API has `DS4_M5_PREFILL_BATCH_MODE=packed|serial`. `packed` is the default. `serial` runs each session through ordinary single-session sync to avoid packed-width kernel differences. It applies only to `ds4_sessions_prefill_mistral_batch`; it does not affect the server's native-initial-burst scheduler. Different continuation and cancellation histories can still produce small logit differences in serial mode.
+The Edge scheduler calls `ds4_sessions_prefill_mistral_batch` for eligible
+native prompt groups. `DS4_M5_PREFILL_BATCH_MODE=packed` uses the default
+packed execution. `serial` keeps group scheduling but syncs each session
+separately to avoid packed-width kernel differences. Cancellation histories
+can still leave small differences. See the [Nano performance and output
+comparisons](../docs/MISTRAL5_PERFORMANCE.md).
 
 Steps 0059–0062 import the upstream Mistral vision improvements and BF16 activation precision fix. Actual embedded Nano image encoding is accelerated by Metal projection and grouped vision attention, with F32 activation staging to prevent overflow in later vision layers.
 
