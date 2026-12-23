@@ -756,15 +756,18 @@ static void test_m5_prefill_cancel_progress(void *ud, const char *event, int cur
 static bool test_m5_prefill_cancelled(void *ud) { return *(bool *)ud; }
 
 static int test_m5_native_prefill(const char *path, bool quality) {
-    enum { CTX = 128, CAP = 64, MEMBERS = 2 };
+    enum { MAX_CAP = 4096, MEMBERS = 2 };
+    const bool wide = getenv("DS4_TEST_M5_WIDE_PREFILL") != NULL;
+    const int ctx = wide ? MAX_CAP : 128;
+    const int cap = wide ? MAX_CAP : 64;
     ds4_engine_options opt = {.model_path = path, .backend = DS4_BACKEND_METAL,
-        .context_size = CTX, .prefill_chunk = CAP, .quality = quality, .glm_mtp = true};
+        .context_size = ctx, .prefill_chunk = cap, .quality = quality, .glm_mtp = true};
     ds4_engine *e = NULL;
     ds4_session *live[MEMBERS] = {0}, *reference[MEMBERS] = {0};
     float *scratch = NULL;
     bool cancel = false;
     char err[256] = {0};
-    int ids[MEMBERS][CAP];
+    int ids[MEMBERS][MAX_CAP];
     ds4_tokens prompts[MEMBERS];
     ds4_prefill_item items[MEMBERS];
     uint64_t rng[MEMBERS] = {1, 2};
@@ -778,12 +781,21 @@ static int test_m5_native_prefill(const char *path, bool quality) {
     TEST_ASSERT(scratch != NULL);
     if (!scratch) goto done;
     for (int i = 0; i < MEMBERS; i++) {
-        TEST_ASSERT(ds4_session_create(&live[i], e, CTX) == 0);
-        TEST_ASSERT(ds4_session_create(&reference[i], e, CTX) == 0);
+        TEST_ASSERT(ds4_session_create(&live[i], e, ctx) == 0);
+        TEST_ASSERT(ds4_session_create(&reference[i], e, ctx) == 0);
         if (!live[i] || !reference[i]) goto done;
-        for (int j = 0; j < CAP; j++) ids[i][j] = 65 + (i * 19 + j * 11) % 91;
-        prompts[i] = (ds4_tokens){.v = ids[i], .len = i ? 29 : 17, .cap = CAP};
+        for (int j = 0; j < cap; j++) ids[i][j] = 65 + (i * 19 + j * 11) % 91;
+        prompts[i] = (ds4_tokens){.v = ids[i], .len = (wide ? 1000 : 0) + (i ? 29 : 17), .cap = cap};
         items[i] = (ds4_prefill_item){live[i], &prompts[i]};
+    }
+    const char *batch_mode = getenv("DS4_M5_PREFILL_BATCH_MODE");
+    if (wide && getenv("DS4_M5_Q8_FIXED_ROWS") && batch_mode && !strcmp(batch_mode, "packed")) {
+        ds4_tokens short_prompt = prompts[0];
+        short_prompt.len = 17;
+        ds4_prefill_item mixed[MEMBERS] = {{live[0], &short_prompt}, items[1]};
+        TEST_ASSERT(ds4_sessions_prefill_mistral_batch(mixed, MEMBERS, err, sizeof(err)) ==
+                    DS4_PREFILL_BATCH_UNSUPPORTED);
+        for (int i = 0; i < MEMBERS; i++) TEST_ASSERT(ds4_session_pos(live[i]) == 0);
     }
     /* Cold unequal widths exercise multirow mixer, then a continued pair
      * uses one small and one wide suffix. All sessions own independent KV. */

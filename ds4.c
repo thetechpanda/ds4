@@ -75835,6 +75835,17 @@ static bool m5_index_keys_only(uint32_t pos, uint32_t rows) {
     return pos + rows <= g_ds4_m5.dsa_top_k && !ds4_gpu_decode_graphs_supported();
 }
 
+/* Research switch scoped to one prefill call, so decode uses its existing kernels. */
+typedef enum { M5_Q8_DEFAULT, M5_Q8_EXACT_ROWS, M5_Q8_TILED } m5_prefill_q8_mode;
+static __thread m5_prefill_q8_mode m5_prefill_fixed_q8;
+#define M5_PREFILL_WIDE_ROWS 64u
+#ifdef __APPLE__
+static bool m5_prefill_grouped_allowed(void) {
+    const char *setting = getenv("DS4_M5_BATCH_GROUPED_MOE");
+    return !setting || strcmp(setting, "0") != 0;
+}
+#endif
+
 static bool m5_graph_dense_mm(ds4_gpu_tensor *out, const ds4_model *m, const ds4_tensor *w,
                               const ds4_gpu_tensor *x, uint32_t T) {
     const uint64_t in_dim = w->dim[0];
@@ -75844,6 +75855,12 @@ static bool m5_graph_dense_mm(ds4_gpu_tensor *out, const ds4_model *m, const ds4
 #if defined(__APPLE__) || defined(DS4_ROCM_BUILD)
     case DS4_TENSOR_Q8_0:
 #ifdef __APPLE__
+        if (m5_prefill_fixed_q8 == M5_Q8_EXACT_ROWS)
+            return ds4_gpu_matmul_q8_0_decode_rows_exact_tensor(out, m->map, m->size,
+                       w->abs_offset, in_dim, out_dim, x, T) != 0;
+        if (m5_prefill_fixed_q8 == M5_Q8_TILED)
+            return ds4_gpu_m5_matmul_q8_0_fixed_tensor(out, m->map, m->size,
+                       w->abs_offset, in_dim, out_dim, x, T) != 0;
         if (T >= 12 && T < 32 &&
             ds4_gpu_m5_matmul_q8_0_padded_tensor(out, m->map, m->size,
                                                  w->abs_offset, in_dim, out_dim, x, T)) {
@@ -75937,7 +75954,7 @@ static bool m5_mixer_input(ds4_m5_gpu_graph *g, const ds4_model *m,
     /* The direct padded Q8 products write different buffers and only read
      * the shared input. Other formats can use global scratch, so restrict
      * the concurrent region to these three proven independent launches. */
-    if (!single_session && T >= 12 && T < 32 &&
+    if (!m5_prefill_fixed_q8 && !single_session && T >= 12 && T < 32 &&
         ds4_gpu_device_is_m5_apple_silicon() && (!overlap || !strcmp(overlap, "1")) &&
         w[0]->type == DS4_TENSOR_Q8_0 && w[1]->type == DS4_TENSOR_Q8_0 &&
         w[2]->type == DS4_TENSOR_Q8_0 && M5_CC_BEGIN()) {
@@ -75951,7 +75968,7 @@ static bool m5_mixer_input(ds4_m5_gpu_graph *g, const ds4_model *m,
 #ifdef __APPLE__
         /* Give two adjacent products one launch. Each output row still
          * uses its own weights and the standalone Q8 reduction. */
-        if (T == 1 && i + 1 < n &&
+        if (!m5_prefill_fixed_q8 && T == 1 && i + 1 < n &&
             w[i]->type == DS4_TENSOR_Q8_0 && w[i+1]->type == DS4_TENSOR_Q8_0 &&
             w[i]->dim[0] == w[i+1]->dim[0] &&
             ds4_gpu_qwen4_q8_pair_tensor(out[i], out[i+1], m->map, m->size,
@@ -77577,11 +77594,13 @@ static bool m5_graph_forward_tokens_ex(ds4_m5_gpu_graph *g, const ds4_model *m, 
             }
             const uint32_t up = l->ffn_up_exps->type, down = l->ffn_down_exps->type;
 #ifdef __APPLE__
-            const uint32_t min_group = 64;
+            const uint32_t min_group = M5_PREFILL_WIDE_ROWS;
+            const bool allow_grouped = !m5_prefill_fixed_q8 || m5_prefill_grouped_allowed();
 #else
             const uint32_t min_group = 96;
+            const bool allow_grouped = true;
 #endif
-            bool grouped = T >= min_group && g->tp_world <= 1u && NE <= 512 && E >= NE &&
+            bool grouped = allow_grouped && T >= min_group && g->tp_world <= 1u && NE <= 512 && E >= NE &&
                 LD % 256 == 0 && FE % 256 == 0 &&
                 (up == DS4_TENSOR_MXFP4 || up == DS4_TENSOR_IQ2_XXS || up == DS4_TENSOR_Q2_K) &&
                 (down == DS4_TENSOR_MXFP4 || down == DS4_TENSOR_Q2_K);
@@ -77729,11 +77748,10 @@ static bool m5_graph_forward_tokens(ds4_m5_gpu_graph *g, const ds4_model *m, con
  * expert and router have consumed it. */
 static bool m5_graph_batch_experts(ds4_m5_gpu_graph *g, const ds4_model *m,
                                     const ds4_tensor *up, const ds4_tensor *down,
-                                    uint32_t T, const ds4_gpu_tensor *up_order) {
+                                    uint32_t T, bool allow_grouped, const ds4_gpu_tensor *up_order) {
     const uint32_t NE = DS4_N_EXPERT, K = DS4_N_EXPERT_USED;
     const uint32_t LD = g_ds4_m5.expert_latent_dim, FE = DS4_N_FF_EXP;
-    const char *setting = getenv("DS4_M5_BATCH_GROUPED_MOE");
-    const bool grouped = T >= 8 && (!setting || strcmp(setting, "0") != 0) &&
+    const bool grouped = allow_grouped && T >= 8 && m5_prefill_grouped_allowed() &&
         NE <= 512 && DS4_N_EMBD >= NE && LD % 256 == 0 && FE % 256 == 0 &&
         (up->type == DS4_TENSOR_MXFP4 || up->type == DS4_TENSOR_IQ2_XXS || up->type == DS4_TENSOR_Q2_K) &&
         (down->type == DS4_TENSOR_MXFP4 || down->type == DS4_TENSOR_Q2_K);
@@ -77846,7 +77864,8 @@ static bool m5_graph_forward_session_batch(ds4_m5_gpu_graph **graphs,
                  m5_graph_dense_mm(g->ffn_h, m, l->ffn_up_shexp, g->normed, T) &&
                  ds4_gpu_m5_sqrelu_tensor(g->ffn_h, T * FE, g_ds4_m5.sqrelu_clamp) &&
                  m5_graph_dense_mm(g->u_sh, m, l->ffn_down_shexp, g->ffn_h, T) &&
-                 m5_graph_batch_experts(g, m, l->ffn_up_exps, l->ffn_down_exps, T,
+                 m5_graph_batch_experts(g, m, l->ffn_up_exps, l->ffn_down_exps,
+                                        T, m5_prefill_fixed_q8 != M5_Q8_EXACT_ROWS,
 #ifdef __APPLE__
                                         l->m5_up_order
 #else
@@ -78233,7 +78252,7 @@ static bool m5_graph_mtp_batch_body(ds4_m5_gpu_graph **graphs, uint32_t T,
              m5_graph_dense_mm(g->ffn_h, m, w->m5_mtp_up_shexp, g->normed, T) &&
              ds4_gpu_m5_sqrelu_tensor(g->ffn_h, T * FE, g_ds4_m5.sqrelu_clamp) &&
              m5_graph_dense_mm(g->u_sh, m, w->m5_mtp_down_shexp, g->ffn_h, T) &&
-             m5_graph_batch_experts(g, m, w->m5_mtp_up_exps, w->m5_mtp_down_exps, T, NULL) &&
+             m5_graph_batch_experts(g, m, w->m5_mtp_up_exps, w->m5_mtp_down_exps, T, true, NULL) &&
              ds4_gpu_m5_rmsnorm_tensor(g->routed_norm, g->routed_acc, m->map, m->size,
                     w->m5_mtp_moe_up_norm->abs_offset, T, LD, 0, DS4_RMS_EPS) &&
              m5_graph_dense_mm(g->rx, m, w->m5_mtp_moe_up_proj, g->routed_norm, T) &&
@@ -87225,8 +87244,14 @@ static int ds4_session_sync_internal(ds4_session *s, const ds4_tokens *prompt, c
             const bool checkpoint = !s->sync_image_count && (s->progress || s->cancel);
             const bool head = last || checkpoint;
             s->m5_argmax_valid = false;
-            if (!m5_graph_forward_tokens(&s->m5_graph, &e->model, &e->weights,
-                                         prompt->v + i, step, false, head ? s->logits : NULL)) {
+#ifdef __APPLE__
+            if (!e->tp.active && !e->ssd_streaming && getenv("DS4_M5_Q8_FIXED_ROWS"))
+                m5_prefill_fixed_q8 = step >= M5_PREFILL_WIDE_ROWS ? M5_Q8_TILED : M5_Q8_EXACT_ROWS;
+#endif
+            const bool ok = m5_graph_forward_tokens(&s->m5_graph, &e->model, &e->weights,
+                                                    prompt->v + i, step, false, head ? s->logits : NULL);
+            m5_prefill_fixed_q8 = M5_Q8_DEFAULT;
+            if (!ok) {
                 s->m5_graph.vis_spans = NULL;
                 s->m5_graph.vis_span_count = 0;
                 s->checkpoint_valid = false;
@@ -97015,6 +97040,17 @@ int ds4_sessions_prefill_mistral_batch(ds4_prefill_item *items, int count,
         }
         return 0;
     }
+    const bool fixed_q8 = getenv("DS4_M5_Q8_FIXED_ROWS") != NULL;
+    const bool wide = widths[0] >= M5_PREFILL_WIDE_ROWS;
+    if (fixed_q8) {
+        /* Different arithmetic policies cannot share the same projection.
+         * Let the caller use scalar sync, without touching any checkpoint. */
+        for (int i = 0; i < count; i++) {
+            const uint32_t cap = graphs[i]->cap_tokens;
+            if ((widths[i] >= M5_PREFILL_WIDE_ROWS) != wide ||
+                widths[i] > cap - starts[i] % cap) return DS4_PREFILL_BATCH_UNSUPPORTED;
+        }
+    }
     int *tokens = xmalloc((size_t)total * sizeof(*tokens));
     float *logits = xmalloc((size_t)count * DS4_N_VOCAB * sizeof(*logits));
     uint32_t row = 0;
@@ -97034,8 +97070,10 @@ int ds4_sessions_prefill_mistral_batch(ds4_prefill_item *items, int count,
         memcpy(tokens + row, items[i].prompt->v + starts[i], (size_t)widths[i] * sizeof(*tokens));
         row += widths[i];
     }
+    m5_prefill_fixed_q8 = !fixed_q8 ? M5_Q8_DEFAULT : (wide ? M5_Q8_TILED : M5_Q8_EXACT_ROWS);
     bool ok = m5_graph_forward_session_batch(graphs, tokens, widths, count,
                                               &e->model, &e->weights, logits, true);
+    m5_prefill_fixed_q8 = M5_Q8_DEFAULT;
     if (ok) {
         for (int i = 0; i < count; i++) {
             ds4_session *s = items[i].session;

@@ -1395,3 +1395,107 @@ Do not retain a packed candidate on the strength of the measured prefill
 gain. The packed path still exceeds real-Nano tolerances, and the Q8
 override has not passed the quality gate. No production default or launcher
 was changed in these trials.
+
+### Hybrid packed prefill experiment
+
+The original exact-row candidate is recorded in `97df9001`; two-row
+weight reuse and compatible grouped experts are recorded in `1e997b85`.
+Both passed real-Nano fixtures but lost the prefill throughput advantage.
+Forcing the wide tiled Q8 matrix kernel at every width gave exact cold
+logits but failed short continuation and post-cancellation checks.
+
+The hybrid uses the tiled Q8 matrix kernel when every member would use a
+wide scalar chunk (64 or more tokens) and exact-row Q8 for short chunks.
+It preserves scalar grouped experts for wide chunks and declines mixed
+width-policy or scalar chunk-boundary crossings before modifying state.
+The short and ~1K fixtures passed in standard and quality with grouped
+experts allowed or disabled. The wide fixture also verifies that a mixed
+17/~1K pack is rejected without advancing either member.
+
+| Trial | Mode | Active PP t/s | Active TG t/s | Output t/s | Mean TTFT (s) | Completion tokens | Target ms (windows) |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | Ordinary serial | 1158.81 | 201.80 | 171.01 | 10.070 | 11081 | 76.91 (1) |
+| 2 | Hybrid packed | 867.28 | 197.36 | 160.17 | 13.548 | 11358 | 80.44 (2) |
+| 3 | Hybrid packed | 832.55 | 204.40 | 162.82 | 14.124 | 11330 | 78.61 (2) |
+| 4 | Ordinary serial | 1092.67 | 207.20 | 172.42 | 10.698 | 11092 | 76.51 (3) |
+
+All 48 requests succeeded with matched prompt usage and four native groups
+per run. The hybrid recovered most of the prefill loss from the earlier
+prototypes, but still averaged 24.5% below ordinary serial active PP.
+`matmul-rows/` contains the raw evidence. Do not retain this matrix-kernel
+variant for serving on these results.
+
+The next hybrid copied the existing padded TensorOps idea to wide Q8
+prefill, choosing one tile size for standalone and packed projections.
+The path checks rounded input and output capacity before it can dispatch
+and never commits the padded rows as prompt tokens. Short chunks still
+use exact rows; decode dispatch is unchanged. The 32-row version passed
+all eight fixture combinations. In the matching four-trial serving run:
+
+| Mode | Active PP t/s | Active TG t/s | Output t/s | Mean TTFT (s) | Completion tokens |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ordinary serial | 1183.50 | 210.77 | 178.37 | 9.851 | 11553 |
+| TensorOps 32 packed | 1159.81 | 199.09 | 167.90 | 10.054 | 10862 |
+| TensorOps 32 packed | 1146.29 | 193.43 | 164.79 | 10.165 | 11427 |
+| Ordinary serial | 940.38 | 186.76 | 155.31 | 12.436 | 11602 |
+
+Matched run order changed the PP result from -2.0% to +21.9%.
+This recovered the former prefill loss but did not show a repeatable gain.
+The initial 32-row logs are under `nax-rows/`; the selector was generalized
+to `DS4_M5_PREFILL_NAX_TILE` for subsequent trials.
+
+**TensorOps 128-row candidate.** Explicitly set `DS4_M5_Q8_FIXED_ROWS=1`,
+`DS4_M5_PREFILL_NAX_TILE=128`, and `DS4_M5_PREFILL_BATCH_MODE=packed` in the
+research build. All eight real-Nano checks passed. With grouping enabled,
+all 14 checks per fixture passed; the largest absolute logit errors were
+0.000235081 standard and 0.0000143051 quality for the short fixture, and
+0.0000602007 standard and 0.000014782 quality for the ~1K fixture.
+
+The 12-request benchmark used serial/packed/packed/serial then
+packed/serial/serial/packed. The ordinary serial control kept its stock
+arithmetic. All 96 requests succeeded; each trial used 12,443 prompt
+tokens. Logs show four or five native groups each.
+
+| Trial | Profile | Active PP | Active TG | Output t/s | Mean TTFT (s) | Completion tokens | Target ms at 12.00 / 23.62 (windows) |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | Ordinary serial | 1044.07 | 188.09 | 158.32 | 11.184 | 11313 | 83.68 (2) |
+| 2 | TensorOps 128 packed | 1068.16 | 183.69 | 155.65 | 10.895 | 11200 | 87.09 (3) |
+| 3 | TensorOps 128 packed | 1105.09 | 187.69 | 159.66 | 10.535 | 11340 | 85.95 (3) |
+| 4 | Ordinary serial | 989.52 | 194.38 | 160.91 | 11.819 | 11154 | 82.30 (3) |
+| 5 | TensorOps 128 packed | 1149.10 | 193.57 | 164.01 | 10.122 | 10969 | 81.30 (2) |
+| 6 | Ordinary serial | 1007.25 | 196.69 | 163.05 | 11.605 | 11142 | 81.30 (3) |
+| 7 | Ordinary serial | 1019.09 | 196.99 | 164.44 | 11.470 | 11520 | 81.59 (2) |
+| 8 | TensorOps 128 packed | 1165.21 | 194.13 | 165.80 | 9.968 | 11445 | 81.59 (3) |
+
+Packed gained 2.31%, 11.68%, 14.08%, and 14.34% active PP in the paired
+orders, averaging 1,121.89 versus 1,014.98 t/s (+10.53%). Mean TTFT was
+10.380 versus 11.520 s (-9.89%). Active TG averaged 189.77 versus 194.04
+t/s (-2.20%) and aggregate output was 161.28 versus 161.68 t/s (-0.25%).
+This is a prefill/TTFT gain for this workload, not an output rate gain.
+
+In the separate 12-worker greedy edit, ordinary serial, TensorOps serial,
+and TensorOps packed all produced exactly the same answers, reasoning,
+finish reasons, and usage (276 completion tokens each). The exact response
+comparison is limited to those inputs; it is not a bitwise arithmetic claim.
+See `nax128-rows/serving/`, `nax128-rows/greedy/` and the campaign shell
+scripts for configurations, counters, and raw logs.
+
+The two-worker continuation workload formed one native group on the
+1,400-token first turn in every trial. Both workers then reached 31,849
+prompt tokens and finished with 14 generated tokens on the long turn.
+The cached turn at 31,892 prompt tokens emitted 110/113 tokens. In order
+serial/packed/packed/serial, mean long-turn TTFT was
+53.543 / 52.179 / 52.683 / 54.573 s. Cached-turn TTFT was
+0.249 / 0.391 / 0.401 / 0.249 s. All 24 requests succeeded. The first
+two turns matched exactly; worker 1's cached-turn response hash differed
+from ordinary serial in both packed runs, with identical finish reason
+and usage. Do not generalize the short greedy result to this history.
+The synthetic suite passed with optional NumPy calibration skipped.
+
+Two additional long runs used serial prefill with exactly the candidate
+TensorOps arithmetic. Each matched all six packed response hashes, finish
+reasons, and usage counts. Each differed from ordinary serial only on the
+same worker-1 cached turn. The observed output change follows the new
+arithmetic policy without packing. Keep the candidate opt-in, where lower
+short-prompt TTFT is useful and strict ordinary-serial text identity is
+not required. This is not proof that arbitrary packed histories match.

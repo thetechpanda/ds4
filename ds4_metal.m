@@ -20603,7 +20603,8 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
         bool                    prefer_decode_mpp,
         bool                    prefill_default, bool qwen_rows4,
         int                     round_bf16,
-        int                    *fused_round) {
+        int                    *fused_round,
+        bool                    force_tiled) {
     if (!g_initialized && !ds4_gpu_init()) return 0;
     if ((in_dim & 31u) != 0 ||
         in_dim > UINT32_MAX || out_dim > UINT32_MAX || n_tok > UINT32_MAX) {
@@ -20644,7 +20645,7 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
         id<MTLCommandBuffer> cb = ds4_gpu_command_buffer(&owned);
         if (!cb) return 0;
 
-        if (n_tok == 1) {
+        if (n_tok == 1 && !force_tiled) {
             if (ds4_gpu_mpp_available() &&
                 prefer_decode_mpp &&
                 (in_dim % 64u) == 0) {
@@ -20723,7 +20724,7 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
 
         const uint64_t mv_ext_max_tokens =
             ds4_gpu_env_u64("DS4_METAL_Q8_MV_EXT_MAX_TOKENS", 16u, 2u, 128u);
-        if (n_tok <= mv_ext_max_tokens && (in_dim % 128u) == 0) {
+        if (!force_tiled && n_tok <= mv_ext_max_tokens && (in_dim % 128u) == 0) {
             const int16_t nsg = ds4_gpu_mv_ext_nsg();
             const int16_t nxpsg = ds4_gpu_mv_ext_nxpsg(in_dim, n_tok);
             const int16_t r1ptg = ds4_gpu_mv_ext_r1ptg(n_tok);
@@ -20772,7 +20773,17 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
          */
         const bool split_nax_prefix =
             !g_quality_mode && n_tok >= 192u && (n_tok % 32u) != 0u;
-        const uint64_t nax_rows =
+        const uint64_t fixed_tile = force_tiled
+            ? ds4_gpu_env_u64("DS4_M5_PREFILL_NAX_TILE", 0, 0, 128) : 0;
+        const bool valid_tile = fixed_tile == 32 || fixed_tile == 64 || fixed_tile == 128;
+        const uint64_t padded_rows = valid_tile ? (n_tok + fixed_tile - 1u) & ~(fixed_tile - 1u) : 0;
+        /* Extra activation/output rows are scratch, as in the padded decode
+         * tile. Do not dispatch this shape through an unpadded view. */
+        const bool fixed_nax = valid_tile && n_tok >= 64u && padded_rows <= INT32_MAX && in_dim && out_dim &&
+            ds4_gpu_device_is_m5_apple_silicon() &&
+            ds4_gpu_tensor_bytes(x) / sizeof(float) / in_dim >= padded_rows &&
+            ds4_gpu_tensor_bytes(out) / sizeof(float) / out_dim >= padded_rows;
+        const uint64_t nax_rows = fixed_nax ? padded_rows : force_tiled ? 0 :
             (n_tok % 32u) == 0u ? n_tok :
             (split_nax_prefix ? n_tok - (n_tok % 32u) : 0u);
         uint64_t generic_row0 = 0u;
@@ -20782,7 +20793,9 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
             (in_dim % 64u) == 0 &&
             (out_dim % 64u) == 0) {
             uint64_t nax_tile_n = 32u;
-            if ((nax_rows % 128u) == 0) {
+            if (fixed_nax) {
+                nax_tile_n = fixed_tile;
+            } else if ((nax_rows % 128u) == 0) {
                 nax_tile_n = 128u;
             } else if ((nax_rows % 64u) == 0) {
                 nax_tile_n = 64u;
@@ -20811,7 +20824,7 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
                      threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
                 ds4_gpu_end_compute_encoder(cb, enc);
 
-                if (nax_rows == n_tok) {
+                if (nax_rows >= n_tok) {
                     if (!ds4_gpu_finish_command_buffer(cb, owned, "Q8_0 NAX tensor matmul")) {
                         return 0;
                     }
@@ -20824,7 +20837,7 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
         }
 
         const bool bc_inp = (in_dim % 32u) != 0;
-        const bool bc_out =
+        const bool bc_out = force_tiled ||
             (out_dim % 64u) != 0 || (generic_rows % 32u) != 0;
         /* Amortize dequantization across token tiles with identical half
          * operands. The Qwen entry point scopes the default by device and
@@ -20832,7 +20845,7 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
         const int unpack_override = ds4_gpu_env_bool("DS4_QWEN4_Q8_PREFILL_UNPACK");
         /* The unpacked weights share one scratch buffer: a concurrent section
          * could overlap the unpack and its GEMM, so it keeps the tiled kernel. */
-        const bool prefill_unpack = generic_rows >= 32u && !g_batch_encoder_concurrent &&
+        const bool prefill_unpack = !force_tiled && generic_rows >= 32u && !g_batch_encoder_concurrent &&
             (unpack_override >= 0 ? unpack_override == 1 : prefill_default);
         const char *fn = "kernel_mul_mm_q8_0_f32";
         id<MTLBuffer> mat_weights = wbuf;
@@ -20947,7 +20960,7 @@ static int ds4_gpu_matmul_q8_0_tensor_impl(
     int ok = ds4_gpu_matmul_q8_0_legacy_tensor(out, model_map, model_size,
                                                weight_offset, in_dim, out_dim,
                                                x, n_tok, false, prefill_default, qwen_rows4,
-                                               round_bf16, fused_round);
+                                               round_bf16, fused_round, false);
     if (profile_prefill) {
         if (split_batch_for_profile && ds4_gpu_end_commands() == 0) {
             ok = 0;
@@ -21040,6 +21053,13 @@ int ds4_gpu_qwen4_matmul_q8_0_tensor(
     return ds4_gpu_matmul_q8_0_tensor_impl(out, model_map, model_size, weight_offset, in_dim, out_dim, x, n_tok,
         ds4_gpu_device_name_contains("M3 Ultra") ||
         (g_ssd_streaming_mode && n_tok >= 8192u && ds4_gpu_qwen4_legacy_tuning()), true, 0, NULL);
+}
+
+int ds4_gpu_m5_matmul_q8_0_fixed_tensor(ds4_gpu_tensor *out, const void *model_map, uint64_t model_size,
+        uint64_t weight_offset, uint64_t in_dim, uint64_t out_dim, const ds4_gpu_tensor *x, uint32_t n_rows) {
+    if (!n_rows) return 0;
+    return ds4_gpu_matmul_q8_0_legacy_tensor(out, model_map, model_size, weight_offset,
+            in_dim, out_dim, x, n_rows, false, false, false, 0, NULL, true);
 }
 
 /* The M5 direct RHS tile needs 32 input rows. Resident Mistral decode
@@ -21255,7 +21275,7 @@ int ds4_gpu_matmul_q8_0_decode_mpp_tensor(
         uint64_t                n_tok) {
     return ds4_gpu_matmul_q8_0_legacy_tensor(out, model_map, model_size,
                                              weight_offset, in_dim, out_dim,
-                                             x, n_tok, true, false, false, 0, NULL);
+                                             x, n_tok, true, false, false, 0, NULL, false);
 }
 
 int ds4_gpu_matmul_q8_0_decode_mpp_model_view_tensor(
@@ -21269,7 +21289,7 @@ int ds4_gpu_matmul_q8_0_decode_mpp_model_view_tensor(
         uint64_t                n_tok) {
     return ds4_gpu_matmul_q8_0_legacy_tensor(out, model_map, model_size,
                                              weight_offset, in_dim, out_dim,
-                                             x, n_tok, true, false, false, 0, NULL);
+                                             x, n_tok, true, false, false, 0, NULL, false);
 }
 
 static const char *ds4_gpu_q4_mv_ext_name(uint32_t weight_type, int16_t r1ptg) {
@@ -21340,7 +21360,7 @@ static int ds4_gpu_matmul_quant_impl_tensor(
                                                  out_dim,
                                                  x,
                                                  n_tok,
-                                                 prefer_decode_mpp, false, false, 0, NULL);
+                                                 prefer_decode_mpp, false, false, 0, NULL, false);
     }
     if (!g_initialized && !ds4_gpu_init()) return 0;
     if (!out || !x || !model_map ||
