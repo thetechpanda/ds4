@@ -20591,6 +20591,14 @@ int ds4_gpu_dsv4_topk_mask_tensor(
     return ds4_gpu_dsv4_topk_mask_tensor_impl(mask, topk, n_comp, n_tokens, top_k, n_comp);
 }
 
+uint32_t ds4_gpu_m5_prefill_nax_tile(void) {
+    if (!ds4_gpu_device_is_m5_apple_silicon()) return 0;
+    const char *setting = getenv("DS4_M5_PREFILL_NAX_TILE");
+    if (!setting || strcmp(setting, "128") == 0) return 128;
+    if (strcmp(setting, "64") == 0) return 64;
+    return strcmp(setting, "32") == 0 ? 32 : 0;
+}
+
 static int ds4_gpu_matmul_q8_0_legacy_tensor(
         ds4_gpu_tensor       *out,
         const void             *model_map,
@@ -20773,14 +20781,11 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
          */
         const bool split_nax_prefix =
             !g_quality_mode && n_tok >= 192u && (n_tok % 32u) != 0u;
-        const uint64_t fixed_tile = force_tiled
-            ? ds4_gpu_env_u64("DS4_M5_PREFILL_NAX_TILE", 0, 0, 128) : 0;
-        const bool valid_tile = fixed_tile == 32 || fixed_tile == 64 || fixed_tile == 128;
-        const uint64_t padded_rows = valid_tile ? (n_tok + fixed_tile - 1u) & ~(fixed_tile - 1u) : 0;
+        const uint64_t fixed_tile = force_tiled ? ds4_gpu_m5_prefill_nax_tile() : 0;
+        const uint64_t padded_rows = fixed_tile ? (n_tok + fixed_tile - 1u) & ~(fixed_tile - 1u) : 0;
         /* Extra activation/output rows are scratch, as in the padded decode
          * tile. Do not dispatch this shape through an unpadded view. */
-        const bool fixed_nax = valid_tile && n_tok >= 64u && padded_rows <= INT32_MAX && in_dim && out_dim &&
-            ds4_gpu_device_is_m5_apple_silicon() &&
+        const bool fixed_nax = fixed_tile && n_tok >= 64u && padded_rows <= INT32_MAX && in_dim && out_dim &&
             ds4_gpu_tensor_bytes(x) / sizeof(float) / in_dim >= padded_rows &&
             ds4_gpu_tensor_bytes(out) / sizeof(float) / out_dim >= padded_rows;
         const uint64_t nax_rows = fixed_nax ? padded_rows : force_tiled ? 0 :
@@ -20836,6 +20841,16 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
             if (!pipeline) ds4_gpu_warn_mpp_fallback();
         }
 
+        if (fixed_tile && n_tok >= 64u && !g_quality_mode) {
+            static bool warned = false;
+            if (!warned) {
+                fprintf(stderr, "ds4: fixed Q8 prefill used the generic tiled fallback "
+                        "(%llu tokens, %llu x %llu projection, %llu-row TensorOps tile)\n",
+                        (unsigned long long)n_tok, (unsigned long long)in_dim,
+                        (unsigned long long)out_dim, (unsigned long long)fixed_tile);
+                warned = true;
+            }
+        }
         const bool bc_inp = (in_dim % 32u) != 0;
         const bool bc_out = force_tiled ||
             (out_dim % 64u) != 0 || (generic_rows % 32u) != 0;

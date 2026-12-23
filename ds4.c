@@ -75840,6 +75840,15 @@ typedef enum { M5_Q8_DEFAULT, M5_Q8_EXACT_ROWS, M5_Q8_TILED } m5_prefill_q8_mode
 static __thread m5_prefill_q8_mode m5_prefill_fixed_q8;
 #define M5_PREFILL_WIDE_ROWS 64u
 #ifdef __APPLE__
+static bool m5_prefill_fixed_requested(void) {
+    const char *setting = getenv("DS4_M5_Q8_FIXED_ROWS");
+    return setting && strcmp(setting, "1") == 0;
+}
+
+static bool m5_prefill_tile_fits(uint32_t rows, uint32_t cap, uint32_t tile) {
+    return (cap / tile) * tile >= rows;
+}
+
 static bool m5_prefill_grouped_allowed(void) {
     const char *setting = getenv("DS4_M5_BATCH_GROUPED_MOE");
     return !setting || strcmp(setting, "0") != 0;
@@ -87245,8 +87254,12 @@ static int ds4_session_sync_internal(ds4_session *s, const ds4_tokens *prompt, c
             const bool head = last || checkpoint;
             s->m5_argmax_valid = false;
 #ifdef __APPLE__
-            if (!e->tp.active && !e->ssd_streaming && getenv("DS4_M5_Q8_FIXED_ROWS"))
-                m5_prefill_fixed_q8 = step >= M5_PREFILL_WIDE_ROWS ? M5_Q8_TILED : M5_Q8_EXACT_ROWS;
+            if (!e->tp.active && !e->ssd_streaming && !s->sync_image_count &&
+                !getenv("DS4_M5_CALIBRATE_DIR") && m5_prefill_fixed_requested()) {
+                const uint32_t tile = ds4_gpu_m5_prefill_nax_tile();
+                if (tile && step < M5_PREFILL_WIDE_ROWS) m5_prefill_fixed_q8 = M5_Q8_EXACT_ROWS;
+                else if (tile && m5_prefill_tile_fits(step, cap, tile)) m5_prefill_fixed_q8 = M5_Q8_TILED;
+            }
 #endif
             const bool ok = m5_graph_forward_tokens(&s->m5_graph, &e->model, &e->weights,
                                                     prompt->v + i, step, false, head ? s->logits : NULL);
@@ -97040,14 +97053,18 @@ int ds4_sessions_prefill_mistral_batch(ds4_prefill_item *items, int count,
         }
         return 0;
     }
-    const bool fixed_q8 = getenv("DS4_M5_Q8_FIXED_ROWS") != NULL;
+    const bool fixed_q8 = m5_prefill_fixed_requested();
     const bool wide = widths[0] >= M5_PREFILL_WIDE_ROWS;
     if (fixed_q8) {
         /* Different arithmetic policies cannot share the same projection.
          * Let the caller use scalar sync, without touching any checkpoint. */
+        const uint32_t tile = ds4_gpu_m5_prefill_nax_tile();
+        if (!tile || (wide && !m5_prefill_tile_fits(total, graphs[0]->cap_tokens, tile)))
+            return DS4_PREFILL_BATCH_UNSUPPORTED;
         for (int i = 0; i < count; i++) {
             const uint32_t cap = graphs[i]->cap_tokens;
             if ((widths[i] >= M5_PREFILL_WIDE_ROWS) != wide ||
+                (wide && !m5_prefill_tile_fits(widths[i], cap, tile)) ||
                 widths[i] > cap - starts[i] % cap) return DS4_PREFILL_BATCH_UNSUPPORTED;
         }
     }
