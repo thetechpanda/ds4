@@ -1176,3 +1176,59 @@ Mean starting→final active TG 202.19→205.57 (+1.7%), active PP 1128.04→115
 Final source actual 7-request no-think diagnostic passed again with zero reasoning markers and valid buffered/streamed calls (`/tmp/m5-final-nothink-1431/result.json`). Actual final 35130-token tool turn produced one valid call/90 completion tokens, subsequent visible continuation reused35221/35230 and prefilled9 in40ms, request0.774s (`plan-final-actual-tool-turn.QwyEHl`). Final all tests passed including full NumPy calibration and real image cache restart, maintenance 126 source steps, 73 live refs and current source tree.
 
 Restored the actual local Nano launcher with `CONCURRENT=12 ./init.d/mistral5-nano.sh --mtp --mtp-timing` without wiping the user cache. PID44543, `/v1/models` HTTP success, advertised `mistral-5-nano` text/image and context262144. Startup confirms Metal, resident_sessions12, concurrent_tg12, concurrent_pp4, polite scheduler, prefill cap4096, MTP enabled in native batching and embeddings disabled. Existing `/Users/valerio/.ds4/kvcache` preserved and server left running on port8000. Startup log `/tmp/ds4-bench-logs/mistral5-nano-20261222-033836-44543.log`. Root tracked source clean, user-local `init.d/` and archive retained.
+
+## Nano launcher comparison — 23 December 2026
+
+Local Edge `6939364f`, Apple M5 Max 128 GiB, resident Nano Q8_0/MXFP4,
+262144 context, PP4/TG12, 4096 prefill cap, MTP without timing. AIPerf
+0.13.0 sent 12 streaming coding requests per fresh cache, seed 42, input
+1000 and output cap 1024. Each batch rendered 12443 prompt tokens. The two
+paths to the GGUF resolve to the same file. The previous clean Edge records
+are from `430329d1` (source tree excluding this directory matches `b984cbc3`).
+Their mean of 205.57 active TG covers two Edge batches with timing. The
+other two batches were controls. Bare main was not rerun.
+
+Four initial launcher-profile runs averaged 180.59 active TG, 151.02 output
+t/s, 13.42 E2E t/s/user and 12.25 s TTFT. Of 48 requests, 14 stopped at EOS
+and 34 reached the limit, including 28 still reasoning. The instrumented
+screen reached 189.83 active TG. Two stale-binary screens were excluded.
+
+The following blocks used the same rebuilt server. Switches in order are
+`DS4_M5_PROGRESSIVE_KV`, `DS4_M5_SPARSE_UP` and `DS4_M5_MTP_LOOKUP`.
+The sampled workload does not use greedy history drafts.
+
+| Order | Switches | Active TG t/s | Output t/s | Mean TTFT s |
+| --- | --- | ---: | ---: | ---: |
+| A1 | 1/0/0 | 206.25 | 177.26 | 9.18 |
+| B1 | 0/1/1 | 169.49 | 139.40 | 13.47 |
+| B2 | 0/1/1 | 173.77 | 145.15 | 12.49 |
+| A2 | 1/0/0 | 177.49 | 148.64 | 11.83 |
+| C1 | 1/1/1 | 182.74 | 153.52 | 11.29 |
+| D1 | 0/0/1 | 176.28 | 147.38 | 12.33 |
+| D2 | 0/0/1 | 194.90 | 161.96 | 11.91 |
+| C2 | 1/1/1 | 190.15 | 161.52 | 10.16 |
+
+All 96 requests succeeded. The A/B gap shrank from 17.8% to 2.1% in reverse
+and C/D reversed sign. Short-run variation prevents attribution to one flag.
+System-wide AGX memory in use during B2 and A2 had medians 95.5 and 68.1
+GiB (11 samples per run at four-second intervals, 250–1000 generated tokens).
+These short sessions fit inside the first 8192 rows. Progressive growth saves
+initial memory but can stall decode at later boundaries. See the
+[run data](validation-20261223/edge-profile.csv) and
+[performance guide](../docs/MISTRAL5_PERFORMANCE.md).
+
+The [greedy launcher matrix](validation-20261223/edge-greedy.csv) covers
+21 fresh-cache batches of 12 Go edits on the same build, 228/260 prompt
+tokens, temperature 0, 23 tokens per answer. All 252 responses matched
+the first Edge control by worker for answer, reasoning, finish and counts.
+The three controls averaged 66.40 server output t/s over wall time.
+Single trials with grouped experts disabled, session batching disabled
+and serial prefill yielded 31.11, 44.41 and 49.32 t/s respectively.
+The simple edit does not resolve the real Nano packed logit discrepancies.
+
+The Mistral parity suite passed with the optional NumPy fitting case skipped.
+Offline maintenance replayed all 86 steps including the Edge documentation
+patch, matched all 73 cached PR heads and the source history, built the
+server and CLI, and passed the server and Qwen memory checks. The local
+boot script passed Bash syntax and argument checks. Benchmark servers
+were shut down after their runs.

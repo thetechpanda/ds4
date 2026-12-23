@@ -73,7 +73,8 @@ commits. No speed or performance check was run for these commits.
 
 `DS4_M5_PREFILL_BATCH_MODE=serial` runs each member through ordinary
 single-session sync. It only affects `ds4_sessions_prefill_mistral_batch`;
-the standard server does not call that API. On real Nano, serial mode matched
+the bare Mistral server does not call that API. Edge calls it for eligible
+native prompt groups. On real Nano, serial mode matched
 the scalar reference exactly at positions 17, 29, 20 and 48. After the
 cancellation sequence, standard errors were 0.000238 at position 22 and
 0.000299 at 51, below the 0.002 limit. Quality mode was 0.0000937 at 22 and
@@ -109,3 +110,19 @@ export DS4_PP_CHUNK_STEPS=1 DS4_SCHEDULER=polite DS4_SCHDULER_EXCLUSIVE_MS=0
 export DS4_QWEN4_PREFILL_CHUNK=8192 DS4_ACTIVE_DECODE_PREFILL_QUANTUM=4096
 export DS4_PREFILL_DECODE_GRACE_MS=0 DS4_VISION_KEEP_IMAGES=48 DS4_DISABLE_EMBEDDINGS=1
 ```
+
+## Edge launcher measurements
+
+[Sampled coding runs](edge-profile.csv) report client rates and server usage
+separately. The first two rows reproduce the earlier Edge records from disk.
+The remaining rows used the rebuilt `6939364f` binary. Each contains 12
+requests with a new cache. The timing-enabled row is separate from the four
+initial runs and the two blocks in run order 0–7. See the
+[performance guide](../../docs/MISTRAL5_PERFORMANCE.md) for commands.
+
+[Greedy comparisons](edge-greedy.csv) used the local Nano launcher with
+the listed overrides. Matches are counts out of 12 by worker against
+`ref`. The digest is SHA-256 of a JSON list in worker order. Each item
+contains answer, reasoning, finish, prompt tokens and completion tokens.
+Serialization used Python `json.dumps` with `separators=(',', ':')` and
+UTF-8 encoding. Timing, scheduling order and labels are excluded.

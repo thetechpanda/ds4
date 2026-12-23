@@ -1,7 +1,7 @@
 {
   "version": 1,
   "base": "dd23541a2df726dae82fbba1cbb4fb233a6e5f02",
-  "target_tree": "c9f8c6372884ce7310c56fcd418be7f9fa93cc9b",
+  "target_tree": "331bf240ae9fd6ded57963a606d463625e7c47aa",
   "steps": [
     {
       "kind": "local",
@@ -2588,6 +2588,14 @@
       "reason": "Connect standalone inference to Edge scheduling, tool recovery and checkpoint policies",
       "tree": "c9f8c6372884ce7310c56fcd418be7f9fa93cc9b",
       "sha256": "8ef048074c8afe5b1865258e4f23ec8e853a8b917f534762e09f75a9ea583379"
+    },
+    {
+      "kind": "local",
+      "role": "documentation",
+      "file": "0026.02-edge-mistral-docs.patch",
+      "reason": "Document Edge Nano launch settings, measured throughput and output differences",
+      "tree": "331bf240ae9fd6ded57963a606d463625e7c47aa",
+      "sha256": "3ddf74a1d317e9dfb2bbd759ddf76a787a86d6653df93529aab37ca239a62240"
     }
   ],
   "tracked_heads": {
