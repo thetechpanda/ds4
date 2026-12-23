@@ -146,9 +146,9 @@ ordinary continuation checks at positions 17, 29, 20 and 48 matched exactly.
 After cancellation, standard mode stayed within its 0.002 limit (0.000238
 at position 22 and 0.000299 at 51). Quality mode passed position 22 at
 0.0000937 but exceeded its 0.0001 limit at position 51 with 0.0001335.
-Serial mode therefore removes the large mixed-width error and leaves a
+Serial mode therefore reduces the large mixed-width error and leaves a
 smaller cancellation-history issue in quality mode. It is not a bitwise
-parity guarantee. `make -j4 test-mistral5` passed on current head with the
+parity guarantee. `make -j4 test-mistral5` passed on `b51923e3` with the
 synthetic packed and serial cases. No speed benchmark was run for this mode.
 
 ```sh

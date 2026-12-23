@@ -1,9 +1,9 @@
 # Validation plan for antirez/ds4
 
 **Metal runs completed on 23 December, with a serial-policy follow-up.** See
-the [results and coverage gaps](validation-20261223/README.md). The packed
-mixed-width drift is avoidable through the new serial API mode; quality-mode
-cancellation parity remains open.
+the [results and coverage gaps](validation-20261223/README.md). Serial mode
+reduces the measured packed-width drift, but packed parity remains unresolved;
+quality-mode cancellation parity also remains open.
 
 Use isolated clean checkouts of
 `dd23541a` (A) and `66eef824` (B). Reconfirm the remote base before measuring.

@@ -8,19 +8,22 @@ See [AGENTS.md](AGENTS.md) for PR-status, review-document, and patch-maintenance
 rules. For ongoing Nano performance work, follow the [Mistral performance execution plan](MISTRAL_PERFORMANCE_PLAN.md).
 
 This directory rebuilds the experimental code tree from upstream `main` at
-`dd23541a` (full SHA and tree pins in `series.json`). The 86-step recipe starts with
-`0000-mistral.patch`. It applies directly to that base with `git apply --index`
-and produces the source tree of `mistral+main`. The 48 individual commits on
-that branch are recorded under `components` with their review trees. Historical component
-file names, hashes and original trees describe the historical recipe at
-`0393095a`. References below to steps 0027–0073 use those historical IDs.
+`dd23541a` (full SHA and tree pins in `series.json`). The 87-step recipe starts with
+`0000-mistral.patch`. The first step applies directly to that base with
+`git apply --index` and produces the source tree of `mistral+main`; the
+remaining Edge steps produce the current Edge source tree. The 48 individual
+commits on that branch are recorded under `components` with their review trees.
+Historical component file names, hashes and original trees describe the
+historical recipe at `0393095a`. The older 126-step records describe the
+pre-aggregation recipe; the current step count and tree pins above are
+authoritative. References below to steps 0027–0073 use those historical IDs.
 
-`mistral+edge` continues from the same commits with the Edge series. Steps
-0000.01–0000.04 add ARM sampling, direct KV writing, MPP scratch and shared
-BF16 activation tiles. Step
-0026.01 connects the standalone changes to Edge scheduling, tool handling,
-checkpoint policy and tests. Edge adds the serving guide and performance
-tables in 0026.02. The packaging commits maintain this directory.
+`mistral+edge` continues from the same commits with the Edge series through
+0026.01. Steps 0000.01–0000.04 add ARM sampling, direct KV writing, MPP scratch
+and shared BF16 activation tiles. Step 0026.01 connects the standalone changes
+to Edge scheduling, tool handling, checkpoint policy and tests. Edge adds the
+serving guide and performance tables in 0026.02, and the matched backup/current
+comparison in 0026.03. The packaging commits maintain this directory.
 See the [upstream submission plan](MISTRAL_UPSTREAM.md).
 
 The original integration bundle was reconstructed
