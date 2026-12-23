@@ -758,8 +758,9 @@ static bool test_m5_prefill_cancelled(void *ud) { return *(bool *)ud; }
 static int test_m5_native_prefill(const char *path, bool quality) {
     enum { MAX_CAP = 4096, MEMBERS = 2 };
     const bool wide = getenv("DS4_TEST_M5_WIDE_PREFILL") != NULL;
-    const int ctx = wide ? MAX_CAP : 128;
-    const int cap = wide ? MAX_CAP : 64;
+    const bool pad_guard = getenv("DS4_TEST_M5_PREFILL_PAD_GUARD") != NULL;
+    const int ctx = pad_guard ? 160 : wide ? MAX_CAP : 128;
+    const int cap = pad_guard ? 160 : wide ? MAX_CAP : 64;
     ds4_engine_options opt = {.model_path = path, .backend = DS4_BACKEND_METAL,
         .context_size = ctx, .prefill_chunk = cap, .quality = quality, .glm_mtp = true};
     ds4_engine *e = NULL;
@@ -788,8 +789,18 @@ static int test_m5_native_prefill(const char *path, bool quality) {
         prompts[i] = (ds4_tokens){.v = ids[i], .len = (wide ? 1000 : 0) + (i ? 29 : 17), .cap = cap};
         items[i] = (ds4_prefill_item){live[i], &prompts[i]};
     }
+    if (pad_guard) {
+        /* Each member fits a 128-row tile; the 130-row pack does not fit
+         * after rounding up. Reject before mutating either session. */
+        prompts[0].len = prompts[1].len = 65;
+        TEST_ASSERT(ds4_sessions_prefill_mistral_batch(items, MEMBERS, err, sizeof(err)) ==
+                    DS4_PREFILL_BATCH_UNSUPPORTED);
+        for (int i = 0; i < MEMBERS; i++) TEST_ASSERT(ds4_session_pos(live[i]) == 0);
+        goto done;
+    }
     const char *batch_mode = getenv("DS4_M5_PREFILL_BATCH_MODE");
-    if (wide && getenv("DS4_M5_Q8_FIXED_ROWS") && batch_mode && !strcmp(batch_mode, "packed")) {
+    const char *fixed_rows = getenv("DS4_M5_Q8_FIXED_ROWS");
+    if (wide && fixed_rows && !strcmp(fixed_rows, "1") && batch_mode && !strcmp(batch_mode, "packed")) {
         ds4_tokens short_prompt = prompts[0];
         short_prompt.len = 17;
         ds4_prefill_item mixed[MEMBERS] = {{live[0], &short_prompt}, items[1]};
