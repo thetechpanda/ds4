@@ -1299,3 +1299,99 @@ position 20 (0.6737 standard, 0.274901 quality), and the cancellation sequence
 still failed at position 22 (0.961042 standard, 0.0320761 quality). No packed
 setting passed; the ablations narrow the cold-prompt discrepancy and leave
 the continuation discrepancy open.
+
+**Continuation trace.** With both optimizations disabled, captured each
+layer's mixer and block output for the three-token suffix at frontier 17.
+The traced run still failed at position 20 with error 0.6737. The first
+layer already showed small differences (at most 3.05e-9 absolute in the
+wide residual). At zero-based layer 19, suffix row 1 had relative L2 error
+0.001414 after the mixer and 0.071436 after the expert block. This was the
+first change of selected expert set for any of the three suffix rows:
+scalar selected expert 303, packed selected 459 in its place. The maximum
+router-logit difference that row was 0.005214. Later layers changed more
+expert sets. This identifies an amplification mechanism, not a proof that
+the router itself computes the wrong ranking. Turning off QKV overlap
+alongside both earlier toggles left all fixture errors unchanged.
+
+**Serial cancellation control.** The original interrupted run committed a
+short prefix before resuming; the uninterrupted scalar reference put those
+tokens into one larger chunk. Repeating serial quality mode with identical
+committed chunk boundaries gave zero logit difference at all 14 comparisons
+and passed the cancellation, divergent-prefix and MTP checks. The old unequal
+history result remains evidence of numerical sensitivity to chunking.
+
+Fixture reproduction from a built research checkout, with `MODEL` set to the
+resident Nano Q8_0/MXFP4 GGUF:
+
+```sh
+make -j4 ds4_test
+for option in --mistral5-native-prefill --mistral5-native-prefill-quality; do
+    DS4_M5_PREFILL_BATCH=1 DS4_M5_MTP_ADAPTIVE=0 DS4_M5_PREFILL_BATCH_MODE=serial \
+        ./ds4_test "$option" "$MODEL"
+    DS4_M5_PREFILL_BATCH=1 DS4_M5_MTP_ADAPTIVE=0 DS4_M5_PREFILL_BATCH_MODE=packed \
+        DS4_M5_Q8_PADDED_MPP=0 DS4_M5_BATCH_GROUPED_MOE=0 ./ds4_test "$option" "$MODEL"
+done
+```
+
+The packed cases are diagnostic and are expected to exceed the fixture's
+tolerances. The campaign directory preserves the trace instrumentation as
+`native-prefill-diagnostics.patch`, the raw layer dumps under `layers/`, and
+the derived `layer-delta.csv` and `router-delta.csv`.
+
+**Serving cost of the serial mitigation.** The same `51390ee4` server ran
+packed/serial/serial/packed with the matched 12-request workload above, changing
+only `DS4_M5_PREFILL_BATCH_MODE`. The default padded Q8 and grouped expert settings
+were left in place. Each trial reported 12,443 prompt tokens and 12 successful
+requests. Target time is the median at 12.00 sessions / 23.62 target rows.
+
+| Mode | Active PP t/s | Active TG t/s | Output t/s | Mean TTFT (s) | Completion tokens | Native groups | Target ms (windows) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Packed | 1300.95 | 209.68 | 179.78 | 8.924 | 11350 | 4 | 74.19 (3) |
+| Serial | 1018.05 | 194.21 | 162.91 | 11.477 | 11689 | 5 | 82.62 (3) |
+| Serial | 947.40 | 192.84 | 159.26 | 12.350 | 11397 | 4 | 83.19 (3) |
+| Packed | 1087.37 | 194.78 | 164.75 | 10.738 | 11589 | 4 | 81.79 (2) |
+
+Serial active PP was 21.75% and 12.87% lower in the two pairs, with mean TTFT
+28.61% and 15.02% higher. Active TG fell 7.38% and 1.00%, within the spread
+between the two packed runs; completion lengths and decode schedules differed.
+The PP/TTFT direction replicated in both orders in this workload. These two
+pairs do not isolate a decode effect or establish general speed gains.
+
+The four single-session 64K runs used the same order and generated 14 tokens
+at 65,740 prompt tokens, then 110 tokens on the cached turn at 65,783.
+The 64K TTFT was 62.230 / 60.210 / 60.992 / 56.154 s. Cached-turn TTFT was
+0.136 / 0.126 / 0.123 / 0.126 s and output throughput was
+76.09 / 81.45 / 83.03 / 81.30 t/s. All three response hashes, finish reasons,
+and usage counts matched across all four runs. No run formed a native prefill
+group, so this checks the long single-session workload, not packed long
+prefill. There was no consistent latency direction in the two pairs.
+
+The campaign's `run-prefill-mitigation.sh` reproduces these trials;
+`mitigation-runs/` contains each command line, metrics and server log.
+
+**Q8 projection-width probe.** In this fixture the scalar short suffix has
+three rows and the packed graph has 22. For eligible Q8 projections, the
+default extended-matvec limit of 16 puts those shapes on different kernel
+paths. With padded Q8 and grouped MoE still disabled, setting
+`DS4_METAL_Q8_MV_EXT_MAX_TOKENS=128` changed position-20 error from 0.6737
+to 0.000131369 in standard and from 0.274901 to 0.0000135899 in quality.
+Standard passed the full fixture; quality still failed after cancellation
+at position 22 (0.000141978 against the 0.0001 limit). Disabling
+`DS4_M5_F32_TOK` changed none of those outcomes, with or without the Q8
+override. This implicates projection-width dispatch in the large
+continuation drift; the Q8 override is an experiment, not a packed fix.
+`run-prefill-width-probe.sh` and `width-*.log` preserve the trial matrix.
+
+**Decision.** Use `DS4_M5_PREFILL_BATCH_MODE=serial` for the validated
+mitigation. The aligned real-Nano fixture produced zero difference across
+all 14 comparisons in each of standard and quality. The synthetic Mistral
+suite passed (optional NumPy calibration skipped). In the separate
+12-worker greedy edit, native serial emitted 276 tokens across four native
+prefill groups; ordinary scalar serving emitted 276 with no native groups.
+All 12 answers, reasoning, finish reasons and usage matched. That one
+workload does not establish general response parity.
+
+Do not retain a packed candidate on the strength of the measured prefill
+gain. The packed path still exceeds real-Nano tolerances, and the Q8
+override has not passed the quality gate. No production default or launcher
+was changed in these trials.

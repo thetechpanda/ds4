@@ -93,11 +93,15 @@ did not reproduce that lead. Both builds exceeded 205.57 active TG t/s in
 all runs, and the difference between the builds was smaller than their
 run-to-run spread. Use `51390ee4` as the control for follow-up experiments.
 The [real-Nano recheck](ACTIVE_PR_AUDIT.md#real-nano-prefill-recheck-on-51390ee4)
-reproduced the packed and serial-quality failures. Next, compare the shorter
-position-20 continuation with the scalar reference, with padded Q8 and
-grouped MoE off, and locate the first layer where state diverges. Only measure
-a packed-prefill candidate for retention once it passes real-Nano continuation
-and cancellation checks.
+found that small packed/scalar differences in the short continuation can
+change expert selection, with the first changed set at layer 19. The serial
+quality cancellation comparison passes with matched chunk boundaries.
+Serial is the verified mitigation: the matched serving comparison measured its
+short-prompt PP and TTFT cost, and the greedy scalar comparison matched all
+12 responses. Extending the Q8 matvec width recovered the packed standard
+fixture, but quality still failed after cancellation. Do not retain that
+override. If packed work resumes, isolate the remaining position-22 quality
+error before considering a packed change for retention.
 
 ## Final state of the original optimization work
 
