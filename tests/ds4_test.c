@@ -1112,6 +1112,14 @@ static int test_m5_gdp_gate_overlap(const char *path) {
                                        "Mistral 5 GDP gate overlap");
 }
 
+/* The small mixer products (GDP decay/beta, DSA index key) moved into the
+ * concurrent QKV region run the same kernels on the same buffers; only the
+ * execution ordering changes, so the logits must be byte-identical. */
+static int test_m5_mixer_small_overlap(const char *path) {
+    return test_m5_decode_optimization(path, "DS4_M5_MIXER_SMALL_OVERLAP",
+                                       "Mistral 5 mixer small overlap");
+}
+
 /* The server's serial trial decodes the 1024-phase token scalar (count=1)
  * while the packed trial decodes it batched (count=2). The prefill is
  * bit-exact under M5_Q8_EXACT, so any residual divergence must come from the
@@ -8727,6 +8735,8 @@ int main(int argc, char **argv) {
         return test_m5_gdp_gate_overlap(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "--mistral5-decode-batch-vs-scalar"))
         return test_m5_decode_batch_vs_scalar(argv[2]);
+    if (argc == 3 && !strcmp(argv[1], "--mistral5-mixer-small-overlap"))
+        return test_m5_mixer_small_overlap(argv[2]);
 #endif
     bool run_all = argc == 1;
     bool selected[sizeof(test_entries) / sizeof(test_entries[0])] = {0};

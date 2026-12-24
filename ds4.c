@@ -75993,6 +75993,13 @@ static bool m5_mixer_input(ds4_m5_gpu_graph *g, const ds4_model *m,
     bool gate_done = false;
 #ifdef __APPLE__
     const char *overlap = getenv("DS4_M5_BATCH_QKV_OVERLAP");
+    /* Read live: the parity fixture toggles the setting per session group. */
+    const char *small_ov = getenv("DS4_M5_MIXER_SMALL_OVERLAP");
+    /* The remaining small products (GDP decay/beta, the DSA index key) read
+     * the same normalized input and write buffers only the next section
+     * consumes, so they can share the concurrent region with the QKV/gate
+     * tiles instead of running serially after it. */
+    const bool small_overlap = small_ov && small_ov[0] != '0';
     /* The direct padded Q8 products write different buffers and only read
      * the shared input. Other formats can use global scratch, so restrict
      * the concurrent region to these three proven independent launches. */
@@ -76008,6 +76015,16 @@ static bool m5_mixer_input(ds4_m5_gpu_graph *g, const ds4_model *m,
         if (first == 3 && gdp && overlap_gdp_gate && w[5]->type == DS4_TENSOR_Q8_0)
             gate_done = ds4_gpu_m5_matmul_q8_0_padded_tensor(out[5], m->map, m->size,
                         w[5]->abs_offset, w[5]->dim[0], w[5]->dim[1], g->normed, T) != 0;
+        if (first == 3 && small_overlap) {
+            for (uint32_t i = 3; i < n; i++) {
+                if (i == 5 && gate_done) continue;
+                if (!m5_graph_dense_mm(out[i], m, w[i], g->normed, T)) {
+                    M5_CC_END();
+                    return false;
+                }
+            }
+            first = n;
+        }
         M5_CC_END();
     }
 #else
