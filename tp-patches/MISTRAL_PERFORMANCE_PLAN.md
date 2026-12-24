@@ -250,8 +250,8 @@ The target profiler put 96–97% of measured target time in the trunk at
 1% in the 12-session workload while preserving exact logits and accepted
 tokens in the in-process fixture. The separate GDP state-overlap candidate
 matched logits and rejected-draft rollback on Edge but lost 4.1% active TG
-against gate overlap alone, with a slowdown in both run orders. Leave it
-off. See the
+against gate overlap alone, with a slowdown in both run orders. Step
+0026.09 removed the state-overlap path. See the
 [GDP audit entry](ACTIVE_PR_AUDIT.md#nano-gdp-decode-overlap--24-december-2026).
 
 ## Final state of the original optimization work

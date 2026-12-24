@@ -8,7 +8,7 @@ See [AGENTS.md](AGENTS.md) for PR-status, review-document, and patch-maintenance
 rules. For ongoing Nano performance work, follow the [Mistral performance execution plan](MISTRAL_PERFORMANCE_PLAN.md).
 
 This directory rebuilds the experimental code tree from upstream `main` at
-`dd23541a` (full SHA and tree pins in `series.json`). The 92-step recipe starts with
+`dd23541a` (full SHA and tree pins in `series.json`). The 93-step recipe starts with
 `0000-mistral.patch`. The first step applies directly to that base with
 `git apply --index` and produces the source tree of `mistral+main`; the
 remaining Edge steps produce the current Edge source tree. The 48 individual
@@ -26,6 +26,8 @@ serving guide and performance tables in 0026.02, and the matched backup/current
 comparison in 0026.03. Steps 0026.04–0026.07 capture Nano cancellation and
 packed-prefill work through the bit-exact replay. Step 0026.08 adds opt-in GDP
 decode overlap and restores long cached scalar prefill limits at `PP=1`.
+Step 0026.09 removes the slower GDP state-overlap experiment; gate
+projection overlap remains available.
 The packaging commits maintain this directory.
 See the [upstream submission plan](MISTRAL_UPSTREAM.md).
 

@@ -1020,10 +1020,8 @@ done:
     return test_failures != 0;
 }
 
-static int test_m5_gdp_overlap(const char *path, bool state_overlap) {
+static int test_m5_gdp_gate_overlap(const char *path) {
     enum { MEMBERS = 12, CTX = 4096, PROMPT = 256, STEPS = 5 };
-    const char *setting = state_overlap ? "DS4_M5_BATCH_GDP_STATE_OVERLAP" :
-                                          "DS4_M5_BATCH_GDP_GATE_OVERLAP";
     ds4_engine_options opt = {.model_path = path, .backend = DS4_BACKEND_METAL,
         .context_size = CTX, .prefill_chunk = CTX, .glm_mtp = true};
     ds4_engine *e = NULL;
@@ -1049,14 +1047,12 @@ static int test_m5_gdp_overlap(const char *path, bool state_overlap) {
         }
     }
     setenv("DS4_M5_MTP_ADAPTIVE", "0", 1);
-    setenv("DS4_M5_BATCH_GDP_GATE_OVERLAP", state_overlap ? "1" : "0", 1);
-    setenv("DS4_M5_BATCH_GDP_STATE_OVERLAP", "0", 1);
     int rejected = 0;
     for (int step = 0; step < STEPS && !test_failures; step++) {
         const bool speculate = step == 2 || step == 3;
         int accepted[2][MEMBERS][2] = {{{0}}}, n[2][MEMBERS] = {{0}};
         for (int mode = 0; mode < 2; mode++) {
-            setenv(setting, mode ? "1" : "0", 1);
+            setenv("DS4_M5_BATCH_GDP_GATE_OVERLAP", mode ? "1" : "0", 1);
             ds4_decode_item items[MEMBERS];
             ds4_batch_sampling sampling[MEMBERS];
             uint64_t rng[MEMBERS];
@@ -1082,9 +1078,8 @@ static int test_m5_gdp_overlap(const char *path, bool state_overlap) {
             if (speculate && n[0][i] == 1) rejected++;
         }
         if (!test_failures)
-            fprintf(stderr, "Mistral 5 GDP %s overlap: %d sessions, %s step %d exact\n",
-                    state_overlap ? "state" : "gate", MEMBERS,
-                    speculate ? "speculative" : "plain", step + 1);
+            fprintf(stderr, "Mistral 5 GDP gate overlap: %d sessions, %s step %d exact\n",
+                    MEMBERS, speculate ? "speculative" : "plain", step + 1);
     }
     TEST_ASSERT(rejected > 0);
     fprintf(stderr, "Mistral 5 GDP overlap: %d rejected drafts\n", rejected);
@@ -8709,9 +8704,7 @@ int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "--mistral5-native-prefill-quality")) return test_m5_native_prefill(argv[2], true);
     if (argc == 3 && !strcmp(argv[1], "--mistral5-decode-order")) return test_m5_decode_order(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "--mistral5-gdp-gate-overlap"))
-        return test_m5_gdp_overlap(argv[2], false);
-    if (argc == 3 && !strcmp(argv[1], "--mistral5-gdp-state-overlap"))
-        return test_m5_gdp_overlap(argv[2], true);
+        return test_m5_gdp_gate_overlap(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "--mistral5-decode-batch-vs-scalar"))
         return test_m5_decode_batch_vs_scalar(argv[2]);
 #endif

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "base": "dd23541a2df726dae82fbba1cbb4fb233a6e5f02",
-  "target_tree": "350549895487c48c8faac871373251a3036760fc",
+  "target_tree": "fab4209d54a4d4c41fa9d10525c4a7ee6e69c92e",
   "steps": [
     {
       "kind": "local",
@@ -2649,6 +2649,14 @@
       "sha256": "90b773a5e8f49d18a70a43f3b7c664906adc707592869f32512a7e3908d9ec89",
       "tree": "350549895487c48c8faac871373251a3036760fc",
       "source_commits": ["603fb5edfe9910d71769a94ea274b26e6aee071b"]
+    },
+    {
+      "kind": "local",
+      "role": "fix",
+      "reason": "Remove the slower cross-session GDP state overlap while preserving gate overlap and rollback coverage",
+      "file": "0026.09-drop-nano-gdp-state-overlap.patch",
+      "sha256": "ba0571f635693b56c130994114c3c7b3fc18d12ebbb5f3223628b1cc7bddd263",
+      "tree": "fab4209d54a4d4c41fa9d10525c4a7ee6e69c92e"
     }
   ],
   "tracked_heads": {
