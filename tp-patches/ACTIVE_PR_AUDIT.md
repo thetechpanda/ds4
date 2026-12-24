@@ -2007,3 +2007,46 @@ variant numbers (11 of 12 requests failed at the first decode batch
 with `native decode batch failed`); the server was rebuilt and the full
 four-trial round rerun clean. Raw logs retained in the local `ds4-k64-q8`
 directory (`bench-gdp-batch`).
+
+**Attention session batch (attn-batch).** The GDP batch left the
+per-session attention path as the next dispatch-count target: each
+(session, attention block) step runs `kv_store` + idx-k layernorm +
+DSA key selection (~10 dispatches) + `attn_pair` + `attn_merge`.
+`DS4_M5_ATTN_SESSION_BATCH` (default off) added three batched kernels
+— `kernel_m5_kv_store_batch` (grid.z = session),
+`kernel_m5_attn_pair_batch` (grid.x folds head-pair × session, six
+sessions per dispatch at the 31-parameter limit), and
+`kernel_m5_attn_merge_batch` (grid.x folds row × session, twelve
+sessions) — with per-session buffers as declared kernel parameters and
+per-session positions in the `setBytes` args struct (a device pos
+buffer would race the in-flight command buffers). The per-session
+math is the released kernels' bodies, and the DSA selection plus
+idx-k layernorm stay per-session. The real-Nano parity fixture
+(`--mistral5-attn-session-batch`) passed: 5 steps byte-exact at 12
+sessions with 12 rejected-draft rollbacks, both alone and combined
+with `DS4_M5_GDP_SESSION_BATCH=1`; the profiler confirmed the batched
+kernels dispatch (40 kv_store, 80 pair, 40 merge over 5 steps).
+Six-trial benchmark, 12 sessions, 2K/1024, forced MTP, standard
+gate-overlap environment plus `DS4_M5_GDP_SESSION_BATCH=1`, port
+18458, order control/variant/variant/control then control/variant:
+
+| Variant | t1 | t2 | t3 | t4 | t5 | t6 | Mean vs control |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| attn-batch (ctl/var/var/ctl/ctl/var) | 228.81 | 231.87 | 231.56 | 232.01 | 221.66 | 224.17 | +0.75% (229.20 vs 227.49) |
+
+The p50 cross-check agrees (253.25 vs 251.07, +0.87%; p50 positive in
+all three paired rounds). All 36 requests completed without errors;
+no resident-slot queueing in any trial. The gain is within trial
+noise on the mean metric (control spread 221.66-232.01 overlaps the
+variant spread 224.17-231.87; one paired round negative) and far
+below the GDP batch's non-overlapping +2.6%: the DSA key selection
+(~960 dispatches per step at 12 sessions) and the idx-k layernorm
+(~96 per step) remain per-session, so the batch only removes ~256 of
+the ~1344 per-session attention dispatches per step (36 to 4 per
+attention block), and direct per-dispatch CPU timing shows encode
+cost is ~9 ns — the remaining per-dispatch GPU launch overhead is
+not large enough to make the difference measurable. The declared-parameter mechanism now covers both state
+families, but the dispatch-count headroom in attention is smaller
+than the GDP family's. Removed from Edge without packaging it. Raw
+logs retained in the local `ds4-k64-q8` directory
+(`bench-attn-batch`).
