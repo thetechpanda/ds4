@@ -1928,3 +1928,39 @@ cutting activation traffic (an f16 activation path changes the
 arithmetic) or a different kernel structure. Removed from Edge
 without packaging it. Raw logs retained in the local `ds4-k64-q8`
 directory (`bench-nax-r32`).
+
+**Mixer small product overlap (0026.11).** Promoted. The small
+plain-Q8 mixer products — GDP decay (64-dim) and beta (128-dim) in the
+32 GDP blocks and the DSA index key (64-dim) in the 8 attention
+blocks, 72 single/threadgroup `kernel_mul_mm_q8_0_f32` dispatches per
+24-row batch at ~82 µs mean, ~3.3 ms GPU-busy plus serial launch
+latency — ran serially after the concurrent QKV region ended.
+`DS4_M5_MIXER_SMALL_OVERLAP=1` moves them inside the concurrent
+encoder: each writes its own output buffer and only reads the shared
+`normed` input, so they are independent of the QKV/gate tiles and of
+each other, and closing the concurrent encoder preserves ordering
+against the sections that consume their outputs. Same kernels and
+buffers as the serial path; only the execution ordering changes, so
+logits are byte-identical. The real-Nano parity fixture
+(`--mistral5-mixer-small-overlap`) passed: 5 steps byte-exact at 12
+sessions with 12 rejected-draft rollbacks. Four-trial benchmark, 12
+sessions, 2K/1024, forced MTP, standard gate-overlap environment,
+port 18458, order control/variant/variant/control:
+
+| Variant | t1 | t2 | t3 | t4 | Mean vs control |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| mixer-small (control/variant/variant/control) | 216.11 | 225.76 | 225.93 | 216.37 | +4.4% (225.85 vs 216.24) |
+
+All 48 requests completed without errors; no resident-slot queueing in
+any trial. The p50 cross-check agrees (242.98 vs 231.74, +4.8%).
+Controls agree with each other to 0.1% and variants to 0.1%, so the
+gap is not variance. An earlier confirmation round agreed in
+direction (variants 207.42/209.71 beat the warm control 202.42; its
+first control trial, 171.63, was a 93 s cold-start outlier versus
+75 s for every other trial). Packaging note: the generalized decode
+parity helper left in `tests/ds4_test.c` by the rejected nax
+experiments (`e90087d2`) was its own source commit, so the promotion
+ships as two steps — `0026.10-decode-parity-helper.patch` (tests only)
+and `0026.11-mixer-small-overlap.patch` (feature) — because the recipe
+count invariant maps one recipe step per Edge source commit. Raw logs
+retained in the local `ds4-k64-q8` directory (`bench-mixer-small`).
