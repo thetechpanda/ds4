@@ -1020,7 +1020,12 @@ done:
     return test_failures != 0;
 }
 
-static int test_m5_gdp_gate_overlap(const char *path) {
+/* Run the same 12-session speculative decode with a batch optimization env
+ * off and on, and require byte-identical logits and accepted tokens. The
+ * setting is read at dispatch time, so the per-step setenv switches the
+ * schedule between the two session groups. */
+static int test_m5_decode_optimization(const char *path, const char *setting,
+                                       const char *label) {
     enum { MEMBERS = 12, CTX = 4096, PROMPT = 256, STEPS = 5 };
     ds4_engine_options opt = {.model_path = path, .backend = DS4_BACKEND_METAL,
         .context_size = CTX, .prefill_chunk = CTX, .glm_mtp = true};
@@ -1052,7 +1057,7 @@ static int test_m5_gdp_gate_overlap(const char *path) {
         const bool speculate = step == 2 || step == 3;
         int accepted[2][MEMBERS][2] = {{{0}}}, n[2][MEMBERS] = {{0}};
         for (int mode = 0; mode < 2; mode++) {
-            setenv("DS4_M5_BATCH_GDP_GATE_OVERLAP", mode ? "1" : "0", 1);
+            setenv(setting, mode ? "1" : "0", 1);
             ds4_decode_item items[MEMBERS];
             ds4_batch_sampling sampling[MEMBERS];
             uint64_t rng[MEMBERS];
@@ -1074,22 +1079,37 @@ static int test_m5_gdp_gate_overlap(const char *path) {
             TEST_ASSERT(!memcmp(accepted[0][i], accepted[1][i], sizeof(accepted[0][i])));
             TEST_ASSERT(ds4_session_copy_logits(sessions[0][i], logits, vocab) == vocab);
             TEST_ASSERT(ds4_session_copy_logits(sessions[1][i], logits + vocab, vocab) == vocab);
+            if (memcmp(logits, logits + vocab, bytes)) {
+                double md = 0.0;
+                int fi = -1;
+                for (int j = 0; j < vocab; j++) {
+                    const float d = fabsf(logits[j] - logits[vocab + j]);
+                    if (d > md) md = d;
+                    if (fi < 0 && logits[j] != logits[vocab + j]) fi = j;
+                }
+                fprintf(stderr, "%s: session %d maxdiff=%.9g first=%d\n", label, i, md, fi);
+            }
             TEST_ASSERT(!memcmp(logits, logits + vocab, bytes));
             if (speculate && n[0][i] == 1) rejected++;
         }
         if (!test_failures)
-            fprintf(stderr, "Mistral 5 GDP gate overlap: %d sessions, %s step %d exact\n",
-                    MEMBERS, speculate ? "speculative" : "plain", step + 1);
+            fprintf(stderr, "%s: %d sessions, %s step %d exact\n",
+                    label, MEMBERS, speculate ? "speculative" : "plain", step + 1);
     }
     TEST_ASSERT(rejected > 0);
-    fprintf(stderr, "Mistral 5 GDP overlap: %d rejected drafts\n", rejected);
+    fprintf(stderr, "%s: %d rejected drafts\n", label, rejected);
 done:
-    if (test_failures) fprintf(stderr, "Mistral 5 GDP overlap: %s\n", err);
+    if (test_failures) fprintf(stderr, "%s: %s\n", label, err);
     for (int mode = 0; mode < 2; mode++)
         for (int i = 0; i < MEMBERS; i++) ds4_session_free(sessions[mode][i]);
     free(logits);
     ds4_engine_close(e);
     return test_failures != 0;
+}
+
+static int test_m5_gdp_gate_overlap(const char *path) {
+    return test_m5_decode_optimization(path, "DS4_M5_BATCH_GDP_GATE_OVERLAP",
+                                       "Mistral 5 GDP gate overlap");
 }
 
 /* The server's serial trial decodes the 1024-phase token scalar (count=1)

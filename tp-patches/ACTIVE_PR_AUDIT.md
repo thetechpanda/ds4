@@ -1819,3 +1819,45 @@ rows — so the work-stealing alternative was not pursued. Removed from
 Edge without benchmarking it. The probe, its output, the parity logs,
 and `rejected-experiment.patch` are retained in the local
 `ds4-compact-grid.lTsGNf` directory.
+
+**Q8 MPP k-loop variants (k64, u2).** The M5 12–31-row padded decode
+matmuls (`kernel_mul_mm_q8_0_f32_nax_direct_rhs`) run 96 serial
+run/stage/barrier 32-k steps per dispatch; the N=3072 group is 14.85 ms
+of the 30.56 ms per-batch Q8 total at ~6× off the memory floor. Two
+variants were tried, both opt-in and both falling back to the 32-k
+one-step kernel when the pipeline or threadgroup memory is missing:
+
+- `DS4_M5_Q8_MPP_K64`: one 64-k MPP step per barrier (the tensor unit
+  steps the 64-k tile in 32-k chunks, so the accumulation order is
+  unchanged), 16 KiB threadgroup memory.
+- `DS4_M5_Q8_MPP_U2`: two 32-k MPP steps per barrier. The first
+  (two-buffer, 8 KiB) form failed parity nondeterministically
+  (maxdiff 0.448 then 0.668 across runs, bit-identical in an isolated
+  single-dispatch probe): MPP `run()` does not retire the
+  tensor-core reads of the threadgroup operand on return — the
+  `threadgroup_barrier` does — so restaging a buffer the pair just
+  read races under load. The corrected form rotates four 32-k buffers
+  (chunk j → buffer j % 4, a buffer is restaged only two pairs after
+  its last read), 16 KiB.
+
+k64 passed the real-Nano parity fixture (5 steps byte-exact at 12
+sessions, 12 rejected-draft rollbacks). The u2 four-buffer form
+passed it after fixing a pair-selection bug (odd pairs had read the
+stale buffers). Four-trial benchmarks, 12 sessions, 2K/1024, forced
+MTP, standard gate-overlap environment, port 18458:
+
+| Variant | t1 | t2 | t3 | t4 | Mean vs control |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| k64 (control/k64/k64/control) | 208.07 | 198.45 | 201.42 | 201.90 | −4.9% (199.94 vs 204.99) |
+| u2 four-buffer (control/u2/u2/control) | 210.81 | 197.55 | 201.23 | 206.19 | −4.4% (199.39 vs 208.50) |
+
+All 96 requests completed without errors; max resident-slot queue 12.
+Both variants lost by the same ~4–5% in both orders: the 16 KiB
+threadgroup budget halves the concurrent threadgroups per core, and
+the lost latency hiding on the staging device reads outweighs the
+halved barrier/run/stage count. The 8 KiB one-step kernel is the local
+optimum for this family. Removed from Edge without packaging them.
+The generalized parity fixture (per-setting env toggle, maxdiff
+diagnostics) was kept in `tests/ds4_test.c`. Raw logs, per-trial
+settings, and `rejected-q8-mpp-variants.patch` are retained in the
+local `ds4-k64-q8` directory.
