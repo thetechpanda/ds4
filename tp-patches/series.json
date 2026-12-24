@@ -1,7 +1,7 @@
 {
   "version": 1,
   "base": "dd23541a2df726dae82fbba1cbb4fb233a6e5f02",
-  "target_tree": "491eefecb8eaefec98e35fdc5f25bab721d3a561",
+  "target_tree": "350549895487c48c8faac871373251a3036760fc",
   "steps": [
     {
       "kind": "local",
@@ -2604,6 +2604,51 @@
       "reason": "Document the matched historical Edge backup and current Edge performance comparison",
       "tree": "491eefecb8eaefec98e35fdc5f25bab721d3a561",
       "sha256": "4a3c708ea9b6b20cb74976ddef44fe68b716aa4b259626e58cc4242fc4284f86"
+    },
+    {
+      "kind": "local",
+      "role": "fix",
+      "reason": "Match the Nano cancellation fixture's scalar chunk history",
+      "file": "0026.04-nano-cancellation-fixture.patch",
+      "sha256": "aff61bbbf2df897d82f2877127a412748b85f34f67532857892ec09277e17369",
+      "tree": "f42966946bd4e72a3ce1167bfca6ea1ca4e309df",
+      "source_commits": ["cf8845dce6877a4248bfae5bec949976c05b468b"]
+    },
+    {
+      "kind": "local",
+      "role": "feature",
+      "reason": "Add the original width-stable Nano packed-prefill research path",
+      "file": "0026.05-nano-packed-width-research.patch",
+      "sha256": "62cba08ace21ca0b6a4deb625f582638faa766465f0e8293e8d3434b348dd757",
+      "tree": "8dd77310f05409446fcdb79cb5615207396ea9fb",
+      "source_commits": ["a1474009b058daa4ca22f869ae98329ede6ebca6"]
+    },
+    {
+      "kind": "local",
+      "role": "fix",
+      "reason": "Guard the validated Nano packed prefill tile schedule",
+      "file": "0026.06-nano-packed-tile-guard.patch",
+      "sha256": "038cb0e9fb9e522786cb703a8966e79538a8d09e0f8a2dcabbf68e07133ce74b",
+      "tree": "db15816fcc5a25865f58eff7668e78db0d4d568e",
+      "source_commits": ["62433d88d6940d5bc2a5900f891cdffd416955c7"]
+    },
+    {
+      "kind": "local",
+      "role": "feature",
+      "reason": "Make opt-in Nano packed prefill match serial kernel dispatch",
+      "file": "0026.07-nano-packed-exact.patch",
+      "sha256": "5ccbae530be415dd5a05ecb9ac826c7981fada7166b54d5c7bf9e64b42704cc6",
+      "tree": "a0586cdbfa978faf73b5d88ff861638aa228fec4",
+      "source_commits": ["cb506cf35927e8df1b54e363532cf7a45b25392a"]
+    },
+    {
+      "kind": "local",
+      "role": "feature",
+      "reason": "Add opt-in batched Nano GDP overlap and preserve long scalar prefill at PP=1",
+      "file": "0026.08-edge-nano-gdp-overlap.patch",
+      "sha256": "90b773a5e8f49d18a70a43f3b7c664906adc707592869f32512a7e3908d9ec89",
+      "tree": "350549895487c48c8faac871373251a3036760fc",
+      "source_commits": ["603fb5edfe9910d71769a94ea274b26e6aee071b"]
     }
   ],
   "tracked_heads": {

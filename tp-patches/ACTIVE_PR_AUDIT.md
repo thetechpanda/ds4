@@ -1670,3 +1670,23 @@ modes sustain ~1,350-1,385 t/s on the 4,096-row growth prefills. Enable
 `DS4_M5_Q8_FIXED_ROWS=1 DS4_M5_PREFILL_BATCH_MODE=packed` where
 long-history text identity is required; use `DS4_M5_PREFILL_BATCH_MODE=serial`
 when raw short-prompt prefill throughput matters more.
+
+### Nano GDP decode overlap — 24 December 2026
+
+Apple M5 Max, resident Nano Q8_0/MXFP4, 12 sessions, 2K coding prompts,
+1,024-token output limit and seed 42. The split target profiler reports
+median trunk/head/readback times of 60.20/2.45/0.20 ms at 12 rows and
+81.60/2.50/0.38 ms at 24 rows. The extra synchronization is diagnostic
+only and was disabled for throughput comparisons.
+
+| `DS4_M5_BATCH_GDP_GATE_OVERLAP` | Control active TG | Overlap active TG |
+| --- | ---: | ---: |
+| Plain, two runs per side | 193.15 t/s | 195.11 t/s (+1.0%) |
+| Forced MTP, two runs per side | 205.18 t/s | 207.65 t/s (+1.2%) |
+
+All 96 requests in the eight clean trials completed without errors.
+One additional speculative trial was excluded because a second client
+sent 12 extra requests. `--mistral5-gdp-gate-overlap` matched logits
+byte-for-byte and accepted tokens at both widths. The gate path remains
+opt-in. Step 0026.08 also includes an independent opt-in for concurrent
+GDP session convolution and recurrent scan (`DS4_M5_BATCH_GDP_STATE_OVERLAP`).
