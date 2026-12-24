@@ -1895,3 +1895,36 @@ N=3072 group's 48-threadgroup shape needs more threadgroups, not a
 deeper per-threadgroup pipeline. Removed from Edge without packaging
 it. Raw logs retained in the local `ds4-k64-q8` directory
 (`bench-nax-p4`).
+
+**Q8 NAX 32-row weight tile (r32).** p4 established that the 8 KiB
+2-stage form is the local optimum per threadgroup, so the next lever
+for the 48-threadgroup N=3072 decode shape (132 dispatches per
+24-row batch at 112.5 µs mean, 14.85 ms of the 72.45 ms batch,
+~172 GB/s effective) was the threadgroup count. `DS4_M5_Q8_NAX_R32`
+(default off) instantiated `kernel_mul_mm_mpp_direct_rhs` with a
+32-row weight tile (`kernel_mul_mm_q8_0_f32_nax_direct_rhs_r32`, new
+`NR0_T` template parameter, 4 KiB threadgroup memory): 96
+threadgroups for the N=3072 shape, same matmul order per output
+element, so bit-identical. The real-Nano parity fixture
+(`--mistral5-q8-nax-r32`) passed: 5 steps byte-exact at 12 sessions
+with 12 rejected-draft rollbacks. Four-trial benchmark, 12 sessions,
+2K/1024, forced MTP, standard gate-overlap environment, port 18458,
+order control/variant/variant/control:
+
+| Variant | t1 | t2 | t3 | t4 | Mean vs control |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| r32 (control/r32/r32/control) | 194.77 | 185.80 | 190.75 | 189.04 | −1.9% (188.28 vs 191.91) |
+
+All 48 requests completed without errors; no resident-slot queueing
+in any trial. The p50 cross-check agrees (205.13 vs 210.44, −2.5%).
+Every threadgroup reads the full f32 activation tile (32 tokens ×
+3072 K × 4 B), so halving the weight tile doubles activation
+traffic and cancels the extra threadgroups. The 64-row tile at 48
+threadgroups is the local optimum for this family; with p4, k64, u2,
+and r32 all losing, the N=3072 group's gap to the 354 GB/s floor
+(354 GB/s at the 4096-threadgroup LM head shape) cannot be closed
+by tiling changes under the bit-exact constraint — it would require
+cutting activation traffic (an f16 activation path changes the
+arithmetic) or a different kernel structure. Removed from Edge
+without packaging it. Raw logs retained in the local `ds4-k64-q8`
+directory (`bench-nax-r32`).
