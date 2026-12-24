@@ -1020,6 +1020,83 @@ done:
     return test_failures != 0;
 }
 
+static int test_m5_gdp_overlap(const char *path, bool state_overlap) {
+    enum { MEMBERS = 12, CTX = 4096, PROMPT = 256, STEPS = 5 };
+    const char *setting = state_overlap ? "DS4_M5_BATCH_GDP_STATE_OVERLAP" :
+                                          "DS4_M5_BATCH_GDP_GATE_OVERLAP";
+    ds4_engine_options opt = {.model_path = path, .backend = DS4_BACKEND_METAL,
+        .context_size = CTX, .prefill_chunk = CTX, .glm_mtp = true};
+    ds4_engine *e = NULL;
+    ds4_session *sessions[2][MEMBERS] = {{0}};
+    float *logits = NULL;
+    char err[256] = {0};
+    int ids[PROMPT];
+    for (int i = 0; i < PROMPT; i++) ids[i] = 65 + i % 91;
+    ds4_tokens prompt = {.v = ids, .len = PROMPT, .cap = PROMPT};
+    if (ds4_engine_open(&e, &opt) != 0) return 1;
+    const int vocab = ds4_engine_vocab_size(e);
+    const size_t bytes = (size_t)vocab * sizeof(float);
+    logits = malloc(2 * bytes);
+    TEST_ASSERT(logits != NULL);
+    if (!logits) goto done;
+    for (int mode = 0; mode < 2; mode++) {
+        for (int i = 0; i < MEMBERS; i++) {
+            if (ds4_session_create(&sessions[mode][i], e, CTX) != 0 ||
+                ds4_session_sync(sessions[mode][i], &prompt, err, sizeof(err)) != 0) {
+                TEST_ASSERT(false);
+                goto done;
+            }
+        }
+    }
+    setenv("DS4_M5_MTP_ADAPTIVE", "0", 1);
+    setenv("DS4_M5_BATCH_GDP_GATE_OVERLAP", state_overlap ? "1" : "0", 1);
+    setenv("DS4_M5_BATCH_GDP_STATE_OVERLAP", "0", 1);
+    int rejected = 0;
+    for (int step = 0; step < STEPS && !test_failures; step++) {
+        const bool speculate = step == 2 || step == 3;
+        int accepted[2][MEMBERS][2] = {{{0}}}, n[2][MEMBERS] = {{0}};
+        for (int mode = 0; mode < 2; mode++) {
+            setenv(setting, mode ? "1" : "0", 1);
+            ds4_decode_item items[MEMBERS];
+            ds4_batch_sampling sampling[MEMBERS];
+            uint64_t rng[MEMBERS];
+            for (int i = 0; i < MEMBERS; i++) {
+                items[i] = (ds4_decode_item){sessions[mode][i], ds4_session_argmax(sessions[mode][i])};
+                rng[i] = 42u + (unsigned)i;
+                /* The second verify step uses a broad distribution so the
+                 * following plain step also checks rejected-draft rollback. */
+                sampling[i] = (ds4_batch_sampling){.max_tokens = speculate ? 2 : 1,
+                    .temperature = step == 3 ? 10.0f : 1.0f, .top_p = 1.0f,
+                    .min_p = step == 3 ? 0.0f : 0.05f, .rng = &rng[i]};
+            }
+            TEST_ASSERT(ds4_sessions_eval_mistral_batch(items, MEMBERS, sampling,
+                        accepted[mode], n[mode], err, sizeof(err)) == 0);
+            if (test_failures) goto done;
+        }
+        for (int i = 0; i < MEMBERS; i++) {
+            TEST_ASSERT(n[0][i] == n[1][i] && n[0][i] >= 1 && n[0][i] <= 2);
+            TEST_ASSERT(!memcmp(accepted[0][i], accepted[1][i], sizeof(accepted[0][i])));
+            TEST_ASSERT(ds4_session_copy_logits(sessions[0][i], logits, vocab) == vocab);
+            TEST_ASSERT(ds4_session_copy_logits(sessions[1][i], logits + vocab, vocab) == vocab);
+            TEST_ASSERT(!memcmp(logits, logits + vocab, bytes));
+            if (speculate && n[0][i] == 1) rejected++;
+        }
+        if (!test_failures)
+            fprintf(stderr, "Mistral 5 GDP %s overlap: %d sessions, %s step %d exact\n",
+                    state_overlap ? "state" : "gate", MEMBERS,
+                    speculate ? "speculative" : "plain", step + 1);
+    }
+    TEST_ASSERT(rejected > 0);
+    fprintf(stderr, "Mistral 5 GDP overlap: %d rejected drafts\n", rejected);
+done:
+    if (test_failures) fprintf(stderr, "Mistral 5 GDP overlap: %s\n", err);
+    for (int mode = 0; mode < 2; mode++)
+        for (int i = 0; i < MEMBERS; i++) ds4_session_free(sessions[mode][i]);
+    free(logits);
+    ds4_engine_close(e);
+    return test_failures != 0;
+}
+
 /* The server's serial trial decodes the 1024-phase token scalar (count=1)
  * while the packed trial decodes it batched (count=2). The prefill is
  * bit-exact under M5_Q8_EXACT, so any residual divergence must come from the
@@ -8631,6 +8708,10 @@ int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "--mistral5-native-prefill")) return test_m5_native_prefill(argv[2], false);
     if (argc == 3 && !strcmp(argv[1], "--mistral5-native-prefill-quality")) return test_m5_native_prefill(argv[2], true);
     if (argc == 3 && !strcmp(argv[1], "--mistral5-decode-order")) return test_m5_decode_order(argv[2]);
+    if (argc == 3 && !strcmp(argv[1], "--mistral5-gdp-gate-overlap"))
+        return test_m5_gdp_overlap(argv[2], false);
+    if (argc == 3 && !strcmp(argv[1], "--mistral5-gdp-state-overlap"))
+        return test_m5_gdp_overlap(argv[2], true);
     if (argc == 3 && !strcmp(argv[1], "--mistral5-decode-batch-vs-scalar"))
         return test_m5_decode_batch_vs_scalar(argv[2]);
 #endif

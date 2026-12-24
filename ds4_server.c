@@ -14587,10 +14587,10 @@ static int server_mistral_prefill_batch_budget(int scheduler_budget, int slot_ca
  * and batching keeps co-resident sessions lockstep so their first decode is a
  * shared batched step rather than a per-worker scalar step that lets one
  * session run ahead and desynchronize the MTP decode trajectory. */
-static bool server_mistral_prefill_initial_candidate(const server *s,
+static bool server_mistral_prefill_candidate(const server *s,
         int frontier, int prompt_len) {
-    (void)frontier;
-    return s && s->mistral5_native_prefill && prompt_len > 0;
+    return s && s->mistral5_native_prefill && prompt_len > frontier &&
+           (frontier > 0 || prompt_len <= SERVER_MISTRAL_PREFILL_SHORT_MAX);
 }
 
 /* One bounded turn. Return UNSUPPORTED before registering when scalar sync
@@ -14598,11 +14598,12 @@ static bool server_mistral_prefill_initial_candidate(const server *s,
  * waiting or wait for the elected executor to finish its selected work. */
 static int server_mistral_prefill_turn(server *s, server_slot *slot,
         const ds4_tokens *prompt, int frontier, char *err, size_t errlen) {
-    if (!server_mistral_prefill_initial_candidate(s, frontier, prompt->len) ||
-        ds4_session_has_vision_state(slot->session)) return DS4_PREFILL_BATCH_UNSUPPORTED;
+    if (!server_mistral_prefill_candidate(s, frontier, prompt->len))
+        return DS4_PREFILL_BATCH_UNSUPPORTED;
     int limit = server_concurrent_limit(s->max_prefill_sessions, s->slot_count);
     if (limit > SERVER_MISTRAL_PREFILL_MAX) limit = SERVER_MISTRAL_PREFILL_MAX;
-    if (limit < 2) return DS4_PREFILL_BATCH_UNSUPPORTED;
+    if (limit < 2 || ds4_session_has_vision_state(slot->session))
+        return DS4_PREFILL_BATCH_UNSUPPORTED;
     const int cap = ds4_session_prefill_cap(slot->session);
     if (cap < 2) return DS4_PREFILL_BATCH_UNSUPPORTED;
     if (limit > cap) limit = cap;
@@ -14757,8 +14758,10 @@ static int server_mistral_prefill_turn(server *s, server_slot *slot,
 /* The original suffix size, rather than the final remainder of a long
  * prefill, decides whether native packing is useful. Keep long prompts on
  * the measured scalar path even with an enlarged graph prefill capacity. */
-static bool server_mistral_prefill_long_scalar(const server *s, int initial_suffix) {
-    return s->mistral5_native_prefill && initial_suffix > SERVER_MISTRAL_PREFILL_SHORT_MAX;
+static bool server_mistral_prefill_long_scalar(const server *s, int frontier, int prompt_len) {
+    return s->mistral5_native_prefill &&
+           prompt_len - frontier > SERVER_MISTRAL_PREFILL_SHORT_MAX &&
+           (frontier == 0 || server_concurrent_limit(s->max_prefill_sessions, s->slot_count) == 1);
 }
 
 static int server_mistral_prefill_scalar_quantum(const server *s, int scheduler_quantum) {
@@ -14786,11 +14789,9 @@ static int server_session_sync(server *s, server_slot *slot,
     int common = ds4_session_common_prefix(slot->session, prompt);
     int done = common == live && prompt->len >= live ? live : 0;
     bool called = false;
-    /* Growth prefills (done > 0) stay on the batched path so co-resident
-     * sessions advance in lockstep; only fresh long prompts use the scalar
-     * path. */
-    const bool long_scalar = done == 0 &&
-            server_mistral_prefill_long_scalar(s, prompt->len - done);
+    /* Batch growing prompts when possible. With a one-session limit, keep
+     * the full capped scalar turn for long cached suffixes as well. */
+    const bool long_scalar = server_mistral_prefill_long_scalar(s, done, prompt->len);
 
     while (!g_stop_requested && !slot_job_cancelled(slot) &&
            (!called || done < prompt->len)) {
@@ -20255,19 +20256,27 @@ static void test_mistral_native_prefill_plan(void) {
 }
 
 static void test_mistral_native_prefill_hybrid(void) {
-    server s = {0};
-    TEST_ASSERT(!server_mistral_prefill_initial_candidate(&s, 0, 1024));
-    TEST_ASSERT(!server_mistral_prefill_long_scalar(&s, 4096));
+    server s = {.slot_count = 2, .max_prefill_sessions = 2};
+    TEST_ASSERT(!server_mistral_prefill_candidate(&s, 0, 1024));
+    TEST_ASSERT(!server_mistral_prefill_long_scalar(&s, 0, 4096));
     s.mistral5_native_prefill = true;
-    TEST_ASSERT(server_mistral_prefill_initial_candidate(&s, 0, 1024));
-    TEST_ASSERT(server_mistral_prefill_initial_candidate(&s, 0, 2048));
-    TEST_ASSERT(!server_mistral_prefill_initial_candidate(&s, 1, 1024));
-    TEST_ASSERT(!server_mistral_prefill_initial_candidate(&s, 0, 2049));
-    TEST_ASSERT(!server_mistral_prefill_initial_candidate(&s, 0, 0));
-    TEST_ASSERT(!server_mistral_prefill_long_scalar(&s, 1057));
-    TEST_ASSERT(!server_mistral_prefill_long_scalar(&s, 2048));
-    TEST_ASSERT(server_mistral_prefill_long_scalar(&s, 2049));
-    TEST_ASSERT(server_mistral_prefill_long_scalar(&s, 4096));
+    TEST_ASSERT(server_mistral_prefill_candidate(&s, 0, 1024));
+    TEST_ASSERT(server_mistral_prefill_candidate(&s, 0, 2048));
+    TEST_ASSERT(server_mistral_prefill_candidate(&s, 1024, 4096));
+    TEST_ASSERT(!server_mistral_prefill_candidate(&s, 0, 2049));
+    TEST_ASSERT(!server_mistral_prefill_candidate(&s, 0, 0));
+    TEST_ASSERT(!server_mistral_prefill_candidate(&s, 1024, 1024));
+    TEST_ASSERT(!server_mistral_prefill_long_scalar(&s, 0, 2048));
+    TEST_ASSERT(server_mistral_prefill_long_scalar(&s, 0, 2049));
+    TEST_ASSERT(!server_mistral_prefill_long_scalar(&s, 1024, 4096));
+    s.max_prefill_sessions = 1;
+    TEST_ASSERT(server_mistral_prefill_long_scalar(&s, 1024, 4096));
+    TEST_ASSERT(!server_mistral_prefill_long_scalar(&s, 2048, 4096));
+    server_slot slot = {0};
+    const ds4_tokens prompt = {.len = 4096};
+    TEST_ASSERT(server_mistral_prefill_turn(&s, &slot, &prompt, 1024, NULL, 0) ==
+                DS4_PREFILL_BATCH_UNSUPPORTED);
+    TEST_ASSERT(!slot.prefill_waiting && !slot.prefill_work);
     TEST_ASSERT(server_mistral_prefill_scalar_quantum(&s, 4096) == 2048);
     TEST_ASSERT(server_mistral_prefill_scalar_quantum(&s, 1024) == 1024);
     s.mistral5_native_prefill_scalar_quantum = 1536;
@@ -20307,6 +20316,9 @@ static void test_prefill_turn_sharing(void) {
     }
     slots[2].prefill_waiting = slots[3].prefill_waiting = false;
     TEST_ASSERT(server_share_prefill_quantum_locked(&s, 4096) == 512);
+    s.max_prefill_sessions = 1;
+    TEST_ASSERT(server_share_prefill_quantum_locked(&s, 4096) == 4096);
+    s.max_prefill_sessions = 0;
     s.qwen_prefill_chunk = 128;
     TEST_ASSERT(server_share_prefill_quantum_locked(&s, 4096) == 128);
     slots[1].prefill_waiting = false;
