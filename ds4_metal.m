@@ -55238,6 +55238,10 @@ enum {
     M5_K_VIS_ATTEND4,
     M5_K_VIS_MERGE,
     M5_K_VIS_GELU,
+    M5_K_CONV4_Q_BATCH,
+    M5_K_CONV4_K_BATCH,
+    M5_K_CONV4_V_BATCH,
+    M5_K_GDP_SCAN_SIMD_BATCH,
     M5_K_COUNT
 };
 
@@ -55306,6 +55310,10 @@ static const char *const m5_kernel_names[M5_K_COUNT] = {
     "kernel_m5_vis_attend4",
     "kernel_m5_vis_merge",
     "kernel_m5_vis_gelu",
+    "kernel_m5_conv4_q_batch",
+    "kernel_m5_conv4_k_batch",
+    "kernel_m5_conv4_v_batch",
+    "kernel_m5_gdp_scan_simd_batch",
 };
 
 static id<MTLComputePipelineState> g_m5_pipelines[M5_K_COUNT];
@@ -55604,6 +55612,104 @@ int ds4_gpu_m5_gdp_scan_tensor(
     }
     return m5_dispatch(M5_K_GDP_SCAN, &args, sizeof(args), b, 10,
                        MTLSizeMake(v_heads, 1, 1), MTLSizeMake(v_head_dim, 1, 1));
+}
+
+/* Session-batched conv4 (DS4_M5_GDP_SESSION_BATCH): one dispatch per q/k/v
+ * channel covers all independent sessions; grid.y selects the session. The
+ * per-session hist/snap buffers are declared kernel parameters: this driver
+ * only maps buffers a kernel references, so no raw-address indirection.
+ * qkv[s * 3 + i] carries session s's i-th (q/k/v) conv; x/out are the packed
+ * batch slices (session s at rows s * n_tokens ..). The per-channel math is
+ * the m5_conv4_channel body, unchanged. */
+int ds4_gpu_m5_conv4_qkv_sessions_tensor(const ds4_gpu_m5_conv *qkv,
+        const void *model_map, uint64_t model_size,
+        uint32_t il, uint32_t n_sessions, uint32_t n_tokens) {
+    if (n_sessions == 0 || n_sessions > DS4_M5_GDP_BATCH_MAX_SESSIONS) return 0;
+    const int save_t0 = qkv[0].snap != NULL;
+    int rc = 1;
+    for (int i = 0; i < 3 && rc; i++) {
+        struct { uint32_t n_tokens, channels, save_t0, n_sessions; } args = {
+            n_tokens, 0u, save_t0, n_sessions
+        };
+        const ds4_gpu_m5_conv *p = &qkv[i];
+        qwen4_bind b[27];
+        if (!p->channels ||
+            !qwen4_bind_tensor(&b[0], p->x, (uint64_t)n_tokens * p->channels * sizeof(float), "m5 convb x") ||
+            !qwen4_bind_weight(&b[1], model_map, model_size, p->cw_offset,
+                               4u * (uint64_t)p->channels * sizeof(float), "m5 convb cw") ||
+            !qwen4_bind_tensor(&b[2], p->out, (uint64_t)n_tokens * p->channels * sizeof(float), "m5 convb out")) {
+            return 0;
+        }
+        args.channels = p->channels;
+        for (uint32_t s = 0; s < n_sessions; s++) {
+            const ds4_gpu_m5_conv *q = &qkv[s * 3u + (uint32_t)i];
+            const ds4_gpu_tensor *h = q->hist;
+            const ds4_gpu_tensor *sp = q->snap ? q->snap : q->hist;
+            if ((q->snap != NULL) != save_t0 || !h ||
+                !qwen4_bind_tensor(&b[3 + s], h, ds4_gpu_tensor_bytes(h), "m5 convb hist") ||
+                !qwen4_bind_tensor(&b[15 + s], sp, ds4_gpu_tensor_bytes(sp), "m5 convb snap")) {
+                return 0;
+            }
+        }
+        const int k = (i == 0) ? M5_K_CONV4_Q_BATCH : (i == 1 ? M5_K_CONV4_K_BATCH : M5_K_CONV4_V_BATCH);
+        rc = m5_dispatch(k, &args, sizeof(args), b, 27,
+                         MTLSizeMake((p->channels + 255u) / 256u, n_sessions, 1),
+                         MTLSizeMake(256, 1, 1));
+    }
+    return rc;
+}
+
+/* Session-batched GDP scan: one dispatch for count independent sessions,
+ * each with its own state (and optional MTP snapshot) declared as kernel
+ * parameters; a_log/dt_bias ride in the args struct to stay within the 31
+ * buffer-parameter limit. q/k/v/dec/beta/o are the packed batch slices. */
+int ds4_gpu_m5_gdp_scan_sessions_tensor(
+        ds4_gpu_tensor *o_out, const ds4_gpu_tensor *state_bufs[DS4_M5_GDP_BATCH_MAX_SESSIONS],
+        const ds4_gpu_tensor *state_snaps[DS4_M5_GDP_BATCH_MAX_SESSIONS],
+        const ds4_gpu_tensor *q, const ds4_gpu_tensor *k, const ds4_gpu_tensor *v,
+        const ds4_gpu_tensor *dec_raw, const ds4_gpu_tensor *beta_raw,
+        const void *model_map, uint64_t model_size, uint64_t a_log_offset, uint64_t dt_bias_offset,
+        uint32_t il, uint32_t n_sessions, uint32_t n_tokens,
+        uint32_t qk_heads, uint32_t v_heads,
+        uint32_t qk_head_dim, uint32_t v_head_dim, uint32_t num_householder,
+        float decay_lower_bound) {
+    struct {
+        uint32_t n_tokens, qk_heads, v_heads, qk_head_dim, v_head_dim, num_householder;
+        float decay_lower_bound;
+        uint32_t save_t0, n_sessions;
+        float a_log[24];
+        float dt_bias[24];
+    } args = {
+        n_tokens, qk_heads, v_heads, qk_head_dim, v_head_dim, num_householder,
+        decay_lower_bound, state_snaps[0] != NULL, n_sessions
+    };
+    const uint64_t qk_dim = (uint64_t)qk_heads * qk_head_dim;
+    const uint64_t v_dim = (uint64_t)v_heads * v_head_dim;
+    qwen4_bind b[30];
+    if (n_tokens == 0 || v_head_dim == 0 || v_head_dim > 64u || qk_head_dim > 128u ||
+        v_heads > 24u || n_sessions == 0 || n_sessions > DS4_M5_GDP_BATCH_MAX_SESSIONS ||
+        !qwen4_bind_tensor(&b[0], q, (uint64_t)n_tokens * qk_dim * sizeof(float), "m5 gdpb q") ||
+        !qwen4_bind_tensor(&b[1], k, (uint64_t)n_tokens * num_householder * qk_dim * sizeof(float), "m5 gdpb k") ||
+        !qwen4_bind_tensor(&b[2], v, (uint64_t)n_tokens * num_householder * v_dim * sizeof(float), "m5 gdpb v") ||
+        !qwen4_bind_tensor(&b[3], dec_raw, (uint64_t)n_tokens * v_heads * sizeof(float), "m5 gdpb dec") ||
+        !qwen4_bind_tensor(&b[4], beta_raw, (uint64_t)n_tokens * num_householder * v_heads * sizeof(float), "m5 gdpb beta") ||
+        !qwen4_bind_tensor(&b[5], o_out, (uint64_t)n_tokens * v_dim * sizeof(float), "m5 gdpb o")) {
+        return 0;
+    }
+    for (uint32_t s = 0; s < n_sessions; s++) {
+        const ds4_gpu_tensor *sp = state_snaps[s] ? state_snaps[s] : state_bufs[s];
+        if (!qwen4_bind_tensor(&b[6 + s], state_bufs[s], ds4_gpu_tensor_bytes(state_bufs[s]), "m5 gdpb st") ||
+            !qwen4_bind_tensor(&b[18 + s], sp, ds4_gpu_tensor_bytes(sp), "m5 gdpb sn")) {
+            return 0;
+        }
+    }
+    memcpy(args.a_log, (const float *)((const uint8_t *)model_map + a_log_offset), v_heads * sizeof(float));
+    memcpy(args.dt_bias, (const float *)((const uint8_t *)model_map + dt_bias_offset), v_heads * sizeof(float));
+    if (qk_heads == v_heads && qk_head_dim == 128 && v_head_dim == 64 && num_householder == 3) {
+        return m5_dispatch(M5_K_GDP_SCAN_SIMD_BATCH, &args, sizeof(args), b, 30,
+                           MTLSizeMake(8, v_heads, n_sessions), MTLSizeMake(128, 1, 1));
+    }
+    return 0;
 }
 
 int ds4_gpu_m5_gdp_gated_rms_tensor(

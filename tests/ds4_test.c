@@ -1120,6 +1120,15 @@ static int test_m5_mixer_small_overlap(const char *path) {
                                        "Mistral 5 mixer small overlap");
 }
 
+/* The session-batched GDP state runs the same per-session conv4/scan math in
+ * one dispatch pair per block (per-session buffers as declared kernel
+ * parameters) instead of the per-session loop, so the logits must be
+ * byte-identical. */
+static int test_m5_gdp_session_batch(const char *path) {
+    return test_m5_decode_optimization(path, "DS4_M5_GDP_SESSION_BATCH",
+                                       "Mistral 5 GDP session batch");
+}
+
 /* The server's serial trial decodes the 1024-phase token scalar (count=1)
  * while the packed trial decodes it batched (count=2). The prefill is
  * bit-exact under M5_Q8_EXACT, so any residual divergence must come from the
@@ -8737,6 +8746,8 @@ int main(int argc, char **argv) {
         return test_m5_decode_batch_vs_scalar(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "--mistral5-mixer-small-overlap"))
         return test_m5_mixer_small_overlap(argv[2]);
+    if (argc == 3 && !strcmp(argv[1], "--mistral5-gdp-session-batch"))
+        return test_m5_gdp_session_batch(argv[2]);
 #endif
     bool run_all = argc == 1;
     bool selected[sizeof(test_entries) / sizeof(test_entries[0])] = {0};

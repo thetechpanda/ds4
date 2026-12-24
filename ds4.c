@@ -77205,6 +77205,78 @@ static bool m5_graph_batch_mixer_state(ds4_m5_gpu_graph *scratch,
                         m5_graph_dense_mm(scratch->idx_wi, m, l->m5_idx_weights, scratch->normed, total)))
             return false;
     }
+#ifdef __APPLE__
+    /* Session-batched GDP state: the count sessions are independent (each
+     * owns its conv histories and SSM state), so one conv4 + scan dispatch
+     * pair per block replaces the count-dispatch per-session loop. The
+     * per-session buffers are declared kernel parameters; the per-session
+     * math is the released kernels' bodies, so the results are
+     * byte-identical to the loop. */
+    {
+        const char *gdp_batch_env = getenv("DS4_M5_GDP_SESSION_BATCH");
+        if (gdp && ck == 4 && gdp_batch_env && strcmp(gdp_batch_env, "1") == 0 &&
+            count >= 2 && count <= (int)DS4_M5_GDP_BATCH_MAX_SESSIONS &&
+            qk_h == v_h && qk_d == 128 && v_d == 64 && nh == 3) {
+            const uint32_t t0 = widths[0];
+            const bool all_mtp = graphs[0]->mtp_h != NULL;
+            bool uniform = t0 >= 1 && t0 < 16;
+            for (int i = 1; i < count && uniform; i++)
+                uniform = widths[i] == t0 && (graphs[i]->mtp_h != NULL) == all_mtp;
+            if (uniform) {
+                const uint32_t rows = (uint32_t)count * t0;
+                const bool snap = verify && t0 == 2 && all_mtp;
+                ds4_gpu_tensor *q = m5_batch_rows(scratch->q_buf, 0, rows, qk_dim);
+                ds4_gpu_tensor *k = m5_batch_rows(scratch->k_buf, 0, rows, (uint64_t)nh * qk_dim);
+                ds4_gpu_tensor *v = m5_batch_rows(scratch->v_buf, 0, rows, (uint64_t)nh * v_dim);
+                ds4_gpu_tensor *o = m5_batch_rows(scratch->o_buf, 0, rows, v_dim);
+                ds4_gpu_tensor *qc = m5_batch_rows(scratch->q_conv, 0, rows, qk_dim);
+                ds4_gpu_tensor *kc = m5_batch_rows(scratch->k_conv, 0, rows, (uint64_t)nh * qk_dim);
+                ds4_gpu_tensor *vc = m5_batch_rows(scratch->v_conv, 0, rows, (uint64_t)nh * v_dim);
+                ds4_gpu_tensor *dec = m5_batch_rows(scratch->dec_buf, 0, rows, v_h);
+                ds4_gpu_tensor *beta = m5_batch_rows(scratch->beta_buf, 0, rows, (uint64_t)nh * v_h);
+                ds4_gpu_m5_conv qkv[DS4_M5_GDP_BATCH_MAX_SESSIONS * 3];
+                const ds4_gpu_tensor *states[DS4_M5_GDP_BATCH_MAX_SESSIONS] = {0};
+                const ds4_gpu_tensor *snaps[DS4_M5_GDP_BATCH_MAX_SESSIONS] = {0};
+                bool ok = q && k && v && o && qc && kc && vc && dec && beta;
+                for (int i = 0; ok && i < count; i++) {
+                    ds4_m5_gpu_graph *g = graphs[i];
+                    qkv[i * 3 + 0] = (ds4_gpu_m5_conv){qc, g->gdp_q_hist[il],
+                        snap ? g->mtp_snap_gdp_q_hist[il] : NULL, q,
+                        l->m5_gdp_q_conv->abs_offset, qk_dim};
+                    qkv[i * 3 + 1] = (ds4_gpu_m5_conv){kc, g->gdp_k_hist[il],
+                        snap ? g->mtp_snap_gdp_k_hist[il] : NULL, k,
+                        l->m5_gdp_k_conv->abs_offset, (uint32_t)nh * qk_dim};
+                    qkv[i * 3 + 2] = (ds4_gpu_m5_conv){vc, g->gdp_v_hist[il],
+                        snap ? g->mtp_snap_gdp_v_hist[il] : NULL, v,
+                        l->m5_gdp_v_conv->abs_offset, (uint32_t)nh * v_dim};
+                    states[i] = g->gdp_state[il];
+                    snaps[i] = snap ? g->mtp_snap_gdp_state[il] : NULL;
+                    ok = states[i] && g->gdp_q_hist[il] && g->gdp_k_hist[il] && g->gdp_v_hist[il] &&
+                         (!snap || (snaps[i] && g->mtp_snap_gdp_q_hist[il] &&
+                                    g->mtp_snap_gdp_k_hist[il] && g->mtp_snap_gdp_v_hist[il]));
+                }
+                if (ok)
+                    ok = ds4_gpu_m5_conv4_qkv_sessions_tensor(qkv, m->map, m->size, il,
+                        (uint32_t)count, t0);
+                if (ok)
+                    ok = ds4_gpu_m5_gdp_scan_sessions_tensor(o, states, snaps, qc, kc, vc, dec, beta,
+                        m->map, m->size, l->m5_gdp_a_log->abs_offset, l->m5_gdp_dt_bias->abs_offset,
+                        il, (uint32_t)count, t0, qk_h, v_h, qk_d, v_d, nh,
+                        g_ds4_m5.gdp_decay_lower_bound);
+                ds4_gpu_tensor_free(q);
+                ds4_gpu_tensor_free(k);
+                ds4_gpu_tensor_free(v);
+                ds4_gpu_tensor_free(o);
+                ds4_gpu_tensor_free(qc);
+                ds4_gpu_tensor_free(kc);
+                ds4_gpu_tensor_free(vc);
+                ds4_gpu_tensor_free(dec);
+                ds4_gpu_tensor_free(beta);
+                return ok;
+            }
+        }
+    }
+#endif
     uint32_t row = 0;
     for (int i = 0; i < count; i++) {
         ds4_m5_gpu_graph *g = graphs[i];
@@ -77243,8 +77315,8 @@ static bool m5_graph_batch_mixer_state(ds4_m5_gpu_graph *scratch,
                     snap ? g->mtp_snap_gdp_v_hist[il] : NULL, v,
                     m->map, m->size, l->m5_gdp_v_conv->abs_offset, t, nh * v_dim, ck);
             }
-            ok = ok &&
-                 ds4_gpu_m5_gdp_scan_tensor(o, g->gdp_state[il],
+            if (ok)
+                ok = ds4_gpu_m5_gdp_scan_tensor(o, g->gdp_state[il],
                     snap ? g->mtp_snap_gdp_state[il] : NULL,
                     qc, kc, vc, dec, beta, m->map, m->size,
                     l->m5_gdp_a_log->abs_offset, l->m5_gdp_dt_bias->abs_offset,

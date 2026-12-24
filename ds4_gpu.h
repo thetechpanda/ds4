@@ -3990,6 +3990,20 @@ typedef struct {
 } ds4_gpu_m5_conv;
 int ds4_gpu_m5_conv4_qkv_tensor(const ds4_gpu_m5_conv qkv[3],
         const void *model_map, uint64_t model_size, uint32_t n_tokens);
+#define DS4_M5_GDP_BATCH_MAX_SESSIONS 12u
+int ds4_gpu_m5_conv4_qkv_sessions_tensor(const ds4_gpu_m5_conv *qkv,
+        const void *model_map, uint64_t model_size,
+        uint32_t il, uint32_t n_sessions, uint32_t n_tokens);
+int ds4_gpu_m5_gdp_scan_sessions_tensor(
+        ds4_gpu_tensor *o_out, const ds4_gpu_tensor *state_bufs[DS4_M5_GDP_BATCH_MAX_SESSIONS],
+        const ds4_gpu_tensor *state_snaps[DS4_M5_GDP_BATCH_MAX_SESSIONS],
+        const ds4_gpu_tensor *q, const ds4_gpu_tensor *k, const ds4_gpu_tensor *v,
+        const ds4_gpu_tensor *dec_raw, const ds4_gpu_tensor *beta_raw,
+        const void *model_map, uint64_t model_size, uint64_t a_log_offset, uint64_t dt_bias_offset,
+        uint32_t il, uint32_t n_sessions, uint32_t n_tokens,
+        uint32_t qk_heads, uint32_t v_heads,
+        uint32_t qk_head_dim, uint32_t v_head_dim, uint32_t num_householder,
+        float decay_lower_bound);
 #endif
 int ds4_gpu_m5_conv1d_silu_tensor(
         ds4_gpu_tensor *out, ds4_gpu_tensor *hist, ds4_gpu_tensor *hist_snap_t0,
