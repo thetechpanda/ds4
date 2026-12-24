@@ -1706,11 +1706,12 @@ Active TG averaged 208.94 off versus 200.43 on (**−4.1%**).
 All 48 requests completed without errors. The Edge fixture
 `--mistral5-gdp-state-overlap` matched logits and accepted tokens at 12
 and 24 rows, including a plain step after 12 rejected drafts.
-Keep state overlap disabled. The Edge server unit suite passed; all 92
+State overlap was removed in step 0026.09. The Edge server unit suite passed; all 92
 recipe steps matched their pinned trees and Edge history with
 `python3 tp-patches/maintain.py --offline --skip-tests`.
 
-To reproduce, build `ds4-server` and `ds4_test` on Edge and run the
+To reproduce the historical experiment, build `ds4-server` and `ds4_test`
+at `603fb5ed` and run the
 following with `MODEL` pointing to the Nano Q8_0/MXFP4 GGUF:
 
 ```sh
