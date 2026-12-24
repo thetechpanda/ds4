@@ -1,7 +1,7 @@
 {
  "version": 1,
  "base": "dd23541a2df726dae82fbba1cbb4fb233a6e5f02",
- "target_tree": "3050ef17f56be6c14d866fa6c0338aa6353e5612",
+ "target_tree": "a30d8872da39627545f6255197c25f66c4fd2f8d",
  "steps": [
   {
    "kind": "local",
@@ -2688,6 +2688,17 @@
    "tree": "3050ef17f56be6c14d866fa6c0338aa6353e5612",
    "source_commits": [
     "dc48cf63c562df7c6fb7d821df9abc56d44e600e"
+   ]
+  },
+  {
+   "kind": "local",
+   "role": "feature",
+   "reason": "Session-batch the GDP conv4 and scan state update: per-channel conv4 dispatches plus one simd scan dispatch per block cover all uniform-width sessions instead of the per-session loop, with per-session buffers as declared kernel parameters",
+   "file": "0026.12-gdp-session-batch.patch",
+   "sha256": "66530f430ef8458e5146b2d9d7e698096ce403da8eec50d697c90ef6a90de15e",
+   "tree": "a30d8872da39627545f6255197c25f66c4fd2f8d",
+   "source_commits": [
+    "423f4ff5fc8d9e5f7746396dc537a17d7f259f46"
    ]
   }
  ],

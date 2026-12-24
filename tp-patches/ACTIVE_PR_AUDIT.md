@@ -1964,3 +1964,46 @@ ships as two steps — `0026.10-decode-parity-helper.patch` (tests only)
 and `0026.11-mixer-small-overlap.patch` (feature) — because the recipe
 count invariant maps one recipe step per Edge source commit. Raw logs
 retained in the local `ds4-k64-q8` directory (`bench-mixer-small`).
+
+**GDP session batch (0026.12).** Promoted. The per-session loop runs the
+32 GDP blocks' conv4 history update and SSM scan as 768 dispatches per
+24-row decode batch (384 conv4 at ~4.2 µs plus 384 scan at ~7.6 µs, with
+~4.7 µs mean CPU encode gap each), ~8.1 ms wall per batch.
+`DS4_M5_GDP_SESSION_BATCH=1` collapses a uniform-width batch (2-12
+sessions, same width and MTP status) into one dispatch pair per block:
+conv4 is split into three per-q/k/v-channel kernels (grid.y = session)
+and the scan is one simdgroup kernel (grid.z = session), 96 conv4 plus
+32 scan dispatches per batch. The per-session hist/snap/state buffers
+are declared kernel parameters, because this driver (macOS 26.7.3, M5
+Max / AGXG17) only maps buffers a kernel references: raw gpuAddress
+indirection through a table buffer silently reads 0 and discards writes
+for buffers of 16 KB or more (reproduced in a standalone harness), and
+the classic argument-buffer API (`newArgumentBufferWithLength:`,
+`setArgumentBuffer:offset:atIndex:`) is absent from this runtime — only
+the Metal 4 argument-table API exists, and a plain struct-of-pointers
+buffer is not mapped in the server's process context. `a_log`/`dt_bias`
+ride in the `setBytes` args struct to stay within the 31 buffer-parameter
+limit (verified maximum on this driver). The per-session math is the
+released kernels' bodies, so the results are byte-identical to the loop.
+The real-Nano parity fixture (`--mistral5-gdp-session-batch`) passed:
+5 steps byte-exact at 12 sessions with 12 rejected-draft rollbacks.
+Four-trial benchmark, 12 sessions, 2K/1024, forced MTP, standard
+gate-overlap environment, port 18458, order
+control/variant/variant/control:
+
+| Variant | t1 | t2 | t3 | t4 | Mean vs control |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| gdp-session-batch (control/variant/variant/control) | 222.40 | 232.16 | 230.09 | 227.95 | +2.6% (231.13 vs 225.18) |
+
+The p50 cross-check agrees (250.52 vs 243.49, +2.9%). Controls agree to
+2.5% and variants to 0.9%; the distributions do not overlap (control
+max 227.95 < variant min 230.09). All 48 requests completed without
+errors; no resident-slot queueing in any trial. The measured gain is
+below the 4.4-6% pre-estimate: the 3-way conv4 split (96 dispatches
+instead of 32) and the 27-30 buffer binds per dispatch cost part of the
+savings. Packaging note: the first benchmark round ran against a stale
+`ds4-server` binary (built before the rewrite) and produced invalid
+variant numbers (11 of 12 requests failed at the first decode batch
+with `native decode batch failed`); the server was rebuilt and the full
+four-trial round rerun clean. Raw logs retained in the local `ds4-k64-q8`
+directory (`bench-gdp-batch`).
