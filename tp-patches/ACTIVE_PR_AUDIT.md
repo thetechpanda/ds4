@@ -1690,3 +1690,40 @@ sent 12 extra requests. `--mistral5-gdp-gate-overlap` matched logits
 byte-for-byte and accepted tokens at both widths. The gate path remains
 opt-in. Step 0026.08 also includes an independent opt-in for concurrent
 GDP session convolution and recurrent scan (`DS4_M5_BATCH_GDP_STATE_OVERLAP`).
+
+**Edge state-overlap follow-up (`603fb5ed`).** With gate overlap enabled
+in every trial, state overlap lost in both orders at 12 concurrent
+sessions with forced MTP:
+
+| Order | State overlap | Active TG (t/s) | Median full-width target (ms) |
+| ---: | --- | ---: | ---: |
+| 1 | off | 213.97 | 74.75 |
+| 2 | on | 199.49 | 80.68 |
+| 3 | on | 201.37 | 79.80 |
+| 4 | off | 203.90 | 78.78 |
+
+Active TG averaged 208.94 off versus 200.43 on (**−4.1%**).
+All 48 requests completed without errors. The Edge fixture
+`--mistral5-gdp-state-overlap` matched logits and accepted tokens at 12
+and 24 rows, including a plain step after 12 rejected drafts.
+Keep state overlap disabled. The Edge server unit suite passed; all 92
+recipe steps matched their pinned trees and Edge history with
+`python3 tp-patches/maintain.py --offline --skip-tests`.
+
+To reproduce, build `ds4-server` and `ds4_test` on Edge and run the
+following with `MODEL` pointing to the Nano Q8_0/MXFP4 GGUF:
+
+```sh
+DS4_M5_MTP_LOOKUP=0 ./ds4_test --mistral5-gdp-state-overlap "$MODEL"
+export BENCH_MODEL="$MODEL" BENCH_CONTEXT=262144 BENCH_ISL=2000
+export BENCH_OSL=1024 BENCH_TIMEOUT=300 BENCH_MTP=0 CONCURRENT=12
+export DS4_M5_MTP_LOOKUP=0 DS4_M5_SPARSE_UP=1 DS4_M5_BATCH_PROFILE=1
+export DS4_M5_MTP_ADAPTIVE=0 DS4_M5_NATIVE_PREFILL=0
+export DS4_M5_BATCH_QKV_OVERLAP=1 DS4_M5_BATCH_GDP_GATE_OVERLAP=1
+unset DS4_M5_BATCH_TARGET_PROFILE
+for trial in 1:0 2:1 3:1 4:0; do
+  DS4_M5_BATCH_GDP_STATE_OVERLAP="${trial##*:}" \
+    bash tp-patches/bench-mistral.sh "$PWD" "gdp-state-${trial%:*}" \
+      --mtp --prefill-chunk 4096
+done
+```
