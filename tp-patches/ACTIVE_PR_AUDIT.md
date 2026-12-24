@@ -1861,3 +1861,37 @@ The generalized parity fixture (per-setting env toggle, maxdiff
 diagnostics) was kept in `tests/ds4_test.c`. Raw logs, per-trial
 settings, and `rejected-q8-mpp-variants.patch` are retained in the
 local `ds4-k64-q8` directory.
+
+**Q8 NAX deep staging ring (p4).** The padded 12–31-row decode
+matmuls (`ds4_gpu_m5_matmul_q8_0_padded_tensor`) dispatch
+`kernel_mul_mm_q8_0_f32_nax_direct_rhs` with 48 threadgroups for the
+N=3072 projections (132 dispatches per 24-row batch at 112.5 µs mean,
+14.85 ms of the 72.45 ms batch) at ~172 GB/s effective — 4–5× off the
+memory floor, the same shape running at 354 GB/s at 4096
+threadgroups. Hypothesis: with only 48 concurrent threadgroups the
+2-stage A-staging pipeline cannot hide the weight-tile dequant device
+read latency. `DS4_M5_Q8_NAX_P4` (default on) added a four-stage A
+ring (`kernel_mul_mm_q8_0_f32_nax_direct_rhs_p4`, new `NS` template
+parameter on `kernel_mul_mm_mpp_direct_rhs`, 16 KiB threadgroup
+memory): k-step i reads buffer i and restages buffer i−1, whose reads
+the previous `threadgroup_barrier` retired, so the ring keeps one
+barrier per step and the matmul order — hence the arithmetic — is
+unchanged. The real-Nano parity fixture (`--mistral5-q8-nax-p4`)
+passed: 5 steps byte-exact at 12 sessions with 12 rejected-draft
+rollbacks. Four-trial benchmark, 12 sessions, 2K/1024, forced MTP,
+standard gate-overlap environment, port 18458, order
+control/variant/variant/control:
+
+| Variant | t1 | t2 | t3 | t4 | Mean vs control |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| p4 (control/p4/p4/control) | 186.34 | 182.64 | 184.44 | 186.79 | −1.6% (183.54 vs 186.57) |
+
+All 48 requests completed without errors; no resident-slot queueing in
+any trial. The p50 cross-check agrees (202.91 vs 207.97, −2.4%). The
+16 KiB threadgroup budget cost — the same one that sank k64 and the
+u2 four-buffer form — outweighs the added latency hiding: the 8 KiB
+2-stage kernel remains the local optimum for this family, and the
+N=3072 group's 48-threadgroup shape needs more threadgroups, not a
+deeper per-threadgroup pipeline. Removed from Edge without packaging
+it. Raw logs retained in the local `ds4-k64-q8` directory
+(`bench-nax-p4`).
