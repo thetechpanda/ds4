@@ -1,0 +1,470 @@
+diff --git a/ds4.c b/ds4.c
+index 2d172be816529b04cfbee33fd803aa7d49a93150..8ece31b3d0091f9f39ff2914ceae64a53c38e36d 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -75957,7 +75957,8 @@ static bool m5_graph_dense_mm(ds4_gpu_tensor *out, const ds4_model *m, const ds4
+ 
+ /* All of a mixer's input projections consume the same normalized row. */
+ static bool m5_mixer_input(ds4_m5_gpu_graph *g, const ds4_model *m,
+-                           const ds4_layer_weights *l, uint32_t T, bool single_session) {
++                           const ds4_layer_weights *l, uint32_t T, bool single_session,
++                           bool overlap_gdp_gate) {
+     const bool gdp = l->m5_gdp_q != NULL;
+     uint32_t n = gdp ? 6 : 3;
+     ds4_gpu_tensor *out[] = {g->q_buf, g->k_buf, g->v_buf, g->dec_buf, g->beta_buf, g->gate_buf};
+@@ -75989,6 +75990,7 @@ static bool m5_mixer_input(ds4_m5_gpu_graph *g, const ds4_model *m,
+     }
+ #endif
+     uint32_t first = 0;
++    bool gate_done = false;
+ #ifdef __APPLE__
+     const char *overlap = getenv("DS4_M5_BATCH_QKV_OVERLAP");
+     /* The direct padded Q8 products write different buffers and only read
+@@ -76001,10 +76003,18 @@ static bool m5_mixer_input(ds4_m5_gpu_graph *g, const ds4_model *m,
+         while (first < 3 && ds4_gpu_m5_matmul_q8_0_padded_tensor(out[first], m->map, m->size,
+                    w[first]->abs_offset, w[first]->dim[0], w[first]->dim[1], g->normed, T))
+             first++;
++        /* The gate shares the normalized input and writes its own buffer.
++         * Keep the usual serial dispatch if it cannot use the same Q8 tile. */
++        if (first == 3 && gdp && overlap_gdp_gate && w[5]->type == DS4_TENSOR_Q8_0)
++            gate_done = ds4_gpu_m5_matmul_q8_0_padded_tensor(out[5], m->map, m->size,
++                        w[5]->abs_offset, w[5]->dim[0], w[5]->dim[1], g->normed, T) != 0;
+         M5_CC_END();
+     }
++#else
++    (void)overlap_gdp_gate;
+ #endif
+     for (uint32_t i = first; i < n; i++) {
++        if (i == 5 && gate_done) continue;
+ #ifdef __APPLE__
+         /* Give two adjacent products one launch. Each output row still
+          * uses its own weights and the standalone Q8 reduction. */
+@@ -77149,18 +77159,91 @@ static ds4_gpu_tensor *m5_batch_rows(ds4_gpu_tensor *tensor, uint32_t row,
+                                count * cols * sizeof(float));
+ }
+ 
+-static bool m5_graph_batch_mixer_state(ds4_m5_gpu_graph *scratch,
++static bool m5_graph_batch_gdp(ds4_m5_gpu_graph *scratch,
+         ds4_m5_gpu_graph **graphs, const uint32_t *widths, int count,
+-        const ds4_model *m, const ds4_layer_weights *l, uint32_t il, bool verify) {
+-    const bool gdp = ds4_m5_is_gdp(il);
++        const ds4_model *m, const ds4_layer_weights *l, uint32_t il,
++        bool verify, bool overlap_requested) {
+     const uint32_t qk_h = g_ds4_m5.gdp_qk_head, v_h = g_ds4_m5.gdp_v_head;
+     const uint32_t qk_d = g_ds4_m5.gdp_qk_head_dim, v_d = g_ds4_m5.gdp_v_head_dim;
+     const uint32_t qk_dim = qk_h * qk_d, v_dim = v_h * v_d;
+     const uint32_t nh = g_ds4_m5.gdp_num_householder, ck = g_ds4_m5.gdp_conv_kernel;
++    enum { Q, K, V, QC, KC, VC, DEC, BETA, OUT, VIEW_COUNT };
++    ds4_gpu_tensor *const tensors[VIEW_COUNT] = {
++        scratch->q_buf, scratch->k_buf, scratch->v_buf,
++        scratch->q_conv, scratch->k_conv, scratch->v_conv,
++        scratch->dec_buf, scratch->beta_buf, scratch->o_buf,
++    };
++    const uint32_t columns[VIEW_COUNT] = {
++        qk_dim, nh * qk_dim, nh * v_dim, qk_dim, nh * qk_dim, nh * v_dim,
++        v_h, nh * v_h, v_dim,
++    };
++    ds4_gpu_tensor *views[M5_SESSION_BATCH_MAX][VIEW_COUNT] = {{0}};
++    bool ok = true;
++    uint32_t row = 0;
++    /* Members own disjoint history, snapshot and output ranges. Close the
++     * concurrent encoder after the last scan so the output projection waits. */
++    const bool overlap = overlap_requested && M5_CC_BEGIN();
++    for (int first = 0; ok && first < count;) {
++        const int end = overlap ? count : first + 1;
++        for (int i = first; ok && i < end; i++) {
++            ds4_m5_gpu_graph *g = graphs[i];
++            const uint32_t t = widths[i];
++            const bool snap = verify && t == 2 && g->mtp_h;
++            ds4_gpu_tensor **v = views[i];
++            for (int j = 0; j < VIEW_COUNT; j++) {
++                v[j] = m5_batch_rows(tensors[j], row, t, columns[j]);
++                if (!v[j]) { ok = false; break; }
++            }
++            if (!ok) break;
++            row += t;
++            const ds4_gpu_m5_conv qkv[] = {
++                {v[QC], g->gdp_q_hist[il], snap ? g->mtp_snap_gdp_q_hist[il] : NULL,
++                 v[Q], l->m5_gdp_q_conv->abs_offset, qk_dim},
++                {v[KC], g->gdp_k_hist[il], snap ? g->mtp_snap_gdp_k_hist[il] : NULL,
++                 v[K], l->m5_gdp_k_conv->abs_offset, nh * qk_dim},
++                {v[VC], g->gdp_v_hist[il], snap ? g->mtp_snap_gdp_v_hist[il] : NULL,
++                 v[V], l->m5_gdp_v_conv->abs_offset, nh * v_dim},
++            };
++            if (ck == 4 && t < 16) {
++                ok = ds4_gpu_m5_conv4_qkv_tensor(qkv, m->map, m->size, t);
++            } else {
++                for (int j = 0; ok && j < 3; j++) {
++                    const ds4_gpu_m5_conv *c = &qkv[j];
++                    ok = ds4_gpu_m5_conv1d_silu_tensor(c->out, c->hist, c->snap, c->x,
++                            m->map, m->size, c->cw_offset, t, c->channels, ck);
++                }
++            }
++        }
++        if (overlap && ok) M5_CC_BARRIER();
++        for (int i = first; ok && i < end; i++) {
++            ds4_m5_gpu_graph *g = graphs[i];
++            const uint32_t t = widths[i];
++            const bool snap = verify && t == 2 && g->mtp_h;
++            ds4_gpu_tensor **v = views[i];
++            ok = ds4_gpu_m5_gdp_scan_tensor(v[OUT], g->gdp_state[il],
++                    snap ? g->mtp_snap_gdp_state[il] : NULL,
++                    v[QC], v[KC], v[VC], v[DEC], v[BETA], m->map, m->size,
++                    l->m5_gdp_a_log->abs_offset, l->m5_gdp_dt_bias->abs_offset,
++                    t, qk_h, v_h, qk_d, v_d, nh, g_ds4_m5.gdp_decay_lower_bound);
++        }
++        for (int i = first; i < end; i++)
++            for (int j = 0; j < VIEW_COUNT; j++) ds4_gpu_tensor_free(views[i][j]);
++        first = end;
++    }
++    if (overlap) M5_CC_END();
++    return ok;
++}
++
++static bool m5_graph_batch_mixer_state(ds4_m5_gpu_graph *scratch,
++        ds4_m5_gpu_graph **graphs, const uint32_t *widths, int count,
++        const ds4_model *m, const ds4_layer_weights *l, uint32_t il,
++        bool verify, bool overlap_gdp_state) {
++    if (ds4_m5_is_gdp(il))
++        return m5_graph_batch_gdp(scratch, graphs, widths, count, m, l, il, verify, overlap_gdp_state);
+     const uint32_t Q = DS4_N_HEAD * DS4_N_HEAD_DIM;
+     const uint32_t KV = DS4_N_HEAD_KV * DS4_N_HEAD_DIM;
+     const char *dsa_batch = getenv("DS4_M5_BATCH_DSA_PROJECTIONS");
+-    const bool packed_dsa = !gdp && g_ds4_m5.dsa_n_head > 0 &&
++    const bool packed_dsa = g_ds4_m5.dsa_n_head > 0 &&
+                             (!dsa_batch || strcmp(dsa_batch, "0") != 0);
+     if (packed_dsa) {
+         uint32_t total = 0;
+@@ -77182,52 +77265,12 @@ static bool m5_graph_batch_mixer_state(ds4_m5_gpu_graph *scratch,
+     for (int i = 0; i < count; i++) {
+         ds4_m5_gpu_graph *g = graphs[i];
+         const uint32_t t = widths[i], pos = g->pos;
+-        ds4_gpu_tensor *q = m5_batch_rows(scratch->q_buf, row, t, gdp ? qk_dim : Q);
+-        ds4_gpu_tensor *k = m5_batch_rows(scratch->k_buf, row, t, gdp ? nh * qk_dim : KV);
+-        ds4_gpu_tensor *v = m5_batch_rows(scratch->v_buf, row, t, gdp ? nh * v_dim : KV);
+-        ds4_gpu_tensor *o = m5_batch_rows(scratch->o_buf, row, t, gdp ? v_dim : Q);
++        ds4_gpu_tensor *q = m5_batch_rows(scratch->q_buf, row, t, Q);
++        ds4_gpu_tensor *k = m5_batch_rows(scratch->k_buf, row, t, KV);
++        ds4_gpu_tensor *v = m5_batch_rows(scratch->v_buf, row, t, KV);
++        ds4_gpu_tensor *o = m5_batch_rows(scratch->o_buf, row, t, Q);
+         bool ok = q && k && v && o;
+-        if (ok && gdp) {
+-            ds4_gpu_tensor *qc = m5_batch_rows(scratch->q_conv, row, t, qk_dim);
+-            ds4_gpu_tensor *kc = m5_batch_rows(scratch->k_conv, row, t, nh * qk_dim);
+-            ds4_gpu_tensor *vc = m5_batch_rows(scratch->v_conv, row, t, nh * v_dim);
+-            ds4_gpu_tensor *dec = m5_batch_rows(scratch->dec_buf, row, t, v_h);
+-            ds4_gpu_tensor *beta = m5_batch_rows(scratch->beta_buf, row, t, nh * v_h);
+-            const bool snap = verify && t == 2 && g->mtp_h;
+-            ok = qc && kc && vc && dec && beta;
+-            if (ok && ck == 4 && t < 16) {
+-                const ds4_gpu_m5_conv qkv[] = {
+-                    {qc, g->gdp_q_hist[il], snap ? g->mtp_snap_gdp_q_hist[il] : NULL,
+-                     q, l->m5_gdp_q_conv->abs_offset, qk_dim},
+-                    {kc, g->gdp_k_hist[il], snap ? g->mtp_snap_gdp_k_hist[il] : NULL,
+-                     k, l->m5_gdp_k_conv->abs_offset, nh * qk_dim},
+-                    {vc, g->gdp_v_hist[il], snap ? g->mtp_snap_gdp_v_hist[il] : NULL,
+-                     v, l->m5_gdp_v_conv->abs_offset, nh * v_dim},
+-                };
+-                ok = ds4_gpu_m5_conv4_qkv_tensor(qkv, m->map, m->size, t);
+-            } else if (ok) {
+-                ok = ds4_gpu_m5_conv1d_silu_tensor(qc, g->gdp_q_hist[il],
+-                    snap ? g->mtp_snap_gdp_q_hist[il] : NULL, q,
+-                    m->map, m->size, l->m5_gdp_q_conv->abs_offset, t, qk_dim, ck) &&
+-                 ds4_gpu_m5_conv1d_silu_tensor(kc, g->gdp_k_hist[il],
+-                    snap ? g->mtp_snap_gdp_k_hist[il] : NULL, k,
+-                    m->map, m->size, l->m5_gdp_k_conv->abs_offset, t, nh * qk_dim, ck) &&
+-                 ds4_gpu_m5_conv1d_silu_tensor(vc, g->gdp_v_hist[il],
+-                    snap ? g->mtp_snap_gdp_v_hist[il] : NULL, v,
+-                    m->map, m->size, l->m5_gdp_v_conv->abs_offset, t, nh * v_dim, ck);
+-            }
+-            ok = ok &&
+-                 ds4_gpu_m5_gdp_scan_tensor(o, g->gdp_state[il],
+-                    snap ? g->mtp_snap_gdp_state[il] : NULL,
+-                    qc, kc, vc, dec, beta, m->map, m->size,
+-                    l->m5_gdp_a_log->abs_offset, l->m5_gdp_dt_bias->abs_offset,
+-                    t, qk_h, v_h, qk_d, v_d, nh, g_ds4_m5.gdp_decay_lower_bound);
+-            ds4_gpu_tensor_free(qc);
+-            ds4_gpu_tensor_free(kc);
+-            ds4_gpu_tensor_free(vc);
+-            ds4_gpu_tensor_free(dec);
+-            ds4_gpu_tensor_free(beta);
+-        } else if (ok) {
++        if (ok) {
+             ok = ds4_gpu_m5_kv_store_tensor(g->kv_k[il], g->kv_v[il], k, v, t, KV, pos, g->cache_f16) != 0;
+             if (ok && packed_dsa) {
+                 const uint32_t ih = g_ds4_m5.dsa_n_head, id = g_ds4_m5.dsa_head_dim;
+@@ -77496,7 +77539,7 @@ static bool m5_graph_forward_tokens_ex(ds4_m5_gpu_graph *g, const ds4_model *m,
+             ok = ok && ds4_gpu_m5_wr_read_rms_tensor(g->normed, g->R, m->map, m->size,
+                     l->m5_attn_read->abs_offset, l->attn_norm->abs_offset, T, E, WR, DS4_RMS_EPS);
+             const int cc_m = cc_ok ? M5_CC_BEGIN() : 0;
+-            ok = ok && m5_mixer_input(g, m, l, T, true);
++            ok = ok && m5_mixer_input(g, m, l, T, true, false);
+             if (cc_m) M5_CC_BARRIER();
+             if (ds4_m5_is_gdp(il)) {
+                 const bool snap_t0 = (T == 2u && all_logits && g->mtp_h != NULL);
+@@ -77875,6 +77918,12 @@ static bool m5_graph_forward_session_batch(ds4_m5_gpu_graph **graphs,
+         g->batch_logits_cap = logits_rows;
+     }
+     _Static_assert(sizeof(*tokens) == sizeof(int32_t), "Mistral 5 expects 32-bit token IDs");
++    const bool profile_target = !prefill && getenv("DS4_M5_BATCH_TARGET_PROFILE") != NULL;
++    const char *gate_overlap = !prefill ? getenv("DS4_M5_BATCH_GDP_GATE_OVERLAP") : NULL;
++    const bool overlap_gdp_gate = gate_overlap && strcmp(gate_overlap, "1") == 0;
++    const char *state_overlap = !prefill ? getenv("DS4_M5_BATCH_GDP_STATE_OVERLAP") : NULL;
++    const bool overlap_gdp_state = state_overlap && strcmp(state_overlap, "1") == 0;
++    const double target_start = profile_target ? m5_now_ms() : 0.0;
+     if (!ds4_gpu_tensor_write(g->token_ids, 0, tokens, (uint64_t)T * sizeof(*tokens)) ||
+         !ds4_gpu_begin_commands()) return false;
+     bool ok = ds4_gpu_m5_embed_replicate_tensor(g->R, g->token_ids, m->map, m->size,
+@@ -77894,8 +77943,9 @@ static bool m5_graph_forward_session_batch(ds4_m5_gpu_graph **graphs,
+         if (ok && ds4_m5_has_mixer(il)) {
+             ok = ds4_gpu_m5_wr_read_rms_tensor(g->normed, g->R, m->map, m->size,
+                     l->m5_attn_read->abs_offset, l->attn_norm->abs_offset, T, E, WR, DS4_RMS_EPS) &&
+-                 m5_mixer_input(g, m, l, T, false) &&
+-                 m5_graph_batch_mixer_state(g, graphs, widths, count, m, l, il, !prefill);
++                 m5_mixer_input(g, m, l, T, false, overlap_gdp_gate) &&
++                 m5_graph_batch_mixer_state(g, graphs, widths, count, m, l, il,
++                                            !prefill, overlap_gdp_state);
+             if (ok && ds4_m5_is_gdp(il)) {
+                 uint32_t heads = g_ds4_m5.gdp_qk_head;
+                 uint32_t v_dim = g_ds4_m5.gdp_v_head * g_ds4_m5.gdp_v_head_dim;
+@@ -77964,6 +78014,14 @@ static bool m5_graph_forward_session_batch(ds4_m5_gpu_graph **graphs,
+             row += widths[i];
+         }
+     }
++    /* Split only in diagnostic runs: the extra wait makes the projection
++     * measurable separately, but can change CPU/GPU overlap. */
++    double head_start = 0.0;
++    if (profile_target) {
++        if (!ds4_gpu_end_commands() || !ok) return false;
++        head_start = m5_now_ms();
++        if (!ds4_gpu_begin_commands()) return false;
++    }
+     if (ok && m5_prefill_fixed_q8 == M5_Q8_EXACT && head_rows == (uint32_t)count) {
+         /* A serial prefill projects its final row through the single-token
+          * Q8 path; replay that dispatch per member for bit-identical logits. */
+@@ -77978,8 +78036,14 @@ static bool m5_graph_forward_session_batch(ds4_m5_gpu_graph **graphs,
+         ok = ok && m5_graph_dense_mm(g->batch_logits, m, w->output, g->normed, head_rows);
+     }
+     if (!ds4_gpu_end_commands()) ok = false;
++    const double read_start = profile_target ? m5_now_ms() : 0.0;
+     if (!ok || !ds4_gpu_tensor_read(g->batch_logits, 0, logits_out,
+                                    (uint64_t)head_rows * V * sizeof(float))) return false;
++    if (profile_target)
++        fprintf(stderr, "ds4: Mistral target profile: sessions=%d rows=%u "
++                "trunk=%.3f ms head=%.3f ms readback=%.3f ms\n",
++                count, T, head_start - target_start, read_start - head_start,
++                m5_now_ms() - read_start);
+     for (int i = 0; i < count; i++) {
+         graphs[i]->pos += widths[i];
+         if (graphs[i]->mtp_h) graphs[i]->mtp_h_rows = prefill ? 1u : widths[i];
+diff --git a/ds4_server.c b/ds4_server.c
+index 532cf6ea04b7b85c2a6d83af129e36e948d49b0b..721672a363bf5936762a3efb46f9aa29cf6c58fd 100644
+--- a/ds4_server.c
++++ b/ds4_server.c
+@@ -14587,10 +14587,10 @@ static int server_mistral_prefill_batch_budget(int scheduler_budget, int slot_ca
+  * and batching keeps co-resident sessions lockstep so their first decode is a
+  * shared batched step rather than a per-worker scalar step that lets one
+  * session run ahead and desynchronize the MTP decode trajectory. */
+-static bool server_mistral_prefill_initial_candidate(const server *s,
++static bool server_mistral_prefill_candidate(const server *s,
+         int frontier, int prompt_len) {
+-    (void)frontier;
+-    return s && s->mistral5_native_prefill && prompt_len > 0;
++    return s && s->mistral5_native_prefill && prompt_len > frontier &&
++           (frontier > 0 || prompt_len <= SERVER_MISTRAL_PREFILL_SHORT_MAX);
+ }
+ 
+ /* One bounded turn. Return UNSUPPORTED before registering when scalar sync
+@@ -14598,11 +14598,12 @@ static bool server_mistral_prefill_initial_candidate(const server *s,
+  * waiting or wait for the elected executor to finish its selected work. */
+ static int server_mistral_prefill_turn(server *s, server_slot *slot,
+         const ds4_tokens *prompt, int frontier, char *err, size_t errlen) {
+-    if (!server_mistral_prefill_initial_candidate(s, frontier, prompt->len) ||
+-        ds4_session_has_vision_state(slot->session)) return DS4_PREFILL_BATCH_UNSUPPORTED;
++    if (!server_mistral_prefill_candidate(s, frontier, prompt->len))
++        return DS4_PREFILL_BATCH_UNSUPPORTED;
+     int limit = server_concurrent_limit(s->max_prefill_sessions, s->slot_count);
+     if (limit > SERVER_MISTRAL_PREFILL_MAX) limit = SERVER_MISTRAL_PREFILL_MAX;
+-    if (limit < 2) return DS4_PREFILL_BATCH_UNSUPPORTED;
++    if (limit < 2 || ds4_session_has_vision_state(slot->session))
++        return DS4_PREFILL_BATCH_UNSUPPORTED;
+     const int cap = ds4_session_prefill_cap(slot->session);
+     if (cap < 2) return DS4_PREFILL_BATCH_UNSUPPORTED;
+     if (limit > cap) limit = cap;
+@@ -14757,8 +14758,10 @@ static int server_mistral_prefill_turn(server *s, server_slot *slot,
+ /* The original suffix size, rather than the final remainder of a long
+  * prefill, decides whether native packing is useful. Keep long prompts on
+  * the measured scalar path even with an enlarged graph prefill capacity. */
+-static bool server_mistral_prefill_long_scalar(const server *s, int initial_suffix) {
+-    return s->mistral5_native_prefill && initial_suffix > SERVER_MISTRAL_PREFILL_SHORT_MAX;
++static bool server_mistral_prefill_long_scalar(const server *s, int frontier, int prompt_len) {
++    return s->mistral5_native_prefill &&
++           prompt_len - frontier > SERVER_MISTRAL_PREFILL_SHORT_MAX &&
++           (frontier == 0 || server_concurrent_limit(s->max_prefill_sessions, s->slot_count) == 1);
+ }
+ 
+ static int server_mistral_prefill_scalar_quantum(const server *s, int scheduler_quantum) {
+@@ -14786,11 +14789,9 @@ static int server_session_sync(server *s, server_slot *slot,
+     int common = ds4_session_common_prefix(slot->session, prompt);
+     int done = common == live && prompt->len >= live ? live : 0;
+     bool called = false;
+-    /* Growth prefills (done > 0) stay on the batched path so co-resident
+-     * sessions advance in lockstep; only fresh long prompts use the scalar
+-     * path. */
+-    const bool long_scalar = done == 0 &&
+-            server_mistral_prefill_long_scalar(s, prompt->len - done);
++    /* Batch growing prompts when possible. With a one-session limit, keep
++     * the full capped scalar turn for long cached suffixes as well. */
++    const bool long_scalar = server_mistral_prefill_long_scalar(s, done, prompt->len);
+ 
+     while (!g_stop_requested && !slot_job_cancelled(slot) &&
+            (!called || done < prompt->len)) {
+@@ -20255,19 +20256,27 @@ static void test_mistral_native_prefill_plan(void) {
+ }
+ 
+ static void test_mistral_native_prefill_hybrid(void) {
+-    server s = {0};
+-    TEST_ASSERT(!server_mistral_prefill_initial_candidate(&s, 0, 1024));
+-    TEST_ASSERT(!server_mistral_prefill_long_scalar(&s, 4096));
++    server s = {.slot_count = 2, .max_prefill_sessions = 2};
++    TEST_ASSERT(!server_mistral_prefill_candidate(&s, 0, 1024));
++    TEST_ASSERT(!server_mistral_prefill_long_scalar(&s, 0, 4096));
+     s.mistral5_native_prefill = true;
+-    TEST_ASSERT(server_mistral_prefill_initial_candidate(&s, 0, 1024));
+-    TEST_ASSERT(server_mistral_prefill_initial_candidate(&s, 0, 2048));
+-    TEST_ASSERT(!server_mistral_prefill_initial_candidate(&s, 1, 1024));
+-    TEST_ASSERT(!server_mistral_prefill_initial_candidate(&s, 0, 2049));
+-    TEST_ASSERT(!server_mistral_prefill_initial_candidate(&s, 0, 0));
+-    TEST_ASSERT(!server_mistral_prefill_long_scalar(&s, 1057));
+-    TEST_ASSERT(!server_mistral_prefill_long_scalar(&s, 2048));
+-    TEST_ASSERT(server_mistral_prefill_long_scalar(&s, 2049));
+-    TEST_ASSERT(server_mistral_prefill_long_scalar(&s, 4096));
++    TEST_ASSERT(server_mistral_prefill_candidate(&s, 0, 1024));
++    TEST_ASSERT(server_mistral_prefill_candidate(&s, 0, 2048));
++    TEST_ASSERT(server_mistral_prefill_candidate(&s, 1024, 4096));
++    TEST_ASSERT(!server_mistral_prefill_candidate(&s, 0, 2049));
++    TEST_ASSERT(!server_mistral_prefill_candidate(&s, 0, 0));
++    TEST_ASSERT(!server_mistral_prefill_candidate(&s, 1024, 1024));
++    TEST_ASSERT(!server_mistral_prefill_long_scalar(&s, 0, 2048));
++    TEST_ASSERT(server_mistral_prefill_long_scalar(&s, 0, 2049));
++    TEST_ASSERT(!server_mistral_prefill_long_scalar(&s, 1024, 4096));
++    s.max_prefill_sessions = 1;
++    TEST_ASSERT(server_mistral_prefill_long_scalar(&s, 1024, 4096));
++    TEST_ASSERT(!server_mistral_prefill_long_scalar(&s, 2048, 4096));
++    server_slot slot = {0};
++    const ds4_tokens prompt = {.len = 4096};
++    TEST_ASSERT(server_mistral_prefill_turn(&s, &slot, &prompt, 1024, NULL, 0) ==
++                DS4_PREFILL_BATCH_UNSUPPORTED);
++    TEST_ASSERT(!slot.prefill_waiting && !slot.prefill_work);
+     TEST_ASSERT(server_mistral_prefill_scalar_quantum(&s, 4096) == 2048);
+     TEST_ASSERT(server_mistral_prefill_scalar_quantum(&s, 1024) == 1024);
+     s.mistral5_native_prefill_scalar_quantum = 1536;
+@@ -20307,6 +20316,9 @@ static void test_prefill_turn_sharing(void) {
+     }
+     slots[2].prefill_waiting = slots[3].prefill_waiting = false;
+     TEST_ASSERT(server_share_prefill_quantum_locked(&s, 4096) == 512);
++    s.max_prefill_sessions = 1;
++    TEST_ASSERT(server_share_prefill_quantum_locked(&s, 4096) == 4096);
++    s.max_prefill_sessions = 0;
+     s.qwen_prefill_chunk = 128;
+     TEST_ASSERT(server_share_prefill_quantum_locked(&s, 4096) == 128);
+     slots[1].prefill_waiting = false;
+diff --git a/tests/ds4_test.c b/tests/ds4_test.c
+index 5e47746ddef0676d785c059c4727179609edfe55..7e9b34ab97c76e693bd2cf07fa3f2cfaafeefef4 100644
+--- a/tests/ds4_test.c
++++ b/tests/ds4_test.c
+@@ -1020,6 +1020,83 @@ done:
+     return test_failures != 0;
+ }
+ 
++static int test_m5_gdp_overlap(const char *path, bool state_overlap) {
++    enum { MEMBERS = 12, CTX = 4096, PROMPT = 256, STEPS = 5 };
++    const char *setting = state_overlap ? "DS4_M5_BATCH_GDP_STATE_OVERLAP" :
++                                          "DS4_M5_BATCH_GDP_GATE_OVERLAP";
++    ds4_engine_options opt = {.model_path = path, .backend = DS4_BACKEND_METAL,
++        .context_size = CTX, .prefill_chunk = CTX, .glm_mtp = true};
++    ds4_engine *e = NULL;
++    ds4_session *sessions[2][MEMBERS] = {{0}};
++    float *logits = NULL;
++    char err[256] = {0};
++    int ids[PROMPT];
++    for (int i = 0; i < PROMPT; i++) ids[i] = 65 + i % 91;
++    ds4_tokens prompt = {.v = ids, .len = PROMPT, .cap = PROMPT};
++    if (ds4_engine_open(&e, &opt) != 0) return 1;
++    const int vocab = ds4_engine_vocab_size(e);
++    const size_t bytes = (size_t)vocab * sizeof(float);
++    logits = malloc(2 * bytes);
++    TEST_ASSERT(logits != NULL);
++    if (!logits) goto done;
++    for (int mode = 0; mode < 2; mode++) {
++        for (int i = 0; i < MEMBERS; i++) {
++            if (ds4_session_create(&sessions[mode][i], e, CTX) != 0 ||
++                ds4_session_sync(sessions[mode][i], &prompt, err, sizeof(err)) != 0) {
++                TEST_ASSERT(false);
++                goto done;
++            }
++        }
++    }
++    setenv("DS4_M5_MTP_ADAPTIVE", "0", 1);
++    setenv("DS4_M5_BATCH_GDP_GATE_OVERLAP", state_overlap ? "1" : "0", 1);
++    setenv("DS4_M5_BATCH_GDP_STATE_OVERLAP", "0", 1);
++    int rejected = 0;
++    for (int step = 0; step < STEPS && !test_failures; step++) {
++        const bool speculate = step == 2 || step == 3;
++        int accepted[2][MEMBERS][2] = {{{0}}}, n[2][MEMBERS] = {{0}};
++        for (int mode = 0; mode < 2; mode++) {
++            setenv(setting, mode ? "1" : "0", 1);
++            ds4_decode_item items[MEMBERS];
++            ds4_batch_sampling sampling[MEMBERS];
++            uint64_t rng[MEMBERS];
++            for (int i = 0; i < MEMBERS; i++) {
++                items[i] = (ds4_decode_item){sessions[mode][i], ds4_session_argmax(sessions[mode][i])};
++                rng[i] = 42u + (unsigned)i;
++                /* The second verify step uses a broad distribution so the
++                 * following plain step also checks rejected-draft rollback. */
++                sampling[i] = (ds4_batch_sampling){.max_tokens = speculate ? 2 : 1,
++                    .temperature = step == 3 ? 10.0f : 1.0f, .top_p = 1.0f,
++                    .min_p = step == 3 ? 0.0f : 0.05f, .rng = &rng[i]};
++            }
++            TEST_ASSERT(ds4_sessions_eval_mistral_batch(items, MEMBERS, sampling,
++                        accepted[mode], n[mode], err, sizeof(err)) == 0);
++            if (test_failures) goto done;
++        }
++        for (int i = 0; i < MEMBERS; i++) {
++            TEST_ASSERT(n[0][i] == n[1][i] && n[0][i] >= 1 && n[0][i] <= 2);
++            TEST_ASSERT(!memcmp(accepted[0][i], accepted[1][i], sizeof(accepted[0][i])));
++            TEST_ASSERT(ds4_session_copy_logits(sessions[0][i], logits, vocab) == vocab);
++            TEST_ASSERT(ds4_session_copy_logits(sessions[1][i], logits + vocab, vocab) == vocab);
++            TEST_ASSERT(!memcmp(logits, logits + vocab, bytes));
++            if (speculate && n[0][i] == 1) rejected++;
++        }
++        if (!test_failures)
++            fprintf(stderr, "Mistral 5 GDP %s overlap: %d sessions, %s step %d exact\n",
++                    state_overlap ? "state" : "gate", MEMBERS,
++                    speculate ? "speculative" : "plain", step + 1);
++    }
++    TEST_ASSERT(rejected > 0);
++    fprintf(stderr, "Mistral 5 GDP overlap: %d rejected drafts\n", rejected);
++done:
++    if (test_failures) fprintf(stderr, "Mistral 5 GDP overlap: %s\n", err);
++    for (int mode = 0; mode < 2; mode++)
++        for (int i = 0; i < MEMBERS; i++) ds4_session_free(sessions[mode][i]);
++    free(logits);
++    ds4_engine_close(e);
++    return test_failures != 0;
++}
++
+ /* The server's serial trial decodes the 1024-phase token scalar (count=1)
+  * while the packed trial decodes it batched (count=2). The prefill is
+  * bit-exact under M5_Q8_EXACT, so any residual divergence must come from the
+@@ -8631,6 +8708,10 @@ int main(int argc, char **argv) {
+     if (argc == 3 && !strcmp(argv[1], "--mistral5-native-prefill")) return test_m5_native_prefill(argv[2], false);
+     if (argc == 3 && !strcmp(argv[1], "--mistral5-native-prefill-quality")) return test_m5_native_prefill(argv[2], true);
+     if (argc == 3 && !strcmp(argv[1], "--mistral5-decode-order")) return test_m5_decode_order(argv[2]);
++    if (argc == 3 && !strcmp(argv[1], "--mistral5-gdp-gate-overlap"))
++        return test_m5_gdp_overlap(argv[2], false);
++    if (argc == 3 && !strcmp(argv[1], "--mistral5-gdp-state-overlap"))
++        return test_m5_gdp_overlap(argv[2], true);
+     if (argc == 3 && !strcmp(argv[1], "--mistral5-decode-batch-vs-scalar"))
+         return test_m5_decode_batch_vs_scalar(argv[2]);
+ #endif

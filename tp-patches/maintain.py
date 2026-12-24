@@ -72,7 +72,11 @@ def verify_edge_history(checkout, recipe):
         label = f"PR #{step['pr']}" if step.get("pr") else step["file"]
         if step.get("pr"):
             label += ":" if step["kind"] == "local" else " "
-        if not subject.startswith(label):
+        # Locally promoted commits can predate packaging. Allow their exact
+        # recorded SHA after the source tree has already matched the step.
+        promoted = (step["kind"] == "local" and not step.get("pr") and
+                    actual_commit in step.get("source_commits", []))
+        if not subject.startswith(label) and not promoted:
             raise RuntimeError(f"Edge commit {actual_commit} must be labeled {label}")
     print(f"Edge history matches all {len(recipe['steps'])} recipe steps above {base[:12]}.")
 

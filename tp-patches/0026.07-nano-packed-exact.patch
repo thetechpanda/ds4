@@ -1,0 +1,707 @@
+diff --git a/ds4.c b/ds4.c
+index 903e7e08ef21a9617689e2a235274506a26a4dd0..2d172be816529b04cfbee33fd803aa7d49a93150 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -75836,27 +75836,26 @@ static bool m5_index_keys_only(uint32_t pos, uint32_t rows) {
+ }
+ 
+ /* Research switch scoped to one prefill call, so decode uses its existing kernels. */
+-typedef enum { M5_Q8_DEFAULT, M5_Q8_EXACT_ROWS, M5_Q8_TILED } m5_prefill_q8_mode;
++typedef enum { M5_Q8_DEFAULT, M5_Q8_EXACT } m5_prefill_q8_mode;
+ static __thread m5_prefill_q8_mode m5_prefill_fixed_q8;
+ #define M5_PREFILL_WIDE_ROWS 64u
+-#ifdef __APPLE__
++/* Exact-schedule mode replays each member's serial dispatch on its own rows,
++ * so the packed logits are bit-identical to independent serial prefills. */
++static __thread uint32_t m5_exact_widths[M5_SESSION_BATCH_MAX];
++static __thread int m5_exact_n;
+ static bool m5_prefill_fixed_requested(void) {
+     const char *setting = getenv("DS4_M5_Q8_FIXED_ROWS");
+     return setting && strcmp(setting, "1") == 0;
+ }
+-
+-static bool m5_prefill_tile_fits(uint32_t rows, uint32_t cap, uint32_t tile) {
+-    return (cap / tile) * tile >= rows;
+-}
+-
++#ifdef __APPLE__
+ static bool m5_prefill_grouped_allowed(void) {
+     const char *setting = getenv("DS4_M5_BATCH_GROUPED_MOE");
+     return !setting || strcmp(setting, "0") != 0;
+ }
+ #endif
+ 
+-static bool m5_graph_dense_mm(ds4_gpu_tensor *out, const ds4_model *m, const ds4_tensor *w,
+-                              const ds4_gpu_tensor *x, uint32_t T) {
++static bool m5_graph_dense_mm_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_tensor *w,
++                                   const ds4_gpu_tensor *x, uint32_t T) {
+     const uint64_t in_dim = w->dim[0];
+     const uint64_t out_dim = w->ndim >= 2 ? w->dim[1] : 1u;
+     int rc = 0;
+@@ -75864,12 +75863,6 @@ static bool m5_graph_dense_mm(ds4_gpu_tensor *out, const ds4_model *m, const ds4
+ #if defined(__APPLE__) || defined(DS4_ROCM_BUILD)
+     case DS4_TENSOR_Q8_0:
+ #ifdef __APPLE__
+-        if (m5_prefill_fixed_q8 == M5_Q8_EXACT_ROWS)
+-            return ds4_gpu_matmul_q8_0_decode_rows_exact_tensor(out, m->map, m->size,
+-                       w->abs_offset, in_dim, out_dim, x, T) != 0;
+-        if (m5_prefill_fixed_q8 == M5_Q8_TILED)
+-            return ds4_gpu_m5_matmul_q8_0_fixed_tensor(out, m->map, m->size,
+-                       w->abs_offset, in_dim, out_dim, x, T) != 0;
+         if (T >= 12 && T < 32 &&
+             ds4_gpu_m5_matmul_q8_0_padded_tensor(out, m->map, m->size,
+                                                  w->abs_offset, in_dim, out_dim, x, T)) {
+@@ -75913,6 +75906,44 @@ static bool m5_graph_dense_mm(ds4_gpu_tensor *out, const ds4_model *m, const ds4
+     return rc != 0;
+ }
+ 
++static bool m5_graph_dense_mm(ds4_gpu_tensor *out, const ds4_model *m, const ds4_tensor *w,
++                              const ds4_gpu_tensor *x, uint32_t T) {
++    if (m5_prefill_fixed_q8 == M5_Q8_EXACT) {
++        uint32_t sum = 0;
++        for (int i = 0; i < m5_exact_n; i++) sum += m5_exact_widths[i];
++        /* Calls that cover only part of the packed rows (per-member DSA
++         * projections, the one-row-per-member logits read) keep their own
++         * serial-width dispatch. */
++        if (sum == T) {
++            if (m5_exact_n == 1) {
++                /* A single-member view would shrink the buffer below the
++                 * padded Q8 tile's 32-row guard (ds4_gpu_m5_matmul_q8_0_
++                 * padded_tensor) and silently fall back to the generic kernel,
++                 * breaking bit-exactness against a serial prefill. Pass the
++                 * original full-capacity tensors so the dispatch matches. */
++                return m5_graph_dense_mm_rows(out, m, w, x, T);
++            }
++            const uint64_t in_dim = w->dim[0];
++            const uint64_t out_dim = w->ndim >= 2 ? w->dim[1] : 1u;
++            uint32_t row = 0;
++            for (int i = 0; i < m5_exact_n; i++) {
++                const uint32_t t = m5_exact_widths[i];
++                ds4_gpu_tensor *xo = ds4_gpu_tensor_view(x, (uint64_t)row * in_dim * sizeof(float),
++                                                         (uint64_t)t * in_dim * sizeof(float));
++                ds4_gpu_tensor *oo = ds4_gpu_tensor_view(out, (uint64_t)row * out_dim * sizeof(float),
++                                                         (uint64_t)t * out_dim * sizeof(float));
++                bool ok = xo && oo && m5_graph_dense_mm_rows(oo, m, w, xo, t);
++                if (xo) ds4_gpu_tensor_free(xo);
++                if (oo) ds4_gpu_tensor_free(oo);
++                if (!ok) return false;
++                row += t;
++            }
++            return true;
++        }
++    }
++    return m5_graph_dense_mm_rows(out, m, w, x, T);
++}
++
+ /* Decode sections of independent dispatches (see ds4_gpu_m5_concurrent_begin). */
+ #ifdef __APPLE__
+ #define M5_CC_BEGIN() ds4_gpu_m5_concurrent_begin()
+@@ -77808,6 +77839,24 @@ static bool m5_graph_forward_session_batch(ds4_m5_gpu_graph **graphs,
+     if (T > g->cap_tokens) return false;
+     for (int i = 0; i < count; i++)
+         if (!m5_reserve_kv(graphs[i], graphs[i]->pos + widths[i])) return false;
++    if (prefill && m5_prefill_fixed_q8 == M5_Q8_EXACT) {
++        /* Exact-schedule mode replays each member through the single-session
++         * forward at its serial width, so every kernel (dense matmuls, MoE
++         * experts, mixer/GDP state, attention) sees the same row count as an
++         * independent serial prefill. The batched T-wide launches can order
++         * reductions differently and break bit-exactness at small T. */
++        uint32_t row = 0;
++        for (int i = 0; i < count; i++) {
++            m5_exact_widths[0] = widths[i];
++            m5_exact_n = 1;
++            if (!m5_graph_forward_tokens_ex(graphs[i], m, w, tokens + row, widths[i],
++                                            false, logits_out + (size_t)i * DS4_N_VOCAB, NULL))
++                return false;
++            row += widths[i];
++        }
++        m5_exact_n = 0;
++        return true;
++    }
+     const uint32_t E = DS4_N_EMBD, V = DS4_N_VOCAB;
+     const uint32_t WR = g_ds4_m5.wide_residual_count;
+     const float forget = g_ds4_m5.wide_residual_max_forget;
+@@ -77874,7 +77923,8 @@ static bool m5_graph_forward_session_batch(ds4_m5_gpu_graph **graphs,
+                  ds4_gpu_m5_sqrelu_tensor(g->ffn_h, T * FE, g_ds4_m5.sqrelu_clamp) &&
+                  m5_graph_dense_mm(g->u_sh, m, l->ffn_down_shexp, g->ffn_h, T) &&
+                  m5_graph_batch_experts(g, m, l->ffn_up_exps, l->ffn_down_exps,
+-                                        T, m5_prefill_fixed_q8 != M5_Q8_EXACT_ROWS,
++                                        T, m5_prefill_fixed_q8 == M5_Q8_DEFAULT ||
++                                            m5_exact_widths[0] >= M5_PREFILL_WIDE_ROWS,
+ #ifdef __APPLE__
+                                         l->m5_up_order
+ #else
+@@ -77914,7 +77964,19 @@ static bool m5_graph_forward_session_batch(ds4_m5_gpu_graph **graphs,
+             row += widths[i];
+         }
+     }
+-    ok = ok && m5_graph_dense_mm(g->batch_logits, m, w->output, g->normed, head_rows);
++    if (ok && m5_prefill_fixed_q8 == M5_Q8_EXACT && head_rows == (uint32_t)count) {
++        /* A serial prefill projects its final row through the single-token
++         * Q8 path; replay that dispatch per member for bit-identical logits. */
++        for (uint32_t i = 0; ok && i < (uint32_t)count; i++) {
++            ds4_gpu_tensor *rx = ds4_gpu_tensor_view(g->normed, (uint64_t)i * E * sizeof(float), (uint64_t)E * sizeof(float));
++            ds4_gpu_tensor *ro = ds4_gpu_tensor_view(g->batch_logits, (uint64_t)i * V * sizeof(float), (uint64_t)V * sizeof(float));
++            ok = rx && ro && m5_graph_dense_mm_rows(ro, m, w->output, rx, 1);
++            if (rx) ds4_gpu_tensor_free(rx);
++            if (ro) ds4_gpu_tensor_free(ro);
++        }
++    } else {
++        ok = ok && m5_graph_dense_mm(g->batch_logits, m, w->output, g->normed, head_rows);
++    }
+     if (!ds4_gpu_end_commands()) ok = false;
+     if (!ok || !ds4_gpu_tensor_read(g->batch_logits, 0, logits_out,
+                                    (uint64_t)head_rows * V * sizeof(float))) return false;
+@@ -87256,9 +87318,9 @@ static int ds4_session_sync_internal(ds4_session *s, const ds4_tokens *prompt, c
+ #ifdef __APPLE__
+             if (!e->tp.active && !e->ssd_streaming && !s->sync_image_count &&
+                 !getenv("DS4_M5_CALIBRATE_DIR") && m5_prefill_fixed_requested()) {
+-                const uint32_t tile = ds4_gpu_m5_prefill_nax_tile();
+-                if (tile && step < M5_PREFILL_WIDE_ROWS) m5_prefill_fixed_q8 = M5_Q8_EXACT_ROWS;
+-                else if (tile && m5_prefill_tile_fits(step, cap, tile)) m5_prefill_fixed_q8 = M5_Q8_TILED;
++                m5_prefill_fixed_q8 = M5_Q8_EXACT;
++                m5_exact_widths[0] = step;
++                m5_exact_n = 1;
+             }
+ #endif
+             const bool ok = m5_graph_forward_tokens(&s->m5_graph, &e->model, &e->weights,
+@@ -97056,15 +97118,12 @@ int ds4_sessions_prefill_mistral_batch(ds4_prefill_item *items, int count,
+     const bool fixed_q8 = m5_prefill_fixed_requested();
+     const bool wide = widths[0] >= M5_PREFILL_WIDE_ROWS;
+     if (fixed_q8) {
+-        /* Different arithmetic policies cannot share the same projection.
+-         * Let the caller use scalar sync, without touching any checkpoint. */
+-        const uint32_t tile = ds4_gpu_m5_prefill_nax_tile();
+-        if (!tile || (wide && !m5_prefill_tile_fits(total, graphs[0]->cap_tokens, tile)))
+-            return DS4_PREFILL_BATCH_UNSUPPORTED;
++        /* A mixed wide/short pack would give one member a serial chunk the
++         * other never had, so its arithmetic could not match. Let the caller
++         * use scalar sync, without touching any checkpoint. */
+         for (int i = 0; i < count; i++) {
+             const uint32_t cap = graphs[i]->cap_tokens;
+             if ((widths[i] >= M5_PREFILL_WIDE_ROWS) != wide ||
+-                (wide && !m5_prefill_tile_fits(widths[i], cap, tile)) ||
+                 widths[i] > cap - starts[i] % cap) return DS4_PREFILL_BATCH_UNSUPPORTED;
+         }
+     }
+@@ -97087,7 +97146,13 @@ int ds4_sessions_prefill_mistral_batch(ds4_prefill_item *items, int count,
+         memcpy(tokens + row, items[i].prompt->v + starts[i], (size_t)widths[i] * sizeof(*tokens));
+         row += widths[i];
+     }
+-    m5_prefill_fixed_q8 = !fixed_q8 ? M5_Q8_DEFAULT : (wide ? M5_Q8_TILED : M5_Q8_EXACT_ROWS);
++    if (fixed_q8) {
++        m5_prefill_fixed_q8 = M5_Q8_EXACT;
++        for (int i = 0; i < count; i++) m5_exact_widths[i] = widths[i];
++        m5_exact_n = count;
++    } else {
++        m5_prefill_fixed_q8 = M5_Q8_DEFAULT;
++    }
+     bool ok = m5_graph_forward_session_batch(graphs, tokens, widths, count,
+                                               &e->model, &e->weights, logits, true);
+     m5_prefill_fixed_q8 = M5_Q8_DEFAULT;
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index 1186d77ae48aa505968881bf23cb60d5d7de99b9..9f1db7636ffd80fd846a818cd0021a5a907ea68d 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -4085,9 +4085,7 @@ int ds4_gpu_m5_dense_gemv_tensor(
+ /* M5 TensorOps padded decode tile; returns zero for unsupported shapes. */
+ int ds4_gpu_m5_matmul_q8_0_padded_tensor(ds4_gpu_tensor *out, const void *model_map, uint64_t model_size,
+         uint64_t weight_offset, uint64_t in_dim, uint64_t out_dim, const ds4_gpu_tensor *x, uint64_t n_tok);
+-int ds4_gpu_m5_matmul_q8_0_fixed_tensor(ds4_gpu_tensor *out, const void *model_map, uint64_t model_size,
+-        uint64_t weight_offset, uint64_t in_dim, uint64_t out_dim, const ds4_gpu_tensor *x, uint32_t n_rows);
+-uint32_t ds4_gpu_m5_prefill_nax_tile(void);
++
+ /* Mistral 5 prefill: F32 weights times n_tok > 8 rows, bit-identical per row
+  * to ds4_gpu_matmul_f32_tensor. Returns 0 when the shape does not fit. */
+ int ds4_gpu_m5_matmul_f32_tok_tensor(ds4_gpu_tensor *out, const void *model_map, uint64_t model_size,
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 554347c2dc5fb85371b547ad204e84038f04d8ab..d96fc85bcbd7c835da4b2b1a29634e3b7682de67 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -20591,14 +20591,6 @@ int ds4_gpu_dsv4_topk_mask_tensor(
+     return ds4_gpu_dsv4_topk_mask_tensor_impl(mask, topk, n_comp, n_tokens, top_k, n_comp);
+ }
+ 
+-uint32_t ds4_gpu_m5_prefill_nax_tile(void) {
+-    if (!ds4_gpu_device_is_m5_apple_silicon()) return 0;
+-    const char *setting = getenv("DS4_M5_PREFILL_NAX_TILE");
+-    if (!setting || strcmp(setting, "128") == 0) return 128;
+-    if (strcmp(setting, "64") == 0) return 64;
+-    return strcmp(setting, "32") == 0 ? 32 : 0;
+-}
+-
+ static int ds4_gpu_matmul_q8_0_legacy_tensor(
+         ds4_gpu_tensor       *out,
+         const void             *model_map,
+@@ -20781,14 +20773,7 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
+          */
+         const bool split_nax_prefix =
+             !g_quality_mode && n_tok >= 192u && (n_tok % 32u) != 0u;
+-        const uint64_t fixed_tile = force_tiled ? ds4_gpu_m5_prefill_nax_tile() : 0;
+-        const uint64_t padded_rows = fixed_tile ? (n_tok + fixed_tile - 1u) & ~(fixed_tile - 1u) : 0;
+-        /* Extra activation/output rows are scratch, as in the padded decode
+-         * tile. Do not dispatch this shape through an unpadded view. */
+-        const bool fixed_nax = fixed_tile && n_tok >= 64u && padded_rows <= INT32_MAX && in_dim && out_dim &&
+-            ds4_gpu_tensor_bytes(x) / sizeof(float) / in_dim >= padded_rows &&
+-            ds4_gpu_tensor_bytes(out) / sizeof(float) / out_dim >= padded_rows;
+-        const uint64_t nax_rows = fixed_nax ? padded_rows : force_tiled ? 0 :
++        const uint64_t nax_rows = force_tiled ? 0 :
+             (n_tok % 32u) == 0u ? n_tok :
+             (split_nax_prefix ? n_tok - (n_tok % 32u) : 0u);
+         uint64_t generic_row0 = 0u;
+@@ -20798,9 +20783,7 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
+             (in_dim % 64u) == 0 &&
+             (out_dim % 64u) == 0) {
+             uint64_t nax_tile_n = 32u;
+-            if (fixed_nax) {
+-                nax_tile_n = fixed_tile;
+-            } else if ((nax_rows % 128u) == 0) {
++            if ((nax_rows % 128u) == 0) {
+                 nax_tile_n = 128u;
+             } else if ((nax_rows % 64u) == 0) {
+                 nax_tile_n = 64u;
+@@ -20829,7 +20812,7 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
+                      threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+                 ds4_gpu_end_compute_encoder(cb, enc);
+ 
+-                if (nax_rows >= n_tok) {
++                if (nax_rows == n_tok) {
+                     if (!ds4_gpu_finish_command_buffer(cb, owned, "Q8_0 NAX tensor matmul")) {
+                         return 0;
+                     }
+@@ -20841,16 +20824,6 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
+             if (!pipeline) ds4_gpu_warn_mpp_fallback();
+         }
+ 
+-        if (fixed_tile && n_tok >= 64u && !g_quality_mode) {
+-            static bool warned = false;
+-            if (!warned) {
+-                fprintf(stderr, "ds4: fixed Q8 prefill used the generic tiled fallback "
+-                        "(%llu tokens, %llu x %llu projection, %llu-row TensorOps tile)\n",
+-                        (unsigned long long)n_tok, (unsigned long long)in_dim,
+-                        (unsigned long long)out_dim, (unsigned long long)fixed_tile);
+-                warned = true;
+-            }
+-        }
+         const bool bc_inp = (in_dim % 32u) != 0;
+         const bool bc_out = force_tiled ||
+             (out_dim % 64u) != 0 || (generic_rows % 32u) != 0;
+@@ -21070,13 +21043,6 @@ int ds4_gpu_qwen4_matmul_q8_0_tensor(
+         (g_ssd_streaming_mode && n_tok >= 8192u && ds4_gpu_qwen4_legacy_tuning()), true, 0, NULL);
+ }
+ 
+-int ds4_gpu_m5_matmul_q8_0_fixed_tensor(ds4_gpu_tensor *out, const void *model_map, uint64_t model_size,
+-        uint64_t weight_offset, uint64_t in_dim, uint64_t out_dim, const ds4_gpu_tensor *x, uint32_t n_rows) {
+-    if (!n_rows) return 0;
+-    return ds4_gpu_matmul_q8_0_legacy_tensor(out, model_map, model_size, weight_offset,
+-            in_dim, out_dim, x, n_rows, false, false, false, 0, NULL, true);
+-}
+-
+ /* The M5 direct RHS tile needs 32 input rows. Resident Mistral decode
+  * scratch usually has enough capacity for a full tile even for 12/24 live
+  * rows. Each output row is independent, and padded rows are never consumed.
+diff --git a/ds4_server.c b/ds4_server.c
+index 36ca73dc097e029cb01e8d98823a7590e621cdd8..532cf6ea04b7b85c2a6d83af129e36e948d49b0b 100644
+--- a/ds4_server.c
++++ b/ds4_server.c
+@@ -14582,10 +14582,15 @@ static int server_mistral_prefill_batch_budget(int scheduler_budget, int slot_ca
+     return scheduler_budget;
+ }
+ 
++/* Native packing is safe for growth prefills (frontier > 0) as well as initial
++ * ones: m5_graph_forward_session_batch already handles per-member positions,
++ * and batching keeps co-resident sessions lockstep so their first decode is a
++ * shared batched step rather than a per-worker scalar step that lets one
++ * session run ahead and desynchronize the MTP decode trajectory. */
+ static bool server_mistral_prefill_initial_candidate(const server *s,
+         int frontier, int prompt_len) {
+-    return s && s->mistral5_native_prefill && frontier == 0 &&
+-           prompt_len > 0 && prompt_len <= SERVER_MISTRAL_PREFILL_SHORT_MAX;
++    (void)frontier;
++    return s && s->mistral5_native_prefill && prompt_len > 0;
+ }
+ 
+ /* One bounded turn. Return UNSUPPORTED before registering when scalar sync
+@@ -14781,7 +14786,11 @@ static int server_session_sync(server *s, server_slot *slot,
+     int common = ds4_session_common_prefix(slot->session, prompt);
+     int done = common == live && prompt->len >= live ? live : 0;
+     bool called = false;
+-    const bool long_scalar = server_mistral_prefill_long_scalar(s, prompt->len - done);
++    /* Growth prefills (done > 0) stay on the batched path so co-resident
++     * sessions advance in lockstep; only fresh long prompts use the scalar
++     * path. */
++    const bool long_scalar = done == 0 &&
++            server_mistral_prefill_long_scalar(s, prompt->len - done);
+ 
+     while (!g_stop_requested && !slot_job_cancelled(slot) &&
+            (!called || done < prompt->len)) {
+diff --git a/tests/ds4_test.c b/tests/ds4_test.c
+index 69d1cc390e8cb2522fe5639b9b5f8e901836196f..5e47746ddef0676d785c059c4727179609edfe55 100644
+--- a/tests/ds4_test.c
++++ b/tests/ds4_test.c
+@@ -633,10 +633,74 @@ static void test_m5_prefill_logits(ds4_session *live, ds4_session *reference,
+         if (diff > worst) worst = diff;
+     }
+     fprintf(stderr, "Mistral 5 packed prefill logits pos=%d max_diff=%.6g\n", ds4_session_pos(live), worst);
+-    TEST_ASSERT(worst < (quality ? 1e-4f : 2e-3f));
++    /* Exact-schedule prefill replays the serial dispatch per member, so the
++     * logits must be bit-identical, not merely close. */
++    const char *fixed_rows = getenv("DS4_M5_Q8_FIXED_ROWS");
++    if (fixed_rows && !strcmp(fixed_rows, "1")) TEST_ASSERT(worst == 0.0f);
++    else TEST_ASSERT(worst < (quality ? 1e-4f : 2e-3f));
+     TEST_ASSERT(ds4_session_argmax(live) == ds4_session_argmax(reference));
+ }
+ 
++/* Advance packed members to the given prompt lengths with the server's
++ * lockstep budget: at most 4096 combined rows per batch call, split evenly.
++ * A prompt no longer than the session position rebuilds from zero, matching
++ * the batch entry's extend test. Short prompts keep the single-call shape. */
++static int test_m5_chunked_batch_prefill(ds4_session **live, const ds4_tokens *prompts,
++                                         int count, char *err, size_t errlen) {
++    const int budget = 4096;
++    for (;;) {
++        int remaining[2], rows[2];
++        int pos[2];
++        bool all = true;
++        for (int i = 0; i < count; i++) {
++            pos[i] = ds4_session_pos(live[i]);
++            remaining[i] = prompts[i].len < pos[i] ? prompts[i].len : prompts[i].len - pos[i];
++            if (remaining[i] > budget) all = false;
++        }
++        bool done = true;
++        for (int i = 0; i < count; i++) done = done && remaining[i] == 0;
++        if (done) return 0;
++        int fit = 0;
++        if (all) {
++            int available = budget;
++            while (fit < count && remaining[fit] <= available) {
++                available -= remaining[fit];
++                fit++;
++            }
++        }
++        if (fit < 2) {
++            int available = budget;
++            for (int i = 0; i < count; i++) {
++                int width = available / (count - i);
++                rows[i] = width < remaining[i] ? width : remaining[i];
++                available -= rows[i];
++            }
++        } else {
++            for (int i = 0; i < count; i++) rows[i] = i < fit ? remaining[i] : 0;
++        }
++        ds4_tokens prefixes[2];
++        ds4_prefill_item items[2];
++        int n = 0, lone = -1;
++        for (int i = 0; i < count; i++) {
++            if (!rows[i]) continue;
++            prefixes[n] = prompts[i];
++            prefixes[n].len = prompts[i].len < pos[i] ? rows[i] : pos[i] + rows[i];
++            items[n] = (ds4_prefill_item){live[i], &prefixes[n]};
++            if (n == 0) lone = i;
++            n++;
++        }
++        int ret;
++        if (n < 2) {
++            /* A lone trailing member cannot ride the native batch. */
++            TEST_ASSERT(n == 1);
++            ret = ds4_session_sync(live[lone], &prefixes[0], err, errlen);
++        } else {
++            ret = ds4_sessions_prefill_mistral_batch(items, n, err, errlen);
++        }
++        if (ret) return ret;
++    }
++}
++
+ typedef struct {
+     ds4_session *session;
+     ds4_session_payload_file payload;
+@@ -756,11 +820,13 @@ static void test_m5_prefill_cancel_progress(void *ud, const char *event, int cur
+ static bool test_m5_prefill_cancelled(void *ud) { return *(bool *)ud; }
+ 
+ static int test_m5_native_prefill(const char *path, bool quality) {
+-    enum { MAX_CAP = 4096, MEMBERS = 2 };
++    enum { MAX_CAP = 4096, MEMBERS = 2, MAX_WIDE_CTX = 32768 };
+     const bool wide = getenv("DS4_TEST_M5_WIDE_PREFILL") != NULL;
+-    const bool pad_guard = getenv("DS4_TEST_M5_PREFILL_PAD_GUARD") != NULL;
+-    const int ctx = pad_guard ? 160 : wide ? MAX_CAP : 128;
+-    const int cap = pad_guard ? 160 : wide ? MAX_CAP : 64;
++    const char *ctx_env = getenv("DS4_TEST_M5_WIDE_CTX");
++    const int wide_ctx = wide && ctx_env && atoi(ctx_env) > MAX_CAP ?
++        (atoi(ctx_env) > MAX_WIDE_CTX ? MAX_WIDE_CTX : atoi(ctx_env)) : MAX_CAP;
++    const int ctx = wide ? wide_ctx : 128;
++    const int cap = wide ? MAX_CAP : 64;
+     ds4_engine_options opt = {.model_path = path, .backend = DS4_BACKEND_METAL,
+         .context_size = ctx, .prefill_chunk = cap, .quality = quality, .glm_mtp = true};
+     ds4_engine *e = NULL;
+@@ -768,7 +834,7 @@ static int test_m5_native_prefill(const char *path, bool quality) {
+     float *scratch = NULL;
+     bool cancel = false;
+     char err[256] = {0};
+-    int ids[MEMBERS][MAX_CAP];
++    int (*ids)[MAX_WIDE_CTX] = NULL;
+     ds4_tokens prompts[MEMBERS];
+     ds4_prefill_item items[MEMBERS];
+     uint64_t rng[MEMBERS] = {1, 2};
+@@ -781,26 +847,23 @@ static int test_m5_native_prefill(const char *path, bool quality) {
+     scratch = malloc((size_t)2 * vocab * sizeof(*scratch));
+     TEST_ASSERT(scratch != NULL);
+     if (!scratch) goto done;
++    ids = malloc((size_t)MEMBERS * MAX_WIDE_CTX * sizeof(*ids[0]));
++    TEST_ASSERT(ids != NULL);
++    if (!ids) goto done;
+     for (int i = 0; i < MEMBERS; i++) {
+         TEST_ASSERT(ds4_session_create(&live[i], e, ctx) == 0);
+         TEST_ASSERT(ds4_session_create(&reference[i], e, ctx) == 0);
+         if (!live[i] || !reference[i]) goto done;
+-        for (int j = 0; j < cap; j++) ids[i][j] = 65 + (i * 19 + j * 11) % 91;
+-        prompts[i] = (ds4_tokens){.v = ids[i], .len = (wide ? 1000 : 0) + (i ? 29 : 17), .cap = cap};
++        for (int j = 0; j < ctx; j++) ids[i][j] = 65 + (i * 19 + j * 11) % 91;
++        const char *fixed_len = getenv("DS4_TEST_M5_WIDE_LEN");
++        prompts[i] = (ds4_tokens){.v = ids[i], .len = fixed_len && *fixed_len ?
++            atoi(fixed_len) : (wide ? 1000 : 0) + (i ? 29 : 17), .cap = (uint32_t)ctx};
+         items[i] = (ds4_prefill_item){live[i], &prompts[i]};
+     }
+-    if (pad_guard) {
+-        /* Each member fits a 128-row tile; the 130-row pack does not fit
+-         * after rounding up. Reject before mutating either session. */
+-        prompts[0].len = prompts[1].len = 65;
+-        TEST_ASSERT(ds4_sessions_prefill_mistral_batch(items, MEMBERS, err, sizeof(err)) ==
+-                    DS4_PREFILL_BATCH_UNSUPPORTED);
+-        for (int i = 0; i < MEMBERS; i++) TEST_ASSERT(ds4_session_pos(live[i]) == 0);
+-        goto done;
+-    }
+     const char *batch_mode = getenv("DS4_M5_PREFILL_BATCH_MODE");
+-    const char *fixed_rows = getenv("DS4_M5_Q8_FIXED_ROWS");
+-    if (wide && fixed_rows && !strcmp(fixed_rows, "1") && batch_mode && !strcmp(batch_mode, "packed")) {
++    if (wide && getenv("DS4_M5_Q8_FIXED_ROWS") &&
++        !strcmp(getenv("DS4_M5_Q8_FIXED_ROWS"), "1") &&
++        batch_mode && !strcmp(batch_mode, "packed")) {
+         ds4_tokens short_prompt = prompts[0];
+         short_prompt.len = 17;
+         ds4_prefill_item mixed[MEMBERS] = {{live[0], &short_prompt}, items[1]};
+@@ -817,7 +880,7 @@ static int test_m5_native_prefill(const char *path, bool quality) {
+         }
+         for (int i = 0; i < MEMBERS; i++)
+             TEST_ASSERT(ds4_session_sync(reference[i], &prompts[i], err, sizeof(err)) == 0);
+-        TEST_ASSERT(ds4_sessions_prefill_mistral_batch(items, MEMBERS, err, sizeof(err)) == 0);
++        TEST_ASSERT(test_m5_chunked_batch_prefill(live, prompts, MEMBERS, err, sizeof(err)) == 0);
+         if (test_failures) goto done;
+         for (int i = 0; i < MEMBERS; i++) test_m5_prefill_logits(live[i], reference[i], scratch, vocab, quality);
+     }
+@@ -835,15 +898,15 @@ static int test_m5_native_prefill(const char *path, bool quality) {
+      * a different Metal batch width can change logits without any cancellation. */
+     for (int i = 0; i < MEMBERS; i++)
+         TEST_ASSERT(ds4_session_sync(reference[i], &prompts[i], err, sizeof(err)) == 0);
+-    TEST_ASSERT(ds4_sessions_prefill_mistral_batch(items, MEMBERS, err, sizeof(err)) == 0);
++    TEST_ASSERT(test_m5_chunked_batch_prefill(live, prompts, MEMBERS, err, sizeof(err)) == 0);
+     TEST_ASSERT(cancel);
+     prompts[0].len++;
+     prompts[1].len++;
+-    TEST_ASSERT(ds4_sessions_prefill_mistral_batch(items, MEMBERS, err, sizeof(err)) == DS4_SESSION_SYNC_INTERRUPTED);
++    TEST_ASSERT(test_m5_chunked_batch_prefill(live, prompts, MEMBERS, err, sizeof(err)) == DS4_SESSION_SYNC_INTERRUPTED);
+     for (int i = 0; i < MEMBERS; i++) TEST_ASSERT(ds4_session_pos(live[i]) == prompts[i].len - 1);
+     ds4_session_set_progress(live[0], NULL, NULL);
+     ds4_session_set_cancel(live[0], NULL, NULL);
+-    TEST_ASSERT(ds4_sessions_prefill_mistral_batch(items, MEMBERS, err, sizeof(err)) == 0);
++    TEST_ASSERT(test_m5_chunked_batch_prefill(live, prompts, MEMBERS, err, sizeof(err)) == 0);
+     for (int i = 0; i < MEMBERS; i++) {
+         TEST_ASSERT(ds4_session_sync(reference[i], &prompts[i], err, sizeof(err)) == 0);
+         test_m5_prefill_logits(live[i], reference[i], scratch, vocab, quality);
+@@ -854,7 +917,7 @@ static int test_m5_native_prefill(const char *path, bool quality) {
+     ids[0][0] = 63;
+     prompts[0].len = 11;
+     prompts[1].len++;
+-    TEST_ASSERT(ds4_sessions_prefill_mistral_batch(items, MEMBERS, err, sizeof(err)) == 0);
++    TEST_ASSERT(test_m5_chunked_batch_prefill(live, prompts, MEMBERS, err, sizeof(err)) == 0);
+     for (int i = 0; i < MEMBERS; i++) {
+         TEST_ASSERT(ds4_session_sync(reference[i], &prompts[i], err, sizeof(err)) == 0);
+         test_m5_prefill_logits(live[i], reference[i], scratch, vocab, quality);
+@@ -887,6 +950,178 @@ done:
+         ds4_session_free(reference[i]);
+     }
+     free(scratch);
++    free(ids);
++    ds4_engine_close(e);
++    return test_failures != 0;
++}
++
++/* Batched MTP decode must not depend on which session occupies which batch
++ * slot. All four sessions share one prompt and one serial prefill, so any
++ * per-member difference between the two batch orderings is a layout effect. */
++static int test_m5_decode_order(const char *path) {
++    enum { MEMBERS = 4, CTX = 4096, PLEN = 3000 };
++    ds4_engine_options opt = {.model_path = path, .backend = DS4_BACKEND_METAL,
++        .context_size = CTX, .prefill_chunk = CTX, .quality = false, .glm_mtp = true};
++    ds4_engine *e = NULL;
++    ds4_session *s[MEMBERS] = {0};
++    float *scratch = NULL;
++    char err[256] = {0};
++    int ids[CTX];
++    ds4_tokens prompts[MEMBERS];
++    TEST_ASSERT(ds4_engine_open(&e, &opt) == 0);
++    if (!e) goto done;
++    int vocab = ds4_engine_vocab_size(e);
++    scratch = malloc((size_t)2 * vocab * sizeof(*scratch));
++    TEST_ASSERT(scratch != NULL);
++    if (!scratch) goto done;
++    for (int j = 0; j < CTX; j++) ids[j] = 65 + j % 91;
++    for (int i = 0; i < MEMBERS; i++) {
++        TEST_ASSERT(ds4_session_create(&s[i], e, CTX) == 0);
++        if (!s[i]) goto done;
++        prompts[i] = (ds4_tokens){.v = ids, .len = PLEN, .cap = CTX};
++        TEST_ASSERT(ds4_session_sync(s[i], &prompts[i], err, sizeof(err)) == 0);
++    }
++    uint64_t rng[MEMBERS] = {1, 2, 3, 4};
++    ds4_batch_sampling sampling[MEMBERS];
++    for (int i = 0; i < MEMBERS; i++)
++        sampling[i] = (ds4_batch_sampling){.max_tokens = 2, .rng = &rng[i]};
++    const int token = ds4_session_argmax(s[0]);
++    ds4_decode_item a[2], b[2];
++    int accepted[2][2] = {{0}}, expected[2][2] = {{0}};
++    int n[2] = {0}, m[2] = {0};
++    a[0] = (ds4_decode_item){s[0], token};
++    a[1] = (ds4_decode_item){s[1], token};
++    b[0] = (ds4_decode_item){s[3], token};
++    b[1] = (ds4_decode_item){s[2], token};
++    TEST_ASSERT(ds4_sessions_eval_mistral_batch(a, 2, sampling, accepted, n, err, sizeof(err)) == 0);
++    TEST_ASSERT(ds4_sessions_eval_mistral_batch(b, 2, sampling, expected, m, err, sizeof(err)) == 0);
++    for (int i = 0; i < 2 && !test_failures; i++) {
++        const int live = i == 0 ? 0 : 1;
++        const int ref = i == 0 ? 3 : 2;
++        TEST_ASSERT(n[i] == m[i] && n[i] >= 1 && n[i] <= 2);
++        TEST_ASSERT(!memcmp(accepted[i], expected[i], (size_t)n[i] * sizeof(int)));
++        TEST_ASSERT(ds4_session_copy_logits(s[live], scratch, vocab) == vocab);
++        TEST_ASSERT(ds4_session_copy_logits(s[ref], scratch + vocab, vocab) == vocab);
++        float worst = 0.0f;
++        for (int j = 0; j < vocab; j++) {
++            float d = fabsf(scratch[j] - scratch[vocab + j]);
++            TEST_ASSERT(isfinite(d));
++            if (d > worst) worst = d;
++        }
++        fprintf(stderr, "Mistral 5 decode order member=%d accepted=%d worst=%.6g\n",
++                i, n[i], worst);
++        TEST_ASSERT(worst == 0.0f);
++    }
++done:
++    if (test_failures) fprintf(stderr, "Mistral 5 decode order: %s\n", err);
++    for (int i = 0; i < MEMBERS; i++) ds4_session_free(s[i]);
++    free(scratch);
++    ds4_engine_close(e);
++    return test_failures != 0;
++}
++
++/* The server's serial trial decodes the 1024-phase token scalar (count=1)
++ * while the packed trial decodes it batched (count=2). The prefill is
++ * bit-exact under M5_Q8_EXACT, so any residual divergence must come from the
++ * decode step itself: a batched T=2 Q8 schedule is not the same arithmetic as
++ * two scalar T=1 schedules. This fixture reproduces that exact comparison:
++ * packed EXACT prefill + batched decode vs scalar prefill + scalar decode. */
++static int test_m5_decode_batch_vs_scalar(const char *path) {
++    enum { MEMBERS = 2, MAX_WIDE_CTX = 32768 };
++    const char *ctx_env = getenv("DS4_TEST_M5_WIDE_CTX");
++    const int ctx = ctx_env && atoi(ctx_env) > 0 ? atoi(ctx_env) : 4096;
++    const int cap = 4096;
++    ds4_engine_options opt = {.model_path = path, .backend = DS4_BACKEND_METAL,
++        .context_size = ctx, .prefill_chunk = cap, .quality = false, .glm_mtp = true};
++    ds4_engine *e = NULL;
++    ds4_session *live[MEMBERS] = {0}, *ref[MEMBERS] = {0};
++    float *scratch = NULL;
++    char err[256] = {0};
++    int (*ids)[MAX_WIDE_CTX] = NULL;
++    ds4_tokens prompts[MEMBERS];
++    uint64_t rng[4] = {1, 2, 3, 4};
++    ds4_batch_sampling sampling[4] = {
++        {.max_tokens = 2, .rng = &rng[0]}, {.max_tokens = 2, .rng = &rng[1]},
++        {.max_tokens = 2, .rng = &rng[2]}, {.max_tokens = 2, .rng = &rng[3]},
++    };
++    TEST_ASSERT(ds4_engine_open(&e, &opt) == 0);
++    if (!e) goto done;
++    int vocab = ds4_engine_vocab_size(e);
++    scratch = malloc((size_t)2 * vocab * sizeof(*scratch));
++    TEST_ASSERT(scratch != NULL);
++    if (!scratch) goto done;
++    ids = malloc((size_t)MEMBERS * MAX_WIDE_CTX * sizeof(*ids[0]));
++    TEST_ASSERT(ids != NULL);
++    if (!ids) goto done;
++    for (int i = 0; i < MEMBERS; i++) {
++        TEST_ASSERT(ds4_session_create(&live[i], e, ctx) == 0);
++        TEST_ASSERT(ds4_session_create(&ref[i], e, ctx) == 0);
++        if (!live[i] || !ref[i]) goto done;
++        for (int j = 0; j < ctx; j++) ids[i][j] = 65 + (i * 19 + j * 11) % 91;
++        const char *fixed_len = getenv("DS4_TEST_M5_WIDE_LEN");
++        prompts[i] = (ds4_tokens){.v = ids[i], .len = fixed_len && *fixed_len ?
++            atoi(fixed_len) : 1400, .cap = (uint32_t)ctx};
++    }
++    /* Packed EXACT prefill on live[], scalar prefill on ref[]. Both are
++     * bit-exact against the scalar reference under M5_Q8_EXACT. */
++    ds4_prefill_item items[MEMBERS];
++    for (int i = 0; i < MEMBERS; i++) items[i] = (ds4_prefill_item){live[i], &prompts[i]};
++    TEST_ASSERT(ds4_sessions_prefill_mistral_batch(items, MEMBERS, err, sizeof(err)) == 0);
++    for (int i = 0; i < MEMBERS; i++)
++        TEST_ASSERT(ds4_session_sync(ref[i], &prompts[i], err, sizeof(err)) == 0);
++    /* Prefill states must be identical before the decode comparison. */
++    for (int i = 0; i < MEMBERS; i++) {
++        TEST_ASSERT(ds4_session_copy_logits(live[i], scratch, vocab) == vocab);
++        TEST_ASSERT(ds4_session_copy_logits(ref[i], scratch + vocab, vocab) == vocab);
++        float worst = 0.0f;
++        for (int j = 0; j < vocab; j++) {
++            float d = fabsf(scratch[j] - scratch[vocab + j]);
++            if (d > worst) worst = d;
++        }
++        fprintf(stderr, "Mistral 5 decode batch-vs-scalar prefill member=%d worst=%.6g\n",
++                i, worst);
++        TEST_ASSERT(worst == 0.0f);
++    }
++    /* Batched decode (count=2) on live[], scalar decode (count=1) on ref[]. */
++    int token[MEMBERS];
++    for (int i = 0; i < MEMBERS; i++) token[i] = ds4_session_argmax(ref[i]);
++    ds4_decode_item a[MEMBERS], b[MEMBERS];
++    int accepted[MEMBERS][2] = {{0}}, expected[MEMBERS][2] = {{0}};
++    int n[MEMBERS] = {0}, m[MEMBERS] = {0};
++    for (int i = 0; i < MEMBERS; i++) {
++        a[i] = (ds4_decode_item){live[i], token[i]};
++        b[i] = (ds4_decode_item){ref[i], token[i]};
++    }
++    TEST_ASSERT(ds4_sessions_eval_mistral_batch(a, MEMBERS, sampling, accepted, n, err, sizeof(err)) == 0);
++    for (int i = 0; i < MEMBERS; i++)
++        TEST_ASSERT(ds4_sessions_eval_mistral_batch(&b[i], 1, &sampling[i + 2],
++                    expected + i, m + i, err, sizeof(err)) == 0);
++    /* The batched T=2 decode is intentionally NOT bit-exact with the scalar
++     * T=1 decode at the engine level (a different Q8 schedule). This is the
++     * behavior the server works around by forcing the first decode after a
++     * packed EXACT prefill to run scalar. Report the gap; do not assert it.
++     * The prefill bit-exactness above is the M5_Q8_EXACT guarantee. */
++    for (int i = 0; i < MEMBERS && !test_failures; i++) {
++        TEST_ASSERT(n[i] >= 1 && n[i] <= 2 && m[i] >= 1 && m[i] <= 2);
++        TEST_ASSERT(ds4_session_copy_logits(live[i], scratch, vocab) == vocab);
++        TEST_ASSERT(ds4_session_copy_logits(ref[i], scratch + vocab, vocab) == vocab);
++        float worst = 0.0f;
++        for (int j = 0; j < vocab; j++) {
++            float d = fabsf(scratch[j] - scratch[vocab + j]);
++            TEST_ASSERT(isfinite(d));
++            if (d > worst) worst = d;
++        }
++        fprintf(stderr, "Mistral 5 decode batch-vs-scalar member=%d batch_acc=%d scalar_acc=%d worst=%.6g (expected nonzero; server forces scalar first decode)\n",
++                i, n[i], m[i], worst);
++    }
++done:
++    if (test_failures) fprintf(stderr, "Mistral 5 decode batch-vs-scalar: %s\n", err);
++    for (int i = 0; i < MEMBERS; i++) {
++        ds4_session_free(live[i]);
++        ds4_session_free(ref[i]);
++    }
++    free(scratch);
++    free(ids);
+     ds4_engine_close(e);
+     return test_failures != 0;
+ }
+@@ -8395,6 +8630,9 @@ int main(int argc, char **argv) {
+     if (argc == 3 && !strcmp(argv[1], "--mistral5-kv-growth-quality")) return test_m5_kv_growth(argv[2], true);
+     if (argc == 3 && !strcmp(argv[1], "--mistral5-native-prefill")) return test_m5_native_prefill(argv[2], false);
+     if (argc == 3 && !strcmp(argv[1], "--mistral5-native-prefill-quality")) return test_m5_native_prefill(argv[2], true);
++    if (argc == 3 && !strcmp(argv[1], "--mistral5-decode-order")) return test_m5_decode_order(argv[2]);
++    if (argc == 3 && !strcmp(argv[1], "--mistral5-decode-batch-vs-scalar"))
++        return test_m5_decode_batch_vs_scalar(argv[2]);
+ #endif
+     bool run_all = argc == 1;
+     bool selected[sizeof(test_entries) / sizeof(test_entries[0])] = {0};

@@ -1,0 +1,157 @@
+diff --git a/ds4.c b/ds4.c
+index dbb598f119922ca93a8f8249c07864bb8033c3dd..903e7e08ef21a9617689e2a235274506a26a4dd0 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -75840,6 +75840,15 @@ typedef enum { M5_Q8_DEFAULT, M5_Q8_EXACT_ROWS, M5_Q8_TILED } m5_prefill_q8_mode
+ static __thread m5_prefill_q8_mode m5_prefill_fixed_q8;
+ #define M5_PREFILL_WIDE_ROWS 64u
+ #ifdef __APPLE__
++static bool m5_prefill_fixed_requested(void) {
++    const char *setting = getenv("DS4_M5_Q8_FIXED_ROWS");
++    return setting && strcmp(setting, "1") == 0;
++}
++
++static bool m5_prefill_tile_fits(uint32_t rows, uint32_t cap, uint32_t tile) {
++    return (cap / tile) * tile >= rows;
++}
++
+ static bool m5_prefill_grouped_allowed(void) {
+     const char *setting = getenv("DS4_M5_BATCH_GROUPED_MOE");
+     return !setting || strcmp(setting, "0") != 0;
+@@ -87245,8 +87254,12 @@ static int ds4_session_sync_internal(ds4_session *s, const ds4_tokens *prompt, c
+             const bool head = last || checkpoint;
+             s->m5_argmax_valid = false;
+ #ifdef __APPLE__
+-            if (!e->tp.active && !e->ssd_streaming && getenv("DS4_M5_Q8_FIXED_ROWS"))
+-                m5_prefill_fixed_q8 = step >= M5_PREFILL_WIDE_ROWS ? M5_Q8_TILED : M5_Q8_EXACT_ROWS;
++            if (!e->tp.active && !e->ssd_streaming && !s->sync_image_count &&
++                !getenv("DS4_M5_CALIBRATE_DIR") && m5_prefill_fixed_requested()) {
++                const uint32_t tile = ds4_gpu_m5_prefill_nax_tile();
++                if (tile && step < M5_PREFILL_WIDE_ROWS) m5_prefill_fixed_q8 = M5_Q8_EXACT_ROWS;
++                else if (tile && m5_prefill_tile_fits(step, cap, tile)) m5_prefill_fixed_q8 = M5_Q8_TILED;
++            }
+ #endif
+             const bool ok = m5_graph_forward_tokens(&s->m5_graph, &e->model, &e->weights,
+                                                     prompt->v + i, step, false, head ? s->logits : NULL);
+@@ -97040,14 +97053,18 @@ int ds4_sessions_prefill_mistral_batch(ds4_prefill_item *items, int count,
+         }
+         return 0;
+     }
+-    const bool fixed_q8 = getenv("DS4_M5_Q8_FIXED_ROWS") != NULL;
++    const bool fixed_q8 = m5_prefill_fixed_requested();
+     const bool wide = widths[0] >= M5_PREFILL_WIDE_ROWS;
+     if (fixed_q8) {
+         /* Different arithmetic policies cannot share the same projection.
+          * Let the caller use scalar sync, without touching any checkpoint. */
++        const uint32_t tile = ds4_gpu_m5_prefill_nax_tile();
++        if (!tile || (wide && !m5_prefill_tile_fits(total, graphs[0]->cap_tokens, tile)))
++            return DS4_PREFILL_BATCH_UNSUPPORTED;
+         for (int i = 0; i < count; i++) {
+             const uint32_t cap = graphs[i]->cap_tokens;
+             if ((widths[i] >= M5_PREFILL_WIDE_ROWS) != wide ||
++                (wide && !m5_prefill_tile_fits(widths[i], cap, tile)) ||
+                 widths[i] > cap - starts[i] % cap) return DS4_PREFILL_BATCH_UNSUPPORTED;
+         }
+     }
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index 61fbb9dbf850b2bdebd0ed713c780d355dbb2bf3..1186d77ae48aa505968881bf23cb60d5d7de99b9 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -4087,6 +4087,7 @@ int ds4_gpu_m5_matmul_q8_0_padded_tensor(ds4_gpu_tensor *out, const void *model_
+         uint64_t weight_offset, uint64_t in_dim, uint64_t out_dim, const ds4_gpu_tensor *x, uint64_t n_tok);
+ int ds4_gpu_m5_matmul_q8_0_fixed_tensor(ds4_gpu_tensor *out, const void *model_map, uint64_t model_size,
+         uint64_t weight_offset, uint64_t in_dim, uint64_t out_dim, const ds4_gpu_tensor *x, uint32_t n_rows);
++uint32_t ds4_gpu_m5_prefill_nax_tile(void);
+ /* Mistral 5 prefill: F32 weights times n_tok > 8 rows, bit-identical per row
+  * to ds4_gpu_matmul_f32_tensor. Returns 0 when the shape does not fit. */
+ int ds4_gpu_m5_matmul_f32_tok_tensor(ds4_gpu_tensor *out, const void *model_map, uint64_t model_size,
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 8f5a5569f5d90c2928aa9ecfac17b279919b2807..554347c2dc5fb85371b547ad204e84038f04d8ab 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -20591,6 +20591,14 @@ int ds4_gpu_dsv4_topk_mask_tensor(
+     return ds4_gpu_dsv4_topk_mask_tensor_impl(mask, topk, n_comp, n_tokens, top_k, n_comp);
+ }
+ 
++uint32_t ds4_gpu_m5_prefill_nax_tile(void) {
++    if (!ds4_gpu_device_is_m5_apple_silicon()) return 0;
++    const char *setting = getenv("DS4_M5_PREFILL_NAX_TILE");
++    if (!setting || strcmp(setting, "128") == 0) return 128;
++    if (strcmp(setting, "64") == 0) return 64;
++    return strcmp(setting, "32") == 0 ? 32 : 0;
++}
++
+ static int ds4_gpu_matmul_q8_0_legacy_tensor(
+         ds4_gpu_tensor       *out,
+         const void             *model_map,
+@@ -20773,14 +20781,11 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
+          */
+         const bool split_nax_prefix =
+             !g_quality_mode && n_tok >= 192u && (n_tok % 32u) != 0u;
+-        const uint64_t fixed_tile = force_tiled
+-            ? ds4_gpu_env_u64("DS4_M5_PREFILL_NAX_TILE", 0, 0, 128) : 0;
+-        const bool valid_tile = fixed_tile == 32 || fixed_tile == 64 || fixed_tile == 128;
+-        const uint64_t padded_rows = valid_tile ? (n_tok + fixed_tile - 1u) & ~(fixed_tile - 1u) : 0;
++        const uint64_t fixed_tile = force_tiled ? ds4_gpu_m5_prefill_nax_tile() : 0;
++        const uint64_t padded_rows = fixed_tile ? (n_tok + fixed_tile - 1u) & ~(fixed_tile - 1u) : 0;
+         /* Extra activation/output rows are scratch, as in the padded decode
+          * tile. Do not dispatch this shape through an unpadded view. */
+-        const bool fixed_nax = valid_tile && n_tok >= 64u && padded_rows <= INT32_MAX && in_dim && out_dim &&
+-            ds4_gpu_device_is_m5_apple_silicon() &&
++        const bool fixed_nax = fixed_tile && n_tok >= 64u && padded_rows <= INT32_MAX && in_dim && out_dim &&
+             ds4_gpu_tensor_bytes(x) / sizeof(float) / in_dim >= padded_rows &&
+             ds4_gpu_tensor_bytes(out) / sizeof(float) / out_dim >= padded_rows;
+         const uint64_t nax_rows = fixed_nax ? padded_rows : force_tiled ? 0 :
+@@ -20836,6 +20841,16 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
+             if (!pipeline) ds4_gpu_warn_mpp_fallback();
+         }
+ 
++        if (fixed_tile && n_tok >= 64u && !g_quality_mode) {
++            static bool warned = false;
++            if (!warned) {
++                fprintf(stderr, "ds4: fixed Q8 prefill used the generic tiled fallback "
++                        "(%llu tokens, %llu x %llu projection, %llu-row TensorOps tile)\n",
++                        (unsigned long long)n_tok, (unsigned long long)in_dim,
++                        (unsigned long long)out_dim, (unsigned long long)fixed_tile);
++                warned = true;
++            }
++        }
+         const bool bc_inp = (in_dim % 32u) != 0;
+         const bool bc_out = force_tiled ||
+             (out_dim % 64u) != 0 || (generic_rows % 32u) != 0;
+diff --git a/tests/ds4_test.c b/tests/ds4_test.c
+index d2538fc7e8467158d768ee3f0ef0556553e884d5..69d1cc390e8cb2522fe5639b9b5f8e901836196f 100644
+--- a/tests/ds4_test.c
++++ b/tests/ds4_test.c
+@@ -758,8 +758,9 @@ static bool test_m5_prefill_cancelled(void *ud) { return *(bool *)ud; }
+ static int test_m5_native_prefill(const char *path, bool quality) {
+     enum { MAX_CAP = 4096, MEMBERS = 2 };
+     const bool wide = getenv("DS4_TEST_M5_WIDE_PREFILL") != NULL;
+-    const int ctx = wide ? MAX_CAP : 128;
+-    const int cap = wide ? MAX_CAP : 64;
++    const bool pad_guard = getenv("DS4_TEST_M5_PREFILL_PAD_GUARD") != NULL;
++    const int ctx = pad_guard ? 160 : wide ? MAX_CAP : 128;
++    const int cap = pad_guard ? 160 : wide ? MAX_CAP : 64;
+     ds4_engine_options opt = {.model_path = path, .backend = DS4_BACKEND_METAL,
+         .context_size = ctx, .prefill_chunk = cap, .quality = quality, .glm_mtp = true};
+     ds4_engine *e = NULL;
+@@ -788,8 +789,18 @@ static int test_m5_native_prefill(const char *path, bool quality) {
+         prompts[i] = (ds4_tokens){.v = ids[i], .len = (wide ? 1000 : 0) + (i ? 29 : 17), .cap = cap};
+         items[i] = (ds4_prefill_item){live[i], &prompts[i]};
+     }
++    if (pad_guard) {
++        /* Each member fits a 128-row tile; the 130-row pack does not fit
++         * after rounding up. Reject before mutating either session. */
++        prompts[0].len = prompts[1].len = 65;
++        TEST_ASSERT(ds4_sessions_prefill_mistral_batch(items, MEMBERS, err, sizeof(err)) ==
++                    DS4_PREFILL_BATCH_UNSUPPORTED);
++        for (int i = 0; i < MEMBERS; i++) TEST_ASSERT(ds4_session_pos(live[i]) == 0);
++        goto done;
++    }
+     const char *batch_mode = getenv("DS4_M5_PREFILL_BATCH_MODE");
+-    if (wide && getenv("DS4_M5_Q8_FIXED_ROWS") && batch_mode && !strcmp(batch_mode, "packed")) {
++    const char *fixed_rows = getenv("DS4_M5_Q8_FIXED_ROWS");
++    if (wide && fixed_rows && !strcmp(fixed_rows, "1") && batch_mode && !strcmp(batch_mode, "packed")) {
+         ds4_tokens short_prompt = prompts[0];
+         short_prompt.len = 17;
+         ds4_prefill_item mixed[MEMBERS] = {{live[0], &short_prompt}, items[1]};

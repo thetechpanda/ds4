@@ -243,6 +243,16 @@ long-history text identity is a requirement and
 `DS4_M5_PREFILL_BATCH_MODE=serial` when raw short-prompt prefill
 throughput matters more.
 
+## Follow-up: Nano GDP decode overlap
+
+The target profiler put 96–97% of measured target time in the trunk at
+12 and 24 rows. The opt-in gate overlap improved mean active TG by about
+1% in the 12-session workload while preserving exact logits and accepted
+tokens in the in-process fixture. The separate GDP state-overlap candidate
+groups the independent convolutions and scans; compare it against gate
+overlap alone on Edge before changing the defaults. See the
+[GDP audit entry](ACTIVE_PR_AUDIT.md#nano-gdp-decode-overlap--24-december-2026).
+
 ## Final state of the original optimization work
 
 **Complete.** Final local Edge source tree `b984cbc304d7142def1b3f14c39ea5f49bcc3c1a`, 126 pinned steps and 73 current upstream PR refs. All phase gates have evidence in [ACTIVE_PR_AUDIT.md](ACTIVE_PR_AUDIT.md), including complete first/reverse mixed and medium A/B, final clean mixed12 comparison, long-context capacity and exact disk restore, live tool/EOS and cancellation, real image migration and parity, full synthetic model/Metal/CPU/SSD/TP tests, and full maintenance replay/history verification. No further measured optimization variant justified retention after the tested alternatives; the final parser partial PR leaves broader renderer/agent semantics for separate dedicated reference/cache review. M5 Ultra performance remains unmeasured on this M5 Max. The default cache disk budget limits larger simultaneous long-context workloads, so validated capacity is 12×64K, 2×128K and 1×240K (all at 262144 configured context).
