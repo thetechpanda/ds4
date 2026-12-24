@@ -1749,3 +1749,49 @@ Fusion averaged 197.14 versus 205.23 active t/s (**−3.9%**) and lost in
 both run orders. Removed from the working tree without packaging it.
 Raw trial logs, configurations and `rejected-experiment.patch` are in
 the local `ds4-bench-moe-rms-edge` benchmark directory.
+
+### Nano Metal decode encoder trace — 24 December 2026
+
+On Edge `30f47981`, run the resident Nano Q8_0/MXFP4 12-session
+2K/64-token workload with forced MTP and gate overlap. Set
+`DS4_METAL_ENCODER_TIMELINE` to a fresh output file and
+`DS4_M5_SESSION_BATCH_LOG=1` to identify exact batch widths. Twelve
+requests finished without errors. The trace contains 35 complete target
+command buffers with 24 live rows. Medians per target buffer:
+
+| GPU encoder group | Time |
+| --- | ---: |
+| All timed encoders | 72.88 ms |
+| Q8 matmul, including the vocabulary projection | 30.54 ms |
+| Routed MXFP4 expert up + down | 28.32 ms |
+| GDP scan | 2.86 ms |
+| GDP QKV convolution | 1.58 ms |
+| Routed sum + RMSNorm, separate encoders | 0.30 ms |
+
+Q8 matmuls and routed MXFP4 account for a median 80.9% of time
+inside these encoders. The biggest routed grids are 512×240 and
+96×240 threadgroups (expert up and down respectively), at four
+SIMDgroups per threadgroup. The trace adds pass boundaries and is
+diagnostic only; it is not a throughput measurement. The raw trace,
+run settings, and aggregation script are in `nano-decode-metal-trace`
+under the local benchmark directory.
+
+**Wider routed-MXFP4 threadgroups.** The experiment used eight
+SIMDgroups instead of four for small resident route-pair grids on M5.
+The real Nano fixture matched logits and accepted tokens at 12 and
+24 rows, including rollback after 12 rejected drafts. Clean rerun on
+Edge `30f47981`, 12 sessions, 2K/1024 coding, forced MTP, gate overlap
+enabled throughout, encoder tracing disabled:
+
+| Order | Threadgroup width | Active TG (t/s) | Median full-width target (ms) |
+| ---: | --- | ---: | ---: |
+| 1 | four SIMDgroups | 211.60 | 75.31 |
+| 2 | eight SIMDgroups | 209.24 | 76.94 |
+| 3 | eight SIMDgroups | 208.80 | 76.97 |
+| 4 | four SIMDgroups | 209.77 | 76.56 |
+
+All 48 requests completed without errors. The eight-SIMDgroup variant
+averaged 209.02 versus 210.69 active t/s (**−0.8%**) and showed no
+improvement in either order. Removed from Edge without packaging it.
+Raw logs, per-trial settings, and `rejected-experiment.patch` are
+retained in the local `ds4-wide-route-rerun.yjw3Ak` directory.
