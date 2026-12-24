@@ -445,6 +445,94 @@ kernel void kernel_m5_conv4_qkv(
     else if (gid - q - k < v) m5_conv4_channel(args, gid - q - k, v, vx, vw, vh, vo, vs);
 }
 
+// Session-batched conv4 (DS4_M5_GDP_SESSION_BATCH): one dispatch per q/k/v
+// channel covers all independent sessions; grid.y selects the session. The
+// per-session hist/snap buffers are declared kernel parameters: this driver
+// only maps buffers a kernel references, and raw gpuAddress indirection
+// through a table buffer is not reliable beyond a few KB. The per-channel
+// math is the m5_conv4_channel body, unchanged.
+struct ds4_metal_args_m5_conv4_ch_batch {
+    uint32_t n_tokens, channels, save_t0, n_sessions;
+};
+
+#define DS4_M5_CONVB_H12 \
+    device float *h0, device float *h1, device float *h2, device float *h3, \
+    device float *h4, device float *h5, device float *h6, device float *h7, \
+    device float *h8, device float *h9, device float *h10, device float *h11
+
+#define DS4_M5_CONVB_S12 \
+    device float *sn0, device float *sn1, device float *sn2, device float *sn3, \
+    device float *sn4, device float *sn5, device float *sn6, device float *sn7, \
+    device float *sn8, device float *sn9, device float *sn10, device float *sn11
+
+static inline void m5_conv4_channel_b(
+        constant ds4_metal_args_m5_conv4_ch_batch &args, uint c, uint64_t C,
+        device const float *x, device const float *cw,
+        device float *hist, device float *out, device float *snap) {
+    device const float *w = cw + (uint64_t)c * 4;
+    float a = hist[c], b = hist[C + c], d = hist[2 * C + c];
+    for (uint t = 0; t < args.n_tokens; t++) {
+        const float v = x[t * C + c];
+        // Separate additions match the generic loop in Metal's strict math mode.
+        float y = 0.0f;
+        y += w[0] * a;
+        y += w[1] * b;
+        y += w[2] * d;
+        y += w[3] * v;
+        out[t * C + c] = m5_silu(y);
+        a = b; b = d; d = v;
+        if (t == 0 && args.save_t0) {
+            snap[c] = a; snap[C + c] = b; snap[2 * C + c] = d;
+        }
+    }
+    hist[c] = a; hist[C + c] = b; hist[2 * C + c] = d;
+}
+
+kernel void kernel_m5_conv4_q_batch(
+        constant ds4_metal_args_m5_conv4_ch_batch &args,
+        device const float *qx, device const float *qw, device float *qo,
+        DS4_M5_CONVB_H12,
+        DS4_M5_CONVB_S12,
+        uint2 gid [[thread_position_in_grid]]) {
+    const uint s = gid.y;
+    if (s >= args.n_sessions || gid.x >= args.channels) return;
+    device float *hist[12] = { h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11 };
+    device float *snap[12] = { sn0, sn1, sn2, sn3, sn4, sn5, sn6, sn7, sn8, sn9, sn10, sn11 };
+    const uint64_t n = (uint64_t)args.n_tokens * args.channels;
+    m5_conv4_channel_b(args, gid.x, args.channels, qx + s * n, qw,
+                       hist[s], qo + s * n, snap[s]);
+}
+
+kernel void kernel_m5_conv4_k_batch(
+        constant ds4_metal_args_m5_conv4_ch_batch &args,
+        device const float *kx, device const float *kw, device float *ko,
+        DS4_M5_CONVB_H12,
+        DS4_M5_CONVB_S12,
+        uint2 gid [[thread_position_in_grid]]) {
+    const uint s = gid.y;
+    if (s >= args.n_sessions || gid.x >= args.channels) return;
+    device float *hist[12] = { h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11 };
+    device float *snap[12] = { sn0, sn1, sn2, sn3, sn4, sn5, sn6, sn7, sn8, sn9, sn10, sn11 };
+    const uint64_t n = (uint64_t)args.n_tokens * args.channels;
+    m5_conv4_channel_b(args, gid.x, args.channels, kx + s * n, kw,
+                       hist[s], ko + s * n, snap[s]);
+}
+
+kernel void kernel_m5_conv4_v_batch(
+        constant ds4_metal_args_m5_conv4_ch_batch &args,
+        device const float *vx, device const float *vw, device float *vo,
+        DS4_M5_CONVB_H12,
+        DS4_M5_CONVB_S12,
+        uint2 gid [[thread_position_in_grid]]) {
+    const uint s = gid.y;
+    if (s >= args.n_sessions || gid.x >= args.channels) return;
+    device float *hist[12] = { h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11 };
+    device float *snap[12] = { sn0, sn1, sn2, sn3, sn4, sn5, sn6, sn7, sn8, sn9, sn10, sn11 };
+    const uint64_t n = (uint64_t)args.n_tokens * args.channels;
+    m5_conv4_channel_b(args, gid.x, args.channels, vx + s * n, vw,
+                       hist[s], vo + s * n, snap[s]);
+}
+
 /* --- 6. Gated DeltaProduct: Householder Recurrence Scan ----------------- */
 
 struct ds4_metal_args_m5_gdp_scan {
@@ -505,6 +593,84 @@ kernel void kernel_m5_gdp_scan_simd(
         if (lane == 0) out[row * 32u + col] = sum;
     }
     for (uint i = 0; i < 4; i++) base[i * 32u] = s[i];
+}
+
+/* Session-batched kernel_m5_gdp_scan_simd: grid.z selects one independent
+ * session; its state and MTP snapshot are declared kernel parameters
+ * (selected by a local pointer array), because this driver only maps buffers
+ * a kernel references. q/k/v/dec/beta/out are the packed batch slices, so
+ * session s token t is row (s * n_tokens + t). a_log/dt_bias ride in the
+ * setBytes args struct to stay within the 31 buffer-parameter limit. The
+ * per-column recurrence is the released kernel's body, unchanged. */
+struct ds4_metal_args_m5_gdp_scan_batch {
+    uint32_t n_tokens;
+    uint32_t qk_heads;
+    uint32_t v_heads;
+    uint32_t qk_head_dim;
+    uint32_t v_head_dim;
+    uint32_t num_householder;
+    float    decay_lower_bound;
+    uint32_t save_t0;
+    uint32_t n_sessions;
+    float    a_log[24];
+    float    dt_bias[24];
+};
+
+kernel void kernel_m5_gdp_scan_simd_batch(
+        constant ds4_metal_args_m5_gdp_scan_batch & args,
+        device const float4 *q, device const float4 *k, device const float2 *v,
+        device const float *dec, device const float *beta,
+        device float2 *out,
+        device float2 *st0, device float2 *st1, device float2 *st2, device float2 *st3,
+        device float2 *st4, device float2 *st5, device float2 *st6, device float2 *st7,
+        device float2 *st8, device float2 *st9, device float2 *st10, device float2 *st11,
+        device float2 *sn0, device float2 *sn1, device float2 *sn2, device float2 *sn3,
+        device float2 *sn4, device float2 *sn5, device float2 *sn6, device float2 *sn7,
+        device float2 *sn8, device float2 *sn9, device float2 *sn10, device float2 *sn11,
+        uint3 group [[threadgroup_position_in_grid]],
+        ushort lane [[thread_index_in_simdgroup]],
+        ushort sg [[simdgroup_index_in_threadgroup]]) {
+    const uint s = group.z;
+    if (s >= args.n_sessions) return;
+    device float2 *state[12] = { st0, st1, st2, st3, st4, st5, st6, st7,
+                                 st8, st9, st10, st11 };
+    device float2 *snap[12] = { sn0, sn1, sn2, sn3, sn4, sn5, sn6, sn7,
+                                sn8, sn9, sn10, sn11 };
+    const uint h = group.y, col = 4u * group.x + sg;
+    const uint H = args.v_heads;
+    device float2 *st = state[s];
+    device float2 *base = st + (h * 128u + 4u * lane) * 32u + col;
+    float2 sv[4];
+    for (uint i = 0; i < 4; i++) sv[i] = base[i * 32u];
+    const float a = -exp(args.a_log[h]), b = args.dt_bias[h];
+    const float lb = args.decay_lower_bound;
+    for (uint t = 0; t < args.n_tokens; t++) {
+        const uint row = (s * args.n_tokens + t) * H + h;
+        const float ld = a * m5_softplus(dec[row] + b);
+        const float decay = exp(lb < 0.0f ? max(ld, lb) : ld);
+        for (uint i = 0; i < 4; i++) sv[i] *= decay;
+        for (uint u = 0; u < 3; u++) {
+            const uint step = 3u * row + u;
+            float4 key = k[step * 32u + lane];
+            key *= rsqrt(simd_sum(dot(key, key)) + 1e-6f);
+            float2 pred = 0;
+            for (uint i = 0; i < 4; i++) pred += key[i] * sv[i];
+            const float2 delta = m5_sigmoid(beta[step]) * (v[step * 32u + col] - simd_sum(pred));
+            for (uint i = 0; i < 4; i++) sv[i] += key[i] * delta;
+        }
+        // Preserve the first token for a possible MTP rejection.
+        if (args.save_t0 && t == 0) {
+            device float2 *saved = snap[s] + (base - st);
+            for (uint i = 0; i < 4; i++) saved[i * 32u] = sv[i];
+        }
+        float4 query = q[row * 32u + lane];
+        query *= rsqrt(simd_sum(dot(query, query)) + 1e-6f) * rsqrt(128.0f);
+        float2 sum = 0;
+        for (uint i = 0; i < 4; i++) sum += query[i] * sv[i];
+        sum = simd_sum(sum);
+        if (lane == 0) out[row * 32u + col] = sum;
+    }
+    for (uint i = 0; i < 4; i++) base[i * 32u] = sv[i];
 }
 
 /* One threadgroup per V head h; threads_per_threadgroup = v_head_dim (32 or 64).
