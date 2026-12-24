@@ -1795,3 +1795,27 @@ averaged 209.02 versus 210.69 active t/s (**−0.8%**) and showed no
 improvement in either order. Removed from Edge without packaging it.
 Raw logs, per-trial settings, and `rejected-experiment.patch` are
 retained in the local `ds4-wide-route-rerun.yjw3Ak` directory.
+
+**GPU-built compact expert grid (infeasible on Metal).** The
+experiment appended the active expert IDs and two
+`MTLDispatchIndirectBufferData` records to the route count buffer via a
+one-SIMDgroup kernel, then dispatched the routed-MXFP4 pair kernels
+with `dispatchThreadgroupsWithIndirectBuffer:` so only active-expert
+tiles ran instead of all `T*K` route slots. The real-Nano parity
+fixture failed on the first step: every output float kept its fill
+value, i.e. the indirect dispatch launched zero threadgroups. A
+standalone probe (`indtest.m`) pinned the cause: a writer kernel in the
+same command buffer encoded a correct record
+(`0 0 0 1 2 1`, verified after completion) before an indirect dispatch
+of a second kernel, and the dispatch still launched nothing with no
+command buffer error. Metal samples indirect dispatch arguments from
+the buffer at CPU encode time, not at GPU execution time, so a
+GPU-produced grid cannot feed a dispatch in the same (or a later)
+command buffer without a blocking readback, which would serialize the
+encoded layers. The per-layer threadgroup waste the compact grid would
+have removed is small — idle route-pair threadgroups perform three
+loads and exit, roughly 0.5% of the active pair-kernel work at 24
+rows — so the work-stealing alternative was not pursued. Removed from
+Edge without benchmarking it. The probe, its output, the parity logs,
+and `rejected-experiment.patch` are retained in the local
+`ds4-compact-grid.lTsGNf` directory.
