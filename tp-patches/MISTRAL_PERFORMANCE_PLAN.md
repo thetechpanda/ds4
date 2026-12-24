@@ -253,6 +253,9 @@ matched logits and rejected-draft rollback on Edge but lost 4.1% active TG
 against gate overlap alone, with a slowdown in both run orders. Step
 0026.09 removed the state-overlap path. See the
 [GDP audit entry](ACTIVE_PR_AUDIT.md#nano-gdp-decode-overlap--24-december-2026).
+Fusing the grouped routed-expert sum and RMSNorm also passed exact
+decode parity but lost 3.9% active TG in both run orders. The experiment
+was removed; see the [MoE audit entry](ACTIVE_PR_AUDIT.md#nano-routed-expert-reduction-plus-rmsnorm--24-december-2026).
 
 ## Final state of the original optimization work
 

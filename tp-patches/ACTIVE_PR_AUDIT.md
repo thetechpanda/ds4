@@ -1728,3 +1728,24 @@ for trial in 1:0 2:1 3:1 4:0; do
       --mtp --prefill-chunk 4096
 done
 ```
+
+### Nano routed-expert reduction plus RMSNorm — 24 December 2026
+
+The experiment fused the grouped MoE weighted sum and RMSNorm for Nano's
+768-channel latent in the batched target trunk. Gate overlap was enabled
+on both sides. The real-model fixture matched logits byte-for-byte and
+accepted tokens at 12 and 24 rows, including after 12 rejected drafts.
+
+| Order | Reduce + RMSNorm | Active TG (t/s) | Median 24-row target (ms) |
+| ---: | --- | ---: | ---: |
+| 1 | separate | 209.65 | 75.28 |
+| 2 | fused | 195.69 | 81.76 |
+| 3 | fused | 198.59 | 81.29 |
+| 4 | separate | 200.81 | 80.21 |
+
+Same Nano 12-session 2K/1024 coding workload with forced MTP, seed 42
+and the split profiler off. All 48 requests completed without errors.
+Fusion averaged 197.14 versus 205.23 active t/s (**−3.9%**) and lost in
+both run orders. Removed from the working tree without packaging it.
+Raw trial logs, configurations and `rejected-experiment.patch` are in
+the local `ds4-bench-moe-rms-edge` benchmark directory.
