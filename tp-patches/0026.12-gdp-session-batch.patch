@@ -1,0 +1,463 @@
+diff --git a/ds4.c b/ds4.c
+index dca06ace96cea7ddc4b7900c101fd62953356f74..f86785ca6338a4f82bf25eab3e9de3c40e8a8f2c 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -77205,6 +77205,78 @@ static bool m5_graph_batch_mixer_state(ds4_m5_gpu_graph *scratch,
+                         m5_graph_dense_mm(scratch->idx_wi, m, l->m5_idx_weights, scratch->normed, total)))
+             return false;
+     }
++#ifdef __APPLE__
++    /* Session-batched GDP state: the count sessions are independent (each
++     * owns its conv histories and SSM state), so one conv4 + scan dispatch
++     * pair per block replaces the count-dispatch per-session loop. The
++     * per-session buffers are declared kernel parameters; the per-session
++     * math is the released kernels' bodies, so the results are
++     * byte-identical to the loop. */
++    {
++        const char *gdp_batch_env = getenv("DS4_M5_GDP_SESSION_BATCH");
++        if (gdp && ck == 4 && gdp_batch_env && strcmp(gdp_batch_env, "1") == 0 &&
++            count >= 2 && count <= (int)DS4_M5_GDP_BATCH_MAX_SESSIONS &&
++            qk_h == v_h && qk_d == 128 && v_d == 64 && nh == 3) {
++            const uint32_t t0 = widths[0];
++            const bool all_mtp = graphs[0]->mtp_h != NULL;
++            bool uniform = t0 >= 1 && t0 < 16;
++            for (int i = 1; i < count && uniform; i++)
++                uniform = widths[i] == t0 && (graphs[i]->mtp_h != NULL) == all_mtp;
++            if (uniform) {
++                const uint32_t rows = (uint32_t)count * t0;
++                const bool snap = verify && t0 == 2 && all_mtp;
++                ds4_gpu_tensor *q = m5_batch_rows(scratch->q_buf, 0, rows, qk_dim);
++                ds4_gpu_tensor *k = m5_batch_rows(scratch->k_buf, 0, rows, (uint64_t)nh * qk_dim);
++                ds4_gpu_tensor *v = m5_batch_rows(scratch->v_buf, 0, rows, (uint64_t)nh * v_dim);
++                ds4_gpu_tensor *o = m5_batch_rows(scratch->o_buf, 0, rows, v_dim);
++                ds4_gpu_tensor *qc = m5_batch_rows(scratch->q_conv, 0, rows, qk_dim);
++                ds4_gpu_tensor *kc = m5_batch_rows(scratch->k_conv, 0, rows, (uint64_t)nh * qk_dim);
++                ds4_gpu_tensor *vc = m5_batch_rows(scratch->v_conv, 0, rows, (uint64_t)nh * v_dim);
++                ds4_gpu_tensor *dec = m5_batch_rows(scratch->dec_buf, 0, rows, v_h);
++                ds4_gpu_tensor *beta = m5_batch_rows(scratch->beta_buf, 0, rows, (uint64_t)nh * v_h);
++                ds4_gpu_m5_conv qkv[DS4_M5_GDP_BATCH_MAX_SESSIONS * 3];
++                const ds4_gpu_tensor *states[DS4_M5_GDP_BATCH_MAX_SESSIONS] = {0};
++                const ds4_gpu_tensor *snaps[DS4_M5_GDP_BATCH_MAX_SESSIONS] = {0};
++                bool ok = q && k && v && o && qc && kc && vc && dec && beta;
++                for (int i = 0; ok && i < count; i++) {
++                    ds4_m5_gpu_graph *g = graphs[i];
++                    qkv[i * 3 + 0] = (ds4_gpu_m5_conv){qc, g->gdp_q_hist[il],
++                        snap ? g->mtp_snap_gdp_q_hist[il] : NULL, q,
++                        l->m5_gdp_q_conv->abs_offset, qk_dim};
++                    qkv[i * 3 + 1] = (ds4_gpu_m5_conv){kc, g->gdp_k_hist[il],
++                        snap ? g->mtp_snap_gdp_k_hist[il] : NULL, k,
++                        l->m5_gdp_k_conv->abs_offset, (uint32_t)nh * qk_dim};
++                    qkv[i * 3 + 2] = (ds4_gpu_m5_conv){vc, g->gdp_v_hist[il],
++                        snap ? g->mtp_snap_gdp_v_hist[il] : NULL, v,
++                        l->m5_gdp_v_conv->abs_offset, (uint32_t)nh * v_dim};
++                    states[i] = g->gdp_state[il];
++                    snaps[i] = snap ? g->mtp_snap_gdp_state[il] : NULL;
++                    ok = states[i] && g->gdp_q_hist[il] && g->gdp_k_hist[il] && g->gdp_v_hist[il] &&
++                         (!snap || (snaps[i] && g->mtp_snap_gdp_q_hist[il] &&
++                                    g->mtp_snap_gdp_k_hist[il] && g->mtp_snap_gdp_v_hist[il]));
++                }
++                if (ok)
++                    ok = ds4_gpu_m5_conv4_qkv_sessions_tensor(qkv, m->map, m->size, il,
++                        (uint32_t)count, t0);
++                if (ok)
++                    ok = ds4_gpu_m5_gdp_scan_sessions_tensor(o, states, snaps, qc, kc, vc, dec, beta,
++                        m->map, m->size, l->m5_gdp_a_log->abs_offset, l->m5_gdp_dt_bias->abs_offset,
++                        il, (uint32_t)count, t0, qk_h, v_h, qk_d, v_d, nh,
++                        g_ds4_m5.gdp_decay_lower_bound);
++                ds4_gpu_tensor_free(q);
++                ds4_gpu_tensor_free(k);
++                ds4_gpu_tensor_free(v);
++                ds4_gpu_tensor_free(o);
++                ds4_gpu_tensor_free(qc);
++                ds4_gpu_tensor_free(kc);
++                ds4_gpu_tensor_free(vc);
++                ds4_gpu_tensor_free(dec);
++                ds4_gpu_tensor_free(beta);
++                return ok;
++            }
++        }
++    }
++#endif
+     uint32_t row = 0;
+     for (int i = 0; i < count; i++) {
+         ds4_m5_gpu_graph *g = graphs[i];
+@@ -77243,8 +77315,8 @@ static bool m5_graph_batch_mixer_state(ds4_m5_gpu_graph *scratch,
+                     snap ? g->mtp_snap_gdp_v_hist[il] : NULL, v,
+                     m->map, m->size, l->m5_gdp_v_conv->abs_offset, t, nh * v_dim, ck);
+             }
+-            ok = ok &&
+-                 ds4_gpu_m5_gdp_scan_tensor(o, g->gdp_state[il],
++            if (ok)
++                ok = ds4_gpu_m5_gdp_scan_tensor(o, g->gdp_state[il],
+                     snap ? g->mtp_snap_gdp_state[il] : NULL,
+                     qc, kc, vc, dec, beta, m->map, m->size,
+                     l->m5_gdp_a_log->abs_offset, l->m5_gdp_dt_bias->abs_offset,
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index 9f1db7636ffd80fd846a818cd0021a5a907ea68d..43b12cab681a7a68033f46a26918a634f1a5eda8 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -3990,6 +3990,20 @@ typedef struct {
+ } ds4_gpu_m5_conv;
+ int ds4_gpu_m5_conv4_qkv_tensor(const ds4_gpu_m5_conv qkv[3],
+         const void *model_map, uint64_t model_size, uint32_t n_tokens);
++#define DS4_M5_GDP_BATCH_MAX_SESSIONS 12u
++int ds4_gpu_m5_conv4_qkv_sessions_tensor(const ds4_gpu_m5_conv *qkv,
++        const void *model_map, uint64_t model_size,
++        uint32_t il, uint32_t n_sessions, uint32_t n_tokens);
++int ds4_gpu_m5_gdp_scan_sessions_tensor(
++        ds4_gpu_tensor *o_out, const ds4_gpu_tensor *state_bufs[DS4_M5_GDP_BATCH_MAX_SESSIONS],
++        const ds4_gpu_tensor *state_snaps[DS4_M5_GDP_BATCH_MAX_SESSIONS],
++        const ds4_gpu_tensor *q, const ds4_gpu_tensor *k, const ds4_gpu_tensor *v,
++        const ds4_gpu_tensor *dec_raw, const ds4_gpu_tensor *beta_raw,
++        const void *model_map, uint64_t model_size, uint64_t a_log_offset, uint64_t dt_bias_offset,
++        uint32_t il, uint32_t n_sessions, uint32_t n_tokens,
++        uint32_t qk_heads, uint32_t v_heads,
++        uint32_t qk_head_dim, uint32_t v_head_dim, uint32_t num_householder,
++        float decay_lower_bound);
+ #endif
+ int ds4_gpu_m5_conv1d_silu_tensor(
+         ds4_gpu_tensor *out, ds4_gpu_tensor *hist, ds4_gpu_tensor *hist_snap_t0,
+diff --git a/ds4_metal.m b/ds4_metal.m
+index d96fc85bcbd7c835da4b2b1a29634e3b7682de67..4bf4739a1af21d9f0c5e8fbf4fe3e694b5b20a27 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -55238,6 +55238,10 @@ int ds4_gpu_qwen4_hc_mix_rows_tensor(ds4_gpu_tensor *mixed, const ds4_gpu_tensor
+     M5_K_VIS_ATTEND4,
+     M5_K_VIS_MERGE,
+     M5_K_VIS_GELU,
++    M5_K_CONV4_Q_BATCH,
++    M5_K_CONV4_K_BATCH,
++    M5_K_CONV4_V_BATCH,
++    M5_K_GDP_SCAN_SIMD_BATCH,
+     M5_K_COUNT
+ };
+ 
+@@ -55306,6 +55310,10 @@ int ds4_gpu_qwen4_hc_mix_rows_tensor(ds4_gpu_tensor *mixed, const ds4_gpu_tensor
+     "kernel_m5_vis_attend4",
+     "kernel_m5_vis_merge",
+     "kernel_m5_vis_gelu",
++    "kernel_m5_conv4_q_batch",
++    "kernel_m5_conv4_k_batch",
++    "kernel_m5_conv4_v_batch",
++    "kernel_m5_gdp_scan_simd_batch",
+ };
+ 
+ static id<MTLComputePipelineState> g_m5_pipelines[M5_K_COUNT];
+@@ -55606,6 +55614,104 @@ int ds4_gpu_m5_gdp_scan_tensor(
+                        MTLSizeMake(v_heads, 1, 1), MTLSizeMake(v_head_dim, 1, 1));
+ }
+ 
++/* Session-batched conv4 (DS4_M5_GDP_SESSION_BATCH): one dispatch per q/k/v
++ * channel covers all independent sessions; grid.y selects the session. The
++ * per-session hist/snap buffers are declared kernel parameters: this driver
++ * only maps buffers a kernel references, so no raw-address indirection.
++ * qkv[s * 3 + i] carries session s's i-th (q/k/v) conv; x/out are the packed
++ * batch slices (session s at rows s * n_tokens ..). The per-channel math is
++ * the m5_conv4_channel body, unchanged. */
++int ds4_gpu_m5_conv4_qkv_sessions_tensor(const ds4_gpu_m5_conv *qkv,
++        const void *model_map, uint64_t model_size,
++        uint32_t il, uint32_t n_sessions, uint32_t n_tokens) {
++    if (n_sessions == 0 || n_sessions > DS4_M5_GDP_BATCH_MAX_SESSIONS) return 0;
++    const int save_t0 = qkv[0].snap != NULL;
++    int rc = 1;
++    for (int i = 0; i < 3 && rc; i++) {
++        struct { uint32_t n_tokens, channels, save_t0, n_sessions; } args = {
++            n_tokens, 0u, save_t0, n_sessions
++        };
++        const ds4_gpu_m5_conv *p = &qkv[i];
++        qwen4_bind b[27];
++        if (!p->channels ||
++            !qwen4_bind_tensor(&b[0], p->x, (uint64_t)n_tokens * p->channels * sizeof(float), "m5 convb x") ||
++            !qwen4_bind_weight(&b[1], model_map, model_size, p->cw_offset,
++                               4u * (uint64_t)p->channels * sizeof(float), "m5 convb cw") ||
++            !qwen4_bind_tensor(&b[2], p->out, (uint64_t)n_tokens * p->channels * sizeof(float), "m5 convb out")) {
++            return 0;
++        }
++        args.channels = p->channels;
++        for (uint32_t s = 0; s < n_sessions; s++) {
++            const ds4_gpu_m5_conv *q = &qkv[s * 3u + (uint32_t)i];
++            const ds4_gpu_tensor *h = q->hist;
++            const ds4_gpu_tensor *sp = q->snap ? q->snap : q->hist;
++            if ((q->snap != NULL) != save_t0 || !h ||
++                !qwen4_bind_tensor(&b[3 + s], h, ds4_gpu_tensor_bytes(h), "m5 convb hist") ||
++                !qwen4_bind_tensor(&b[15 + s], sp, ds4_gpu_tensor_bytes(sp), "m5 convb snap")) {
++                return 0;
++            }
++        }
++        const int k = (i == 0) ? M5_K_CONV4_Q_BATCH : (i == 1 ? M5_K_CONV4_K_BATCH : M5_K_CONV4_V_BATCH);
++        rc = m5_dispatch(k, &args, sizeof(args), b, 27,
++                         MTLSizeMake((p->channels + 255u) / 256u, n_sessions, 1),
++                         MTLSizeMake(256, 1, 1));
++    }
++    return rc;
++}
++
++/* Session-batched GDP scan: one dispatch for count independent sessions,
++ * each with its own state (and optional MTP snapshot) declared as kernel
++ * parameters; a_log/dt_bias ride in the args struct to stay within the 31
++ * buffer-parameter limit. q/k/v/dec/beta/o are the packed batch slices. */
++int ds4_gpu_m5_gdp_scan_sessions_tensor(
++        ds4_gpu_tensor *o_out, const ds4_gpu_tensor *state_bufs[DS4_M5_GDP_BATCH_MAX_SESSIONS],
++        const ds4_gpu_tensor *state_snaps[DS4_M5_GDP_BATCH_MAX_SESSIONS],
++        const ds4_gpu_tensor *q, const ds4_gpu_tensor *k, const ds4_gpu_tensor *v,
++        const ds4_gpu_tensor *dec_raw, const ds4_gpu_tensor *beta_raw,
++        const void *model_map, uint64_t model_size, uint64_t a_log_offset, uint64_t dt_bias_offset,
++        uint32_t il, uint32_t n_sessions, uint32_t n_tokens,
++        uint32_t qk_heads, uint32_t v_heads,
++        uint32_t qk_head_dim, uint32_t v_head_dim, uint32_t num_householder,
++        float decay_lower_bound) {
++    struct {
++        uint32_t n_tokens, qk_heads, v_heads, qk_head_dim, v_head_dim, num_householder;
++        float decay_lower_bound;
++        uint32_t save_t0, n_sessions;
++        float a_log[24];
++        float dt_bias[24];
++    } args = {
++        n_tokens, qk_heads, v_heads, qk_head_dim, v_head_dim, num_householder,
++        decay_lower_bound, state_snaps[0] != NULL, n_sessions
++    };
++    const uint64_t qk_dim = (uint64_t)qk_heads * qk_head_dim;
++    const uint64_t v_dim = (uint64_t)v_heads * v_head_dim;
++    qwen4_bind b[30];
++    if (n_tokens == 0 || v_head_dim == 0 || v_head_dim > 64u || qk_head_dim > 128u ||
++        v_heads > 24u || n_sessions == 0 || n_sessions > DS4_M5_GDP_BATCH_MAX_SESSIONS ||
++        !qwen4_bind_tensor(&b[0], q, (uint64_t)n_tokens * qk_dim * sizeof(float), "m5 gdpb q") ||
++        !qwen4_bind_tensor(&b[1], k, (uint64_t)n_tokens * num_householder * qk_dim * sizeof(float), "m5 gdpb k") ||
++        !qwen4_bind_tensor(&b[2], v, (uint64_t)n_tokens * num_householder * v_dim * sizeof(float), "m5 gdpb v") ||
++        !qwen4_bind_tensor(&b[3], dec_raw, (uint64_t)n_tokens * v_heads * sizeof(float), "m5 gdpb dec") ||
++        !qwen4_bind_tensor(&b[4], beta_raw, (uint64_t)n_tokens * num_householder * v_heads * sizeof(float), "m5 gdpb beta") ||
++        !qwen4_bind_tensor(&b[5], o_out, (uint64_t)n_tokens * v_dim * sizeof(float), "m5 gdpb o")) {
++        return 0;
++    }
++    for (uint32_t s = 0; s < n_sessions; s++) {
++        const ds4_gpu_tensor *sp = state_snaps[s] ? state_snaps[s] : state_bufs[s];
++        if (!qwen4_bind_tensor(&b[6 + s], state_bufs[s], ds4_gpu_tensor_bytes(state_bufs[s]), "m5 gdpb st") ||
++            !qwen4_bind_tensor(&b[18 + s], sp, ds4_gpu_tensor_bytes(sp), "m5 gdpb sn")) {
++            return 0;
++        }
++    }
++    memcpy(args.a_log, (const float *)((const uint8_t *)model_map + a_log_offset), v_heads * sizeof(float));
++    memcpy(args.dt_bias, (const float *)((const uint8_t *)model_map + dt_bias_offset), v_heads * sizeof(float));
++    if (qk_heads == v_heads && qk_head_dim == 128 && v_head_dim == 64 && num_householder == 3) {
++        return m5_dispatch(M5_K_GDP_SCAN_SIMD_BATCH, &args, sizeof(args), b, 30,
++                           MTLSizeMake(8, v_heads, n_sessions), MTLSizeMake(128, 1, 1));
++    }
++    return 0;
++}
++
+ int ds4_gpu_m5_gdp_gated_rms_tensor(
+         ds4_gpu_tensor *out, const ds4_gpu_tensor *o, const ds4_gpu_tensor *gate,
+         const void *model_map, uint64_t model_size, uint64_t norm_offset,
+diff --git a/metal/mistral5.metal b/metal/mistral5.metal
+index d1bf81f6f7913da82a9c27cdb5d5fe16914b88f3..c5f8df836da1a27d195677fe7c5af522843624e7 100644
+--- a/metal/mistral5.metal
++++ b/metal/mistral5.metal
+@@ -445,6 +445,94 @@ kernel void kernel_m5_conv4_qkv(
+     else if (gid - q - k < v) m5_conv4_channel(args, gid - q - k, v, vx, vw, vh, vo, vs);
+ }
+ 
++// Session-batched conv4 (DS4_M5_GDP_SESSION_BATCH): one dispatch per q/k/v
++// channel covers all independent sessions; grid.y selects the session. The
++// per-session hist/snap buffers are declared kernel parameters: this driver
++// only maps buffers a kernel references, and raw gpuAddress indirection
++// through a table buffer is not reliable beyond a few KB. The per-channel
++// math is the m5_conv4_channel body, unchanged.
++struct ds4_metal_args_m5_conv4_ch_batch {
++    uint32_t n_tokens, channels, save_t0, n_sessions;
++};
++
++#define DS4_M5_CONVB_H12 \
++    device float *h0, device float *h1, device float *h2, device float *h3, \
++    device float *h4, device float *h5, device float *h6, device float *h7, \
++    device float *h8, device float *h9, device float *h10, device float *h11
++
++#define DS4_M5_CONVB_S12 \
++    device float *sn0, device float *sn1, device float *sn2, device float *sn3, \
++    device float *sn4, device float *sn5, device float *sn6, device float *sn7, \
++    device float *sn8, device float *sn9, device float *sn10, device float *sn11
++
++static inline void m5_conv4_channel_b(
++        constant ds4_metal_args_m5_conv4_ch_batch &args, uint c, uint64_t C,
++        device const float *x, device const float *cw,
++        device float *hist, device float *out, device float *snap) {
++    device const float *w = cw + (uint64_t)c * 4;
++    float a = hist[c], b = hist[C + c], d = hist[2 * C + c];
++    for (uint t = 0; t < args.n_tokens; t++) {
++        const float v = x[t * C + c];
++        // Separate additions match the generic loop in Metal's strict math mode.
++        float y = 0.0f;
++        y += w[0] * a;
++        y += w[1] * b;
++        y += w[2] * d;
++        y += w[3] * v;
++        out[t * C + c] = m5_silu(y);
++        a = b; b = d; d = v;
++        if (t == 0 && args.save_t0) {
++            snap[c] = a; snap[C + c] = b; snap[2 * C + c] = d;
++        }
++    }
++    hist[c] = a; hist[C + c] = b; hist[2 * C + c] = d;
++}
++
++kernel void kernel_m5_conv4_q_batch(
++        constant ds4_metal_args_m5_conv4_ch_batch &args,
++        device const float *qx, device const float *qw, device float *qo,
++        DS4_M5_CONVB_H12,
++        DS4_M5_CONVB_S12,
++        uint2 gid [[thread_position_in_grid]]) {
++    const uint s = gid.y;
++    if (s >= args.n_sessions || gid.x >= args.channels) return;
++    device float *hist[12] = { h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11 };
++    device float *snap[12] = { sn0, sn1, sn2, sn3, sn4, sn5, sn6, sn7, sn8, sn9, sn10, sn11 };
++    const uint64_t n = (uint64_t)args.n_tokens * args.channels;
++    m5_conv4_channel_b(args, gid.x, args.channels, qx + s * n, qw,
++                       hist[s], qo + s * n, snap[s]);
++}
++
++kernel void kernel_m5_conv4_k_batch(
++        constant ds4_metal_args_m5_conv4_ch_batch &args,
++        device const float *kx, device const float *kw, device float *ko,
++        DS4_M5_CONVB_H12,
++        DS4_M5_CONVB_S12,
++        uint2 gid [[thread_position_in_grid]]) {
++    const uint s = gid.y;
++    if (s >= args.n_sessions || gid.x >= args.channels) return;
++    device float *hist[12] = { h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11 };
++    device float *snap[12] = { sn0, sn1, sn2, sn3, sn4, sn5, sn6, sn7, sn8, sn9, sn10, sn11 };
++    const uint64_t n = (uint64_t)args.n_tokens * args.channels;
++    m5_conv4_channel_b(args, gid.x, args.channels, kx + s * n, kw,
++                       hist[s], ko + s * n, snap[s]);
++}
++
++kernel void kernel_m5_conv4_v_batch(
++        constant ds4_metal_args_m5_conv4_ch_batch &args,
++        device const float *vx, device const float *vw, device float *vo,
++        DS4_M5_CONVB_H12,
++        DS4_M5_CONVB_S12,
++        uint2 gid [[thread_position_in_grid]]) {
++    const uint s = gid.y;
++    if (s >= args.n_sessions || gid.x >= args.channels) return;
++    device float *hist[12] = { h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11 };
++    device float *snap[12] = { sn0, sn1, sn2, sn3, sn4, sn5, sn6, sn7, sn8, sn9, sn10, sn11 };
++    const uint64_t n = (uint64_t)args.n_tokens * args.channels;
++    m5_conv4_channel_b(args, gid.x, args.channels, vx + s * n, vw,
++                       hist[s], vo + s * n, snap[s]);
++}
++
+ /* --- 6. Gated DeltaProduct: Householder Recurrence Scan ----------------- */
+ 
+ struct ds4_metal_args_m5_gdp_scan {
+@@ -507,6 +595,84 @@ kernel void kernel_m5_gdp_scan_simd(
+     for (uint i = 0; i < 4; i++) base[i * 32u] = s[i];
+ }
+ 
++/* Session-batched kernel_m5_gdp_scan_simd: grid.z selects one independent
++ * session; its state and MTP snapshot are declared kernel parameters
++ * (selected by a local pointer array), because this driver only maps buffers
++ * a kernel references. q/k/v/dec/beta/out are the packed batch slices, so
++ * session s token t is row (s * n_tokens + t). a_log/dt_bias ride in the
++ * setBytes args struct to stay within the 31 buffer-parameter limit. The
++ * per-column recurrence is the released kernel's body, unchanged. */
++struct ds4_metal_args_m5_gdp_scan_batch {
++    uint32_t n_tokens;
++    uint32_t qk_heads;
++    uint32_t v_heads;
++    uint32_t qk_head_dim;
++    uint32_t v_head_dim;
++    uint32_t num_householder;
++    float    decay_lower_bound;
++    uint32_t save_t0;
++    uint32_t n_sessions;
++    float    a_log[24];
++    float    dt_bias[24];
++};
++
++kernel void kernel_m5_gdp_scan_simd_batch(
++        constant ds4_metal_args_m5_gdp_scan_batch & args,
++        device const float4 *q, device const float4 *k, device const float2 *v,
++        device const float *dec, device const float *beta,
++        device float2 *out,
++        device float2 *st0, device float2 *st1, device float2 *st2, device float2 *st3,
++        device float2 *st4, device float2 *st5, device float2 *st6, device float2 *st7,
++        device float2 *st8, device float2 *st9, device float2 *st10, device float2 *st11,
++        device float2 *sn0, device float2 *sn1, device float2 *sn2, device float2 *sn3,
++        device float2 *sn4, device float2 *sn5, device float2 *sn6, device float2 *sn7,
++        device float2 *sn8, device float2 *sn9, device float2 *sn10, device float2 *sn11,
++        uint3 group [[threadgroup_position_in_grid]],
++        ushort lane [[thread_index_in_simdgroup]],
++        ushort sg [[simdgroup_index_in_threadgroup]]) {
++    const uint s = group.z;
++    if (s >= args.n_sessions) return;
++    device float2 *state[12] = { st0, st1, st2, st3, st4, st5, st6, st7,
++                                 st8, st9, st10, st11 };
++    device float2 *snap[12] = { sn0, sn1, sn2, sn3, sn4, sn5, sn6, sn7,
++                                sn8, sn9, sn10, sn11 };
++    const uint h = group.y, col = 4u * group.x + sg;
++    const uint H = args.v_heads;
++    device float2 *st = state[s];
++    device float2 *base = st + (h * 128u + 4u * lane) * 32u + col;
++    float2 sv[4];
++    for (uint i = 0; i < 4; i++) sv[i] = base[i * 32u];
++    const float a = -exp(args.a_log[h]), b = args.dt_bias[h];
++    const float lb = args.decay_lower_bound;
++    for (uint t = 0; t < args.n_tokens; t++) {
++        const uint row = (s * args.n_tokens + t) * H + h;
++        const float ld = a * m5_softplus(dec[row] + b);
++        const float decay = exp(lb < 0.0f ? max(ld, lb) : ld);
++        for (uint i = 0; i < 4; i++) sv[i] *= decay;
++        for (uint u = 0; u < 3; u++) {
++            const uint step = 3u * row + u;
++            float4 key = k[step * 32u + lane];
++            key *= rsqrt(simd_sum(dot(key, key)) + 1e-6f);
++            float2 pred = 0;
++            for (uint i = 0; i < 4; i++) pred += key[i] * sv[i];
++            const float2 delta = m5_sigmoid(beta[step]) * (v[step * 32u + col] - simd_sum(pred));
++            for (uint i = 0; i < 4; i++) sv[i] += key[i] * delta;
++        }
++        // Preserve the first token for a possible MTP rejection.
++        if (args.save_t0 && t == 0) {
++            device float2 *saved = snap[s] + (base - st);
++            for (uint i = 0; i < 4; i++) saved[i * 32u] = sv[i];
++        }
++        float4 query = q[row * 32u + lane];
++        query *= rsqrt(simd_sum(dot(query, query)) + 1e-6f) * rsqrt(128.0f);
++        float2 sum = 0;
++        for (uint i = 0; i < 4; i++) sum += query[i] * sv[i];
++        sum = simd_sum(sum);
++        if (lane == 0) out[row * 32u + col] = sum;
++    }
++    for (uint i = 0; i < 4; i++) base[i * 32u] = sv[i];
++}
++
+ /* One threadgroup per V head h; threads_per_threadgroup = v_head_dim (32 or 64).
+  * Thread j owns column j of S[h, 0..qk_d-1, j] in registers across all T tokens! */
+ kernel void kernel_m5_gdp_scan(
+diff --git a/tests/ds4_test.c b/tests/ds4_test.c
+index f222c73b67262bb3c11cd868f21faabbb34e91d9..dedc43223da7c5d91af184d25c2d254aad4b2251 100644
+--- a/tests/ds4_test.c
++++ b/tests/ds4_test.c
+@@ -1120,6 +1120,15 @@ static int test_m5_mixer_small_overlap(const char *path) {
+                                        "Mistral 5 mixer small overlap");
+ }
+ 
++/* The session-batched GDP state runs the same per-session conv4/scan math in
++ * one dispatch pair per block (per-session buffers as declared kernel
++ * parameters) instead of the per-session loop, so the logits must be
++ * byte-identical. */
++static int test_m5_gdp_session_batch(const char *path) {
++    return test_m5_decode_optimization(path, "DS4_M5_GDP_SESSION_BATCH",
++                                       "Mistral 5 GDP session batch");
++}
++
+ /* The server's serial trial decodes the 1024-phase token scalar (count=1)
+  * while the packed trial decodes it batched (count=2). The prefill is
+  * bit-exact under M5_Q8_EXACT, so any residual divergence must come from the
+@@ -8737,6 +8746,8 @@ int main(int argc, char **argv) {
+         return test_m5_decode_batch_vs_scalar(argv[2]);
+     if (argc == 3 && !strcmp(argv[1], "--mistral5-mixer-small-overlap"))
+         return test_m5_mixer_small_overlap(argv[2]);
++    if (argc == 3 && !strcmp(argv[1], "--mistral5-gdp-session-batch"))
++        return test_m5_gdp_session_batch(argv[2]);
+ #endif
+     bool run_all = argc == 1;
+     bool selected[sizeof(test_entries) / sizeof(test_entries[0])] = {0};
