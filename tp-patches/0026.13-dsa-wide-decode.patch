@@ -1,0 +1,90 @@
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 4bf4739a1af21d9f0c5e8fbf4fe3e694b5b20a27..fbaddcf4e9b6168619fcb7ff14a4c7ff92db2872 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -55803,7 +55803,9 @@ int ds4_gpu_m5_dsa_select_tensor(
+     if (!split) {
+         m5_order_after_previous();
+         bool wide = false;
+-        if (width >= 131072) {
++        const char *wide_decode = getenv("DS4_M5_DSA_WIDE_DECODE");
++        if (width >= 131072 ||
++            (n_tokens <= 2 && wide_decode && strcmp(wide_decode, "1") == 0)) {
+             @autoreleasepool {
+                 id<MTLComputePipelineState> __strong *p = &g_m5_pipelines[M5_K_DSA_SELECT1024];
+                 if (!*p) *p = ds4_gpu_get_pipeline(m5_kernel_names[M5_K_DSA_SELECT1024]);
+diff --git a/tests/ds4_test.c b/tests/ds4_test.c
+index dedc43223da7c5d91af184d25c2d254aad4b2251..0a66886f07b31820b1e1aee760296cdf6b91973c 100644
+--- a/tests/ds4_test.c
++++ b/tests/ds4_test.c
+@@ -1025,17 +1025,18 @@ done:
+  * setting is read at dispatch time, so the per-step setenv switches the
+  * schedule between the two session groups. */
+ static int test_m5_decode_optimization(const char *path, const char *setting,
+-                                       const char *label) {
+-    enum { MEMBERS = 12, CTX = 4096, PROMPT = 256, STEPS = 5 };
++                                       const char *label, int prompt_tokens) {
++    enum { MEMBERS = 12, CHUNK = 4096, STEPS = 5 };
++    const int ctx = prompt_tokens > CHUNK ? prompt_tokens + CHUNK : CHUNK;
+     ds4_engine_options opt = {.model_path = path, .backend = DS4_BACKEND_METAL,
+-        .context_size = CTX, .prefill_chunk = CTX, .glm_mtp = true};
++        .context_size = ctx, .prefill_chunk = CHUNK, .glm_mtp = true};
+     ds4_engine *e = NULL;
+     ds4_session *sessions[2][MEMBERS] = {{0}};
+     float *logits = NULL;
+     char err[256] = {0};
+-    int ids[PROMPT];
+-    for (int i = 0; i < PROMPT; i++) ids[i] = 65 + i % 91;
+-    ds4_tokens prompt = {.v = ids, .len = PROMPT, .cap = PROMPT};
++    int ids[prompt_tokens];
++    for (int i = 0; i < prompt_tokens; i++) ids[i] = 65 + i % 91;
++    ds4_tokens prompt = {.v = ids, .len = prompt_tokens, .cap = prompt_tokens};
+     if (ds4_engine_open(&e, &opt) != 0) return 1;
+     const int vocab = ds4_engine_vocab_size(e);
+     const size_t bytes = (size_t)vocab * sizeof(float);
+@@ -1044,7 +1045,7 @@ static int test_m5_decode_optimization(const char *path, const char *setting,
+     if (!logits) goto done;
+     for (int mode = 0; mode < 2; mode++) {
+         for (int i = 0; i < MEMBERS; i++) {
+-            if (ds4_session_create(&sessions[mode][i], e, CTX) != 0 ||
++            if (ds4_session_create(&sessions[mode][i], e, ctx) != 0 ||
+                 ds4_session_sync(sessions[mode][i], &prompt, err, sizeof(err)) != 0) {
+                 TEST_ASSERT(false);
+                 goto done;
+@@ -1109,7 +1110,7 @@ done:
+ 
+ static int test_m5_gdp_gate_overlap(const char *path) {
+     return test_m5_decode_optimization(path, "DS4_M5_BATCH_GDP_GATE_OVERLAP",
+-                                       "Mistral 5 GDP gate overlap");
++                                       "Mistral 5 GDP gate overlap", 256);
+ }
+ 
+ /* The small mixer products (GDP decay/beta, DSA index key) moved into the
+@@ -1117,7 +1118,7 @@ static int test_m5_gdp_gate_overlap(const char *path) {
+  * execution ordering changes, so the logits must be byte-identical. */
+ static int test_m5_mixer_small_overlap(const char *path) {
+     return test_m5_decode_optimization(path, "DS4_M5_MIXER_SMALL_OVERLAP",
+-                                       "Mistral 5 mixer small overlap");
++                                       "Mistral 5 mixer small overlap", 256);
+ }
+ 
+ /* The session-batched GDP state runs the same per-session conv4/scan math in
+@@ -1126,7 +1127,7 @@ static int test_m5_mixer_small_overlap(const char *path) {
+  * byte-identical. */
+ static int test_m5_gdp_session_batch(const char *path) {
+     return test_m5_decode_optimization(path, "DS4_M5_GDP_SESSION_BATCH",
+-                                       "Mistral 5 GDP session batch");
++                                       "Mistral 5 GDP session batch", 256);
+ }
+ 
+ /* The server's serial trial decodes the 1024-phase token scalar (count=1)
+@@ -8748,6 +8749,9 @@ int main(int argc, char **argv) {
+         return test_m5_mixer_small_overlap(argv[2]);
+     if (argc == 3 && !strcmp(argv[1], "--mistral5-gdp-session-batch"))
+         return test_m5_gdp_session_batch(argv[2]);
++    if (argc == 3 && !strcmp(argv[1], "--mistral5-dsa-wide-decode"))
++        return test_m5_decode_optimization(argv[2], "DS4_M5_DSA_WIDE_DECODE",
++                                           "Mistral 5 wide DSA decode", 8192);
+ #endif
+     bool run_all = argc == 1;
+     bool selected[sizeof(test_entries) / sizeof(test_entries[0])] = {0};
