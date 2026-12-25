@@ -2225,3 +2225,16 @@ identical GPU dot-product code generation. Neither variant was
 benchmarked; both were removed. The two logs are under the local
 `ds4-mxfp4-packed-nibbles.EG1dYR` and `ds4-mxfp4-nibble-bits.CTJ4QJ`
 directories; the latter also contains the final experiment diff.
+
+**Prefill attention merge scale sharing.** Replaced repeated
+exponentials in the final four-head merge with a SIMD-lane shuffle
+of the same scale values, retaining the accumulation order. Nano
+passed byte-exact parity at 4,096 and 4,608 tokens and on the next
+decode step. The trace confirmed 16 attention dispatches per mode;
+the 4,096-token attention passes totaled 139.92 ms in the control
+and 142.26 ms in the candidate. In four 12-request 8K/1 serving
+trials (control/variant/variant/control), active PP was 1,288.03 /
+1,303.75 / 1,138.30 / 1,173.55 t/s; mean PP fell 0.79% and mean
+TTFT rose 1.05%, with substantial trial drift. All 48 requests
+completed without errors, with 12 queue entries per trial. Removed
+without promotion; logs and diff are under `ds4-pp-attn-merge.CNvJft`.
