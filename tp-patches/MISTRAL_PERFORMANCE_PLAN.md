@@ -320,6 +320,15 @@ No measured actionable kernel improvement remains for TG or PP on the
 current structure; the remaining passes are small, capped, sequential,
 or already rejected.
 
+The follow-up [Nano audit](ACTIVE_PR_AUDIT.md) records two more exact
+prefill experiments: wide residual read/RMSNorm (−0.56% PP at 17K/1)
+and an 8 KiB, 16-SIMDgroup expert tile covering 128 weight rows
+(+0.52% PP in serving, but +8.11% expert time in the parity trace).
+Neither was retained. `DS4_METAL_V41_DECODE_FLUSH_LAYERS` is
+DeepSeek41-only. Mistral5 resident eager single-token decode already
+encodes its layers and output head in one command buffer, so the
+V41 flush-interval sweep does not apply to Nano.
+
 **Goal command:**
 
 ```text
