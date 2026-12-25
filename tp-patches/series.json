@@ -1,7 +1,7 @@
 {
  "version": 1,
  "base": "dd23541a2df726dae82fbba1cbb4fb233a6e5f02",
- "target_tree": "77095dfef9e03a20cb9ed59d8aff2f9577ae40fe",
+ "target_tree": "f183e797569b9931111c2f138e9b80a0a499cdb4",
  "steps": [
   {
    "kind": "local",
@@ -2721,6 +2721,17 @@
    "tree": "77095dfef9e03a20cb9ed59d8aff2f9577ae40fe",
    "source_commits": [
     "9b5630016a664e3a0d2e6f24753bf896bd750de9"
+   ]
+  },
+  {
+   "kind": "local",
+   "role": "feature",
+   "reason": "Opt into concurrent resident M5 Q8 prefill Q/K/V projections; retain serial weight unpack and verify exact Nano cold and continuation logits",
+   "file": "0026.15-prefill-qkv-overlap.patch",
+   "sha256": "aba7222295b2fa18282a165437daea99bb01ac94ec195fb94d81cf7c7cdc84f8",
+   "tree": "f183e797569b9931111c2f138e9b80a0a499cdb4",
+   "source_commits": [
+    "0e771e30290505ba6f837806851897b4dc32a755"
    ]
   }
  ],
