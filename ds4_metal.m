@@ -55914,6 +55914,18 @@ int ds4_gpu_m5_dsa_select_tensor(
                          MTLSizeMake(groups, n_tokens, 1), MTLSizeMake(256, 1, 1))) return 0;
     } else if (!m5_dispatch((cache_f16 ? M5_K_DSA_SCORES_F16 : M5_K_DSA_SCORES), &args, sizeof(args), b, 4,
                      MTLSizeMake((width + 7u) / 8u, n_tokens, 1), MTLSizeMake(256, 1, 1))) return 0;
+    const char *wide_decode = n_tokens <= 2 ? getenv("DS4_M5_DSA_WIDE_DECODE") : NULL;
+    if (width < 32768u && wide_decode && strcmp(wide_decode, "1") == 0) {
+        @autoreleasepool {
+            id<MTLComputePipelineState> __strong *p = &g_m5_pipelines[M5_K_DSA_SELECT1024];
+            if (!*p) *p = ds4_gpu_get_pipeline(m5_kernel_names[M5_K_DSA_SELECT1024]);
+            if (*p && (*p).maxTotalThreadsPerThreadgroup >= 1024u) {
+                m5_order_after_previous();
+                return m5_dispatch(M5_K_DSA_SELECT1024, &args, sizeof(args), b + 3, 2,
+                                   MTLSizeMake(n_tokens, 1, 1), MTLSizeMake(1024, 1, 1));
+            }
+        }
+    }
 
     /* The tiled decode path keeps private block histograms after the score rows. */
     if (decode && width >= 16384u && g_batch_cb && !g_batch_encoder_concurrent) {
@@ -55936,18 +55948,17 @@ int ds4_gpu_m5_dsa_select_tensor(
             return m5_dispatch(M5_K_DSA_EMIT, &step, sizeof(step), split, 3, grid, tg);
         }
     }
-    if (!long_rows || n_tokens > split_rows) {
-        m5_order_after_previous();
-        bool wide = false;
-        const char *wide_decode = getenv("DS4_M5_DSA_WIDE_DECODE");
-        if ((long_rows && width >= 131072) ||
-            (n_tokens <= 2 && wide_decode && strcmp(wide_decode, "1") == 0)) {
-            @autoreleasepool {
-                id<MTLComputePipelineState> __strong *p = &g_m5_pipelines[M5_K_DSA_SELECT1024];
-                if (!*p) *p = ds4_gpu_get_pipeline(m5_kernel_names[M5_K_DSA_SELECT1024]);
-                wide = *p && (*p).maxTotalThreadsPerThreadgroup >= 1024u;
-            }
+    const bool split = long_rows && n_tokens <= split_rows;
+    bool wide = false;
+    if (!split && width >= 131072u) {
+        @autoreleasepool {
+            id<MTLComputePipelineState> __strong *p = &g_m5_pipelines[M5_K_DSA_SELECT1024];
+            if (!*p) *p = ds4_gpu_get_pipeline(m5_kernel_names[M5_K_DSA_SELECT1024]);
+            wide = *p && (*p).maxTotalThreadsPerThreadgroup >= 1024u;
         }
+    }
+    if (!split || wide) {
+        m5_order_after_previous();
         return m5_dispatch(wide ? M5_K_DSA_SELECT1024 : M5_K_DSA_SELECT, &args, sizeof(args), b + 3, 2,
                            MTLSizeMake(n_tokens, 1, 1), MTLSizeMake(wide ? 1024 : 256, 1, 1));
     }
