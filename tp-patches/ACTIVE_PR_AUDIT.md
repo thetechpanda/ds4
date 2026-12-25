@@ -2328,3 +2328,15 @@ isolated kernel improved, but serving did not reproduce the first
 round's throughput gain; one slow control materially influenced
 the combined mean. The eight-token variant was not promoted.
 Logs and diff are under `ds4-pp-f32-batch-reduce.cAp447`.
+
+**F32 prefill router 16-token tile.** Doubled weight reuse and used the
+batched reduction from the eight-token experiment. Nano matched logits
+byte-for-byte at 4,096 and 4,608 tokens and on the next decode token.
+The trace confirmed 56 candidate passes, with 4K router projection
+time improving from 207.33 to 183.20 ms. In the four standard 12-session
+4K/1 trials, PP was 1,359.69 / 1,334.48 / 1,355.18 / 1,303.21 t/s
+(control/variant/variant/control), +1.00% mean with overlapping ranges.
+Mean TTFT fell 1.03%. All 48 requests passed with 12 queue entries
+per trial. As with the eight-token variant, the kernel gain did not
+translate into a repeatable serving win. Removed without promotion.
+Logs and diff are under `ds4-pp-f32-n16.6dDB2t`.
