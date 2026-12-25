@@ -289,10 +289,13 @@ sensitivity as the wide TG selector, so both stay explicit opt-ins
 while the launcher defaults are unchanged. The 4K pass breakdown
 puts the expert MXFP4 pass at 2,991 ms of 6,586 ms (45%). The
 128-route tile lost (−9.12% PP) because 32 KB threadgroup memory
-halves per-core occupancy. Next, keep the 64-route tile and 16 KB
-activation scratch but stage each expert's packed MXFP4 weight chunk
-in threadgroup memory once per row tile, removing the per-token-tile
-device weight re-reads without an occupancy cost.
+halves per-core occupancy. The 8K decode breakdown puts the Q8 nax
+projection at 26.8 ms and the MXFP4 route-pair expert pass at 15.3 ms
+of a 66.5 ms step; the wide route-pair tile (4x fewer launches) lost
+(−0.87% TG), confirming the expert pass is work-bound. Next, profile
+the 17K prefill pass breakdown to target the dominant long-context PP
+work (DSA score computation scales with context while attention is
+capped by top_k 2048).
 
 **Goal command:**
 

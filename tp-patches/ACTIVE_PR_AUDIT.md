@@ -2431,3 +2431,15 @@ was 1,669.83 ms (9.94 ms average) vs 1,493.78 ms (8.89 ms) for the
 threadgroup-memory tile outweighs the reduced weight traffic;
 M5 sustains more 16 KB tiles per core. Removed without promotion.
 Logs and diff are under `ds4-pp-expert-tile128.mj5E04`.
+
+**Wide decode route-pair tile (8 rows per simdgroup).** The pair-grid
+expert kernel for resident decode launches one 128-thread threadgroup
+per route; the wide variant covers 8 rows per simdgroup (32 per
+threadgroup), cutting the launch count 4x. The 12-session 8K decode
+parity was exact for all five steps including 24 rejected drafts, but
+the same-trace kernel time was 0.300 vs 0.260 ms average per
+dispatch (+15%) and four 2K/1024 serving trials averaged 235.37 vs
+237.44 active TG t/s (−0.87%), with PP unchanged (−0.09%). The pass
+is work-bound, not launch-bound, so the larger tile loses. Removed
+without promotion. Logs and diff are under
+`ds4-tg-route-wide.fEHIw7`.
