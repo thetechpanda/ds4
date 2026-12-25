@@ -8752,6 +8752,9 @@ int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "--mistral5-dsa-wide-decode"))
         return test_m5_decode_optimization(argv[2], "DS4_M5_DSA_WIDE_DECODE",
                                            "Mistral 5 wide DSA decode", 8192);
+    if (argc == 3 && !strcmp(argv[1], "--mistral5-dsa-wide-long-decode"))
+        return test_m5_decode_optimization(argv[2], "DS4_M5_DSA_WIDE_DECODE",
+                                           "Mistral 5 wide DSA long decode", 16384);
 #endif
     bool run_all = argc == 1;
     bool selected[sizeof(test_entries) / sizeof(test_entries[0])] = {0};

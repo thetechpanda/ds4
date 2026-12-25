@@ -55800,18 +55800,18 @@ int ds4_gpu_m5_dsa_select_tensor(
     const uint32_t split_rows = ds4_gpu_device_name_contains("M5 Ultra") ? 64u :
                                 ds4_gpu_device_name_contains("M5 Max") ? 16u : 2u;
     const bool split = n_tokens <= split_rows && width >= (n_tokens <= 2 ? 16384u : 32768u);
-    if (!split) {
-        m5_order_after_previous();
-        bool wide = false;
-        const char *wide_decode = getenv("DS4_M5_DSA_WIDE_DECODE");
-        if (width >= 131072 ||
-            (n_tokens <= 2 && wide_decode && strcmp(wide_decode, "1") == 0)) {
-            @autoreleasepool {
-                id<MTLComputePipelineState> __strong *p = &g_m5_pipelines[M5_K_DSA_SELECT1024];
-                if (!*p) *p = ds4_gpu_get_pipeline(m5_kernel_names[M5_K_DSA_SELECT1024]);
-                wide = *p && (*p).maxTotalThreadsPerThreadgroup >= 1024u;
-            }
+    const char *wide_decode = n_tokens <= 2 ? getenv("DS4_M5_DSA_WIDE_DECODE") : NULL;
+    bool wide = false;
+    if ((!split && width >= 131072u) ||
+        (width < 32768u && wide_decode && strcmp(wide_decode, "1") == 0)) {
+        @autoreleasepool {
+            id<MTLComputePipelineState> __strong *p = &g_m5_pipelines[M5_K_DSA_SELECT1024];
+            if (!*p) *p = ds4_gpu_get_pipeline(m5_kernel_names[M5_K_DSA_SELECT1024]);
+            wide = *p && (*p).maxTotalThreadsPerThreadgroup >= 1024u;
         }
+    }
+    if (!split || wide) {
+        m5_order_after_previous();
         return m5_dispatch(wide ? M5_K_DSA_SELECT1024 : M5_K_DSA_SELECT, &args, sizeof(args), b + 3, 2,
                            MTLSizeMake(n_tokens, 1, 1), MTLSizeMake(wide ? 1024 : 256, 1, 1));
     }
