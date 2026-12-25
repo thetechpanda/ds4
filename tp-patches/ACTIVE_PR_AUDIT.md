@@ -2180,3 +2180,17 @@ the trace confirmed 112 candidate dispatches. In the same 12-request
 (45.17 vs 37.02 s). All 48 requests completed without errors, with
 12 resident-slot queue entries per trial. Removed without promotion;
 logs and diff are under the local `ds4-pp-half-scratch.ZnX4nP` directory.
+
+**Q8 narrow padded RHS.** Used 16-row and 24-row TensorOps tiles for
+12–16 and 17–24 live rows respectively, keeping the 64-row weight
+tile and 32-K loop. Real Nano passed all five byte-exact decode
+steps at 12 sessions with identical accepted tokens and 12 rejected
+drafts. The trace confirmed 653 passes containing the 16-row pipeline
+and 418 containing the 24-row pipeline. The standard 12-session
+2K/1024 forced-MTP control/variant/variant/control benchmark gave
+226.94 / 211.45 / 219.38 / 225.84 active TG t/s: **−4.85%** mean
+(215.42 vs 226.39), **−5.31%** p50 (237.51 vs 250.82). All 48
+requests succeeded with 12 resident-slot queue entries per trial.
+Narrowing the activation tile regressed both trial orders. Removed
+without promotion. Logs and diff are in the local
+`ds4-q8-narrow-rhs.Iz7OdJ` directory.
