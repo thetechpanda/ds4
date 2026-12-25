@@ -280,10 +280,13 @@ control, including the confirmation pair on the final shared switch
 resident Q8 TG and routed MXFP4 TG/PP experiments did not warrant
 promotion; see the [Nano audit](ACTIVE_PR_AUDIT.md).
 
-Next PP experiment: batch the F32 router projection's per-token
-threadgroup reductions while preserving both SIMD sums. Keep the
-wide TG selector opt-in until broader context testing supports a
-default change.
+The F32 router reduction and Q8 wide-prefix candidates improved
+isolated pass timings but did not show repeatable serving wins.
+Step 0026.15 retains `DS4_M5_PP_QKV_OVERLAP=1` after exact real-Nano
+parity and +3.94% active PP at 12 sessions / 4K. Next, measure the
+overlap on longer and mixed requests before considering a default
+change. Keep the wide TG selector explicit: it did not reproduce
+its forced-MTP win under the 8K adaptive serving profile.
 
 **Goal command:**
 

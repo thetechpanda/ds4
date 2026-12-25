@@ -2388,3 +2388,23 @@ trials averaged 1,379.75 vs 1,382.56 t/s (−0.20%), with no repeatable
 gain in either order. All 100 requests completed without errors.
 Removed without promotion. Logs and diff are under
 `ds4-pp-q8-wide-prefix.edEBXO`.
+
+**Prefill Q/K/V projection overlap (0026.15, promoted opt-in).**
+`DS4_M5_PP_QKV_OVERLAP=1` concurrently encodes three resident Q8
+projections for prompt chunks of at least 512 rows on M5. Each uses
+the normal matmul and writes to its own output; optional weight
+unpack stays serial. On M5 Max with real Nano Q8_0/MXFP4, logits
+were byte-identical at 4,001 tokens, after a 512-token continuation,
+and on the next decode step. The 4,001-token trace recorded 40
+concurrent Q8 passes with at least three dispatches each.
+
+| 12-session 4K/1 | Control A | Variant A | Variant B | Control B | Mean change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Active PP (t/s) | 1,333.28 | 1,363.49 | 1,374.60 | 1,300.94 | +3.94% |
+| TTFT (ms) | 35,983.90 | 35,186.98 | 34,901.99 | 36,879.50 | −3.81% |
+
+Both variants beat both controls on both metrics with packed exact
+prefill. All 48 requests succeeded with 12 resident-slot queue
+entries per trial. The setting remains explicit until tested on
+broader mixed and long-context workloads. Logs are under
+`ds4-pp-qkv-overlap.cBjGAL`.
