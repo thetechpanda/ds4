@@ -2261,3 +2261,16 @@ resident-slot queue entries per trial. Both candidate runs exceeded
 both controls on both metrics. This does not establish a win across
 the entire eligible context range, so the switch remains explicit.
 Logs are in the local `ds4-dsa-wide-decode.7SKteA` directory.
+
+**Resident Q8 half-weight cache.** The candidate cached the same
+half-rounded operands used by the Q8 tensor tile for resident
+3,072-by-3,072 projections (2.25 GiB cap). It passed five exact
+Nano steps at 12 sessions, with 12 rejected drafts. The trace
+contained 160 passes using the F16 direct RHS pipeline. The standard
+12-session 2K/1024 forced-MTP benchmark (control/variant/variant/control)
+returned 194.44 / 177.33 / 192.92 / 191.17 active TG t/s, a mean
+loss of 3.98% (185.13 vs 192.81); average p50 fell 7.07%.
+All 48 requests succeeded with 12 resident-slot entries in each trial.
+The first variant run regressed and the reverse order did not show
+enough improvement to justify the cache. Removed without promotion.
+Logs and diff are under `ds4-q8-half-weights.Rz38iY`.
