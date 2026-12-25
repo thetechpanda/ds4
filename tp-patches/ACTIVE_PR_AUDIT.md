@@ -2213,3 +2213,15 @@ reverse round. Its isolated 4K expert trace was slower as well
 resident-slot queue entries per trial. Kept the default schedule
 and removed the temporary parity fixture. Logs and fixture diff
 are under the local `ds4-pp-tiles.02HiQp` directory.
+
+**Routed MXFP4 packed nibble lookup.** Tested two replacements for
+the constant table in the small-batch expert kernel: packed integer
+magnitudes converted to float, then construction using only the float
+bit fields. A CPU check reproduced all 16 float patterns, including
+negative zero. Both variants nevertheless failed real-Nano parity
+on the first 12-session decode step: maximum logit difference
+0.00306963921 in all sessions. The lookup check does not establish
+identical GPU dot-product code generation. Neither variant was
+benchmarked; both were removed. The two logs are under the local
+`ds4-mxfp4-packed-nibbles.EG1dYR` and `ds4-mxfp4-nibble-bits.CTJ4QJ`
+directories; the latter also contains the final experiment diff.
