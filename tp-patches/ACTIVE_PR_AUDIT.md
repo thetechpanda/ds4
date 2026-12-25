@@ -2286,3 +2286,26 @@ active PP t/s (control/variant/variant/control), a mean loss of
 2.78% and a TTFT increase of 3.05%. All 48 requests succeeded, with
 12 queue entries per trial. Removed without promotion. Logs and diff
 are under `ds4-pp-mxfp4-packed.pfIcyL`.
+
+**Wide DSA selection across the split boundary (0026.14, promoted
+opt-in).** Extended `DS4_M5_DSA_WIDE_DECODE=1` to one- and two-row
+decode below 32K keys. If the device cannot run the 1,024-thread
+pipeline, the existing selector still runs. Both the original 8,192
+and new 16,384-token parity fixtures passed five exact steps with
+24 rejected drafts per fixture on the final implementation. The
+16,384-token trace confirmed 480 wide selectors against the existing
+split path (1,920 histogram dispatches in the initial trace).
+
+At 12 sessions, 17K/512, forced MTP, all 72 serving requests passed
+with 12 resident-slot queue entries per trial:
+
+| Active TG (t/s) | Control A | Variant A | Variant B | Control B | Variant C | Control C | Variant vs control |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Mean | 211.32 | 233.39 | 233.61 | 231.66 | 234.00 | 231.33 | +3.96% |
+| p50 | 214.43 | 233.22 | 235.48 | 232.88 | 235.13 | 231.62 | +3.67% |
+
+The last pair tested the final shared switch; mean gained 1.15%
+and p50 gained 1.52% in that pair. The slow first control inflates
+the overall average, but every candidate run exceeded every control
+on both metrics. The default remains unchanged. Logs are under
+`ds4-dsa-wide-long.0nhJlq` and `ds4-dsa-wide-unified.r8Im5q`.
