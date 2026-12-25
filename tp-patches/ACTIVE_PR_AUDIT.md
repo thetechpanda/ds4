@@ -2340,3 +2340,15 @@ Mean TTFT fell 1.03%. All 48 requests passed with 12 queue entries
 per trial. As with the eight-token variant, the kernel gain did not
 translate into a repeatable serving win. Removed without promotion.
 Logs and diff are under `ds4-pp-f32-n16.6dDB2t`.
+
+**Decode directly from the shared logits buffer.** Removed the
+intermediate host copy while retaining each session's own final
+logits copy and sampling logic. Real Nano passed all five exact
+steps at 12 sessions, with 12 rejected drafts. The target profile
+showed the removed readback took 0.215–1.774 ms in the control.
+Four 12-session 2K/1024 forced-MTP trials returned 230.07 / 223.22 /
+223.44 / 224.25 active TG t/s (control/variant/variant/control).
+Mean fell 1.69% and p50 fell 1.06%. All 48 requests succeeded with
+12 queue entries per trial. Both mean comparisons lost despite the
+copy saving. Removed without promotion; logs and diff are under
+`ds4-tg-shared-logits.V9T4vb`.
