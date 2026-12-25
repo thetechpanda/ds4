@@ -2408,3 +2408,12 @@ prefill. All 48 requests succeeded with 12 resident-slot queue
 entries per trial. The setting remains explicit until tested on
 broader mixed and long-context workloads. Logs are under
 `ds4-pp-qkv-overlap.cBjGAL`.
+
+**QKV overlap integrated serving check (opt-in retained, launcher
+unchanged).** Under the adaptive serving profile at 8K/512 (native
+prefill, adaptive MTP, history lookup), four 12-session trials
+averaged 218.74 vs 221.12 active TG t/s (−1.08%), 1,312.86 vs
+1,325.94 active PP t/s (−0.99%), and 72,849.97 vs 72,164.70 ms TTFT
+(+0.95%). The packed 4K/1 win does not transfer, matching the wide
+DSA selector's profile sensitivity. `DS4_M5_PP_QKV_OVERLAP=1` stays
+opt-in. Logs are under `ds4-pp-qkv-integrated.uPyajh`.
