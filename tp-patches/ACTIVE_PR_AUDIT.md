@@ -2127,3 +2127,22 @@ and reduction. The previous wider-threadgroup trial kept two output
 rows per SIMDgroup and tested a different change. No kernel candidate
 was timed here. Trace and request results were saved in the local
 `ds4-matmul-sparse.sAG59s` directory.
+
+**Routed MXFP4 four output rows per SIMDgroup.** Reused each lane's
+activation loads across four output rows instead of two, with the
+same per-output block order, FMA sequence and SIMD reduction. Nano
+parity passed all five steps across 12 sessions, with identical logits
+and accepted tokens and 12 rejected drafts. The standard 12-session,
+2K/1024 forced-MTP benchmark ran control/variant/variant/control:
+
+| Active TG (t/s) | Control A | Variant A | Variant B | Control B | Variant vs control |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Mean | 225.41 | 216.92 | 224.59 | 222.70 | −1.47% |
+| p50 | 245.35 | 233.00 | 237.14 | 243.24 | −3.78% |
+
+All 48 requests completed with zero errors. Each trial logged 12
+resident-slot queue entries, within the limit. The wrapper reported
+a shell interpolation error after printing the fourth result; the
+four AIPerf and server logs were checked separately. Removed the
+candidate without promotion. Logs and the experiment diff are under
+the local `ds4-mxfp4-r4.SZ8cDy` directory.
