@@ -2443,3 +2443,21 @@ dispatch (+15%) and four 2K/1024 serving trials averaged 235.37 vs
 is work-bound, not launch-bound, so the larger tile loses. Removed
 without promotion. Logs and diff are under
 `ds4-tg-route-wide.fEHIw7`.
+
+**32-row prefill expert tile.** Split the direct writeback expert
+kernel's 64 weight rows into two 32-row threadgroups (128 threads,
+8 KB scratch) to test reducing per-tile weight traffic. Nano logits
+matched exactly at 4,001 and 4,513 tokens and on the next decode step,
+with 168 `direct32_widths` dispatches in the trace. The same-trace
+kernel time was 10.738 vs 8.890 ms average per dispatch (+20.8%), and
+four 12-session 4K/1 serving trials averaged 1,275.57 vs 1,352.92
+active PP t/s (−5.72%) with TTFT 37,611.80 vs 35,463.83 ms (+6.06%).
+The loss exposes the real bottleneck: splitting the weight rows keeps
+total *weight* reads identical (rows×cols per route tile) but doubles
+the *activation* device re-reads, because every weight-row
+threadgroup re-reads the full 64-route activation tile. Activation
+traffic scales as rows×n×cols/R and is already minimized at the
+maximum R=64 that fits the 16 KB occupancy budget, so the expert pass
+is at its tiling optimum and weight-staging cannot help either.
+Removed without promotion. Logs and diff are under
+`ds4-pp-expert-direct32.pNtCAL`.

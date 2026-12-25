@@ -292,10 +292,19 @@ puts the expert MXFP4 pass at 2,991 ms of 6,586 ms (45%). The
 halves per-core occupancy. The 8K decode breakdown puts the Q8 nax
 projection at 26.8 ms and the MXFP4 route-pair expert pass at 15.3 ms
 of a 66.5 ms step; the wide route-pair tile (4x fewer launches) lost
-(−0.87% TG), confirming the expert pass is work-bound. Next, profile
-the 17K prefill pass breakdown to target the dominant long-context PP
-work (DSA score computation scales with context while attention is
-capped by top_k 2048).
+(−0.87% TG), confirming the expert pass is work-bound. The 17K
+prefill breakdown puts the expert MXFP4 pass at 6,057 ms of 11,720 ms
+(52%), Q8 nax at 2,426 ms (21%), the F32 router at 849 ms (7%), and
+the attention quad at 748 ms (6%). The 32-row expert tile (two 32-row
+threadgroups) lost (−5.72% PP): it keeps total weight reads identical
+but doubles the activation device re-reads, so activation traffic
+(rows×n×cols/R) is the bottleneck and is already minimized at the
+maximum R=64 that fits the 16 KB occupancy budget. The expert pass is
+at its tiling optimum; weight-staging cannot help either. The
+remaining PP passes are at their tile ceilings (nax n128, attention
+capped by top_k 2048 with max 4-head reuse) or already rejected
+(router). The PP is at its optimization floor for the current kernel
+structure.
 
 **Goal command:**
 
