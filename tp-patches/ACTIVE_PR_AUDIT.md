@@ -2309,3 +2309,22 @@ and p50 gained 1.52% in that pair. The slow first control inflates
 the overall average, but every candidate run exceeded every control
 on both metrics. The default remains unchanged. Logs are under
 `ds4-dsa-wide-long.0nhJlq` and `ds4-dsa-wide-unified.r8Im5q`.
+
+**F32 prefill router batched reduction.** Published all eight token
+partials in one shared-memory barrier while keeping both SIMD sums
+in the original lane order. Real Nano logits matched exactly at
+4,096 and 4,608 tokens and after the next decode token. The trace
+confirmed 56 candidate dispatches; router projection time for the
+first 4,096 tokens fell from 207.65 to 185.26 ms (−10.8%).
+
+| 12-session 4K/1 active PP (t/s) | Controls | Candidate | Mean change |
+| --- | --- | --- | ---: |
+| First round | 1,353.86, 1,229.78 | 1,343.68, 1,370.45 | +5.05% |
+| Reverse round | 1,344.65, 1,287.05 | 1,316.66, 1,299.41 | −0.59% |
+| Combined means | 1,303.84 | 1,332.55 | +2.20% |
+
+All 96 requests succeeded with 12 queue entries per trial. The
+isolated kernel improved, but serving did not reproduce the first
+round's throughput gain; one slow control materially influenced
+the combined mean. The eight-token variant was not promoted.
+Logs and diff are under `ds4-pp-f32-batch-reduce.cAp447`.
