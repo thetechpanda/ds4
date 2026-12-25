@@ -2478,3 +2478,22 @@ All four requests completed with 17,259 rendered prompt tokens and
 one output token, zero errors, and one slot queue entry per trial.
 The paired PP results changed sign. Removed without promotion.
 Logs and diff are under `ds4-pp-wr-wide.KcMLDf`.
+
+**128-weight-row MXFP4 prefill tile (16 SIMDgroups).** Doubled the
+weight rows per threadgroup while retaining the 64-route tile cap.
+Register scatter kept scratch at 8 KiB and halved activation loads
+across the grid. On M5 Max with real Nano Q8_0/MXFP4, logits were
+byte-identical at 4,001 and 4,513 tokens and after the same greedy
+decode token. The trace saw 168 expert dispatches per path, averaging
+9.771 ms for 128 rows versus 9.038 ms for 64 rows (+8.11%).
+
+| 12-session 4K/1 | Control A | Variant A | Variant B | Control B | Mean change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Active PP (t/s) | 1,315.64 | 1,323.30 | 1,257.30 | 1,251.71 | +0.52% |
+| TTFT (ms) | 36,466.69 | 36,255.21 | 38,159.29 | 38,330.25 | −0.51% |
+
+All 48 requests emitted one token with zero errors and 12 slot queue
+entries per trial. Both paired gains were below 0.6%, against
+approximately 5% drift between trial pairs and a slower traced expert
+pass. Removed without promotion. Logs and diff are under
+`ds4-pp-expert-128-rows.OOnLX3`.
