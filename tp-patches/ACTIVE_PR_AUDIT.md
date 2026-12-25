@@ -2238,3 +2238,26 @@ trials (control/variant/variant/control), active PP was 1,288.03 /
 TTFT rose 1.05%, with substantial trial drift. All 48 requests
 completed without errors, with 12 queue entries per trial. Removed
 without promotion; logs and diff are under `ds4-pp-attn-merge.CNvJft`.
+
+**Wide DSA selector for sparse decode (0026.13, promoted opt-in).**
+`DS4_M5_DSA_WIDE_DECODE=1` selects the existing 1,024-thread radix
+selector for batches of one or two token rows below the split-selection
+threshold, if the pipeline supports that threadgroup size. The default
+scheduling policy is unchanged. On M5 Max with real Nano Q8_0/MXFP4
+and 8,192 prompt tokens, all five decode steps matched logits and
+accepted tokens byte-for-byte across 12 sessions, including 24 rejected
+draft rollbacks. The trace confirmed 480 candidate dispatches;
+median selection passes were 31.04 → 22.33 µs (one row) and
+29.08 → 23.15 µs (two rows).
+
+| Active TG (t/s) | Control A | Variant A | Variant B | Control B | Candidate vs control |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Mean | 206.76 | 213.10 | 214.56 | 212.57 | +1.99% |
+| p50 | 214.05 | 219.15 | 221.56 | 217.28 | +2.17% |
+
+The 12-session, 8K/512, forced-MTP AIPerf runs used promoted decode
+settings and port 18458. All 48 requests succeeded, with 12
+resident-slot queue entries per trial. Both candidate runs exceeded
+both controls on both metrics. This does not establish a win across
+the entire eligible context range, so the switch remains explicit.
+Logs are in the local `ds4-dsa-wide-decode.7SKteA` directory.

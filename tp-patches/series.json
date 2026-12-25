@@ -1,7 +1,7 @@
 {
  "version": 1,
  "base": "dd23541a2df726dae82fbba1cbb4fb233a6e5f02",
- "target_tree": "a30d8872da39627545f6255197c25f66c4fd2f8d",
+ "target_tree": "039af34139bf0e9ccee7e203a27ee1f830c8faf7",
  "steps": [
   {
    "kind": "local",
@@ -2699,6 +2699,17 @@
    "tree": "a30d8872da39627545f6255197c25f66c4fd2f8d",
    "source_commits": [
     "423f4ff5fc8d9e5f7746396dc537a17d7f259f46"
+   ]
+  },
+  {
+   "kind": "local",
+   "role": "feature",
+   "reason": "Opt into the existing 1024-thread exact DSA selector on one- and two-token sparse decode steps below the split-selection threshold; retain the default schedule for other workloads",
+   "file": "0026.13-dsa-wide-decode.patch",
+   "sha256": "53d05150219ac678dbfa8d724204c4bb21e97860e2d0c77857715fa48560035c",
+   "tree": "039af34139bf0e9ccee7e203a27ee1f830c8faf7",
+   "source_commits": [
+    "a4b85b0a33bfe8db4a461696d1bb03282c762fe0"
    ]
   }
  ],
