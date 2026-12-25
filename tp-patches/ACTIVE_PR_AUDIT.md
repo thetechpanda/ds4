@@ -2461,3 +2461,20 @@ maximum R=64 that fits the 16 KB occupancy budget, so the expert pass
 is at its tiling optimum and weight-staging cannot help either.
 Removed without promotion. Logs and diff are under
 `ds4-pp-expert-direct32.pNtCAL`.
+
+**Wide residual read/RMSNorm prefill.** An opt-in reused the
+1024-thread decode kernel for prefill rows, preserving the 256-thread
+sum order while using 25 KiB of threadgroup scratch. The isolated
+three-row test was byte-exact. On M5 Max with real Nano Q8_0/MXFP4,
+all logits matched at 4,001 and 4,513 tokens and after the same
+greedy decode token. The trace confirmed 300 wide prefill dispatches.
+
+| 17K/1, one session | Control A | Variant A | Variant B | Control B | Mean change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Active PP (t/s) | 1,378.63 | 1,362.03 | 1,350.38 | 1,349.10 | −0.56% |
+| TTFT (ms) | 12,331.10 | 12,481.40 | 12,589.05 | 12,600.98 | +0.56% |
+
+All four requests completed with 17,259 rendered prompt tokens and
+one output token, zero errors, and one slot queue entry per trial.
+The paired PP results changed sign. Removed without promotion.
+Logs and diff are under `ds4-pp-wr-wide.KcMLDf`.
