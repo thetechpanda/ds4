@@ -2194,3 +2194,22 @@ requests succeeded with 12 resident-slot queue entries per trial.
 Narrowing the activation tile regressed both trial orders. Removed
 without promotion. Logs and diff are in the local
 `ds4-q8-narrow-rhs.Iz7OdJ` directory.
+
+**Prefill expert route-tile sweep.** Used the existing
+`DS4_M5_PP_EXPERT_TILES` override to compare two and eight tiles
+against the default (four for 4K). Both matched logits byte-for-byte
+at 4,096 tokens, after a 512-token extension and after one decode
+step. Each 4K trace confirmed 56 dispatches using the selected grid.
+The 12-request 4K/1 serving results:
+
+| Candidate | Controls (PP t/s) | Candidates (PP t/s) | Mean change |
+| --- | --- | --- | ---: |
+| Two tiles, original and reverse orders | 1,302.94, 1,231.30, 1,325.24, 1,291.56 | 1,322.69, 1,252.05, 1,292.20, 1,299.05 | +0.29% |
+| Eight tiles | 1,237.37, 1,255.08 | 1,247.82, 1,254.78 | +0.41% |
+
+Two tiles gained 1.60% in the first round but lost 0.98% in the
+reverse round. Its isolated 4K expert trace was slower as well
+(1,423.59 vs 1,319.86 ms). All 144 requests succeeded, with 12
+resident-slot queue entries per trial. Kept the default schedule
+and removed the temporary parity fixture. Logs and fixture diff
+are under the local `ds4-pp-tiles.02HiQp` directory.
