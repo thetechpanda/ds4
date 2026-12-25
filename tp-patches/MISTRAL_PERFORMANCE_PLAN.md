@@ -269,6 +269,19 @@ was removed; see the [MoE audit entry](ACTIVE_PR_AUDIT.md#nano-routed-expert-red
 - At the time of that 22 December check, `CONCURRENT=12 ./init.d/mistral5-nano.sh --mtp --mtp-timing` started the final root Metal server with the existing user cache (no wipe). `/v1/models` returned `mistral-5-nano` at 262144 context with text/image support. The server was left running on port8000 as PID44543; its later state is unknown, so check before reusing the port. Log `/tmp/ds4-bench-logs/mistral5-nano-20261222-033836-44543.log`.
 - User-local untracked `init.d/` and pre-existing archive retained. No branch pushed. Previous source histories are available as local backup branches from the owning-patch rerolls.
 
+## 25 December follow-up
+
+The 8K sparse decode selector in step 0026.13 is an opt-in win:
+`DS4_M5_DSA_WIDE_DECODE=1` improved mean active TG by 1.99% and
+p50 by 2.17% at 12 sessions. The 97-step replay passed. The latest
+resident Q8 TG and routed MXFP4 TG/PP experiments did not warrant
+promotion; see the [Nano audit](ACTIVE_PR_AUDIT.md).
+
+Continue sparse TG testing around the 16K split-selection threshold.
+For PP, focus on reducing work in the dominant expert and attention
+passes rather than revisiting the rejected transpose and route-grid
+sweeps unchanged.
+
 **Goal command:**
 
 ```text

@@ -2274,3 +2274,15 @@ All 48 requests succeeded with 12 resident-slot entries in each trial.
 The first variant run regressed and the reverse order did not show
 enough improvement to justify the cache. Removed without promotion.
 Logs and diff are under `ds4-q8-half-weights.Rz38iY`.
+
+**Prefill MXFP4 integer nibble expansion.** Replaced the table
+lookup inside the direct expert matrix-fragment load with integer
+construction of the same float bits. Unlike the routed decode
+variant, this passed byte-exact logits at 4,096 and 4,608 tokens and
+on the next decode step. The trace confirmed 112 candidate passes;
+4K expert time rose from 1,503.70 to 1,526.74 ms. The 12-request
+4K/1 benchmark returned 1,154.79 / 1,152.46 / 1,046.31 / 1,106.74
+active PP t/s (control/variant/variant/control), a mean loss of
+2.78% and a TTFT increase of 3.05%. All 48 requests succeeded, with
+12 queue entries per trial. Removed without promotion. Logs and diff
+are under `ds4-pp-mxfp4-packed.pfIcyL`.
