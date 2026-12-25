@@ -1130,6 +1130,58 @@ static int test_m5_gdp_session_batch(const char *path) {
                                        "Mistral 5 GDP session batch", 256);
 }
 
+static int test_m5_prefill_optimization(const char *path, const char *setting) {
+    enum { CAP = 4096, CTX = 8192 };
+    ds4_engine_options opt = {.model_path = path, .backend = DS4_BACKEND_METAL,
+        .context_size = CTX, .prefill_chunk = CAP};
+    ds4_engine *e = NULL;
+    ds4_session *sessions[2] = {0};
+    float *logits = NULL;
+    char err[256] = {0};
+    int ids[CAP + 512];
+    for (size_t i = 0; i < sizeof(ids) / sizeof(ids[0]); i++)
+        ids[i] = 65 + (int)((i * 11 + i / 91) % 91);
+    ds4_tokens prompt = {.v = ids, .cap = sizeof(ids) / sizeof(ids[0])};
+    if (ds4_engine_open(&e, &opt) != 0) return 1;
+    const int vocab = ds4_engine_vocab_size(e);
+    const size_t bytes = (size_t)vocab * sizeof(float);
+    logits = malloc(2 * bytes);
+    TEST_ASSERT(logits != NULL);
+    if (!logits) goto done;
+    for (int i = 0; i < 2; i++) {
+        TEST_ASSERT(ds4_session_create(&sessions[i], e, CTX) == 0);
+        if (test_failures) goto done;
+    }
+    const int lengths[] = {4001, 4513};
+    for (size_t step = 0; step < sizeof(lengths) / sizeof(lengths[0]); step++) {
+        prompt.len = lengths[step];
+        for (int i = 0; i < 2; i++) {
+            setenv(setting, i ? "1" : "0", 1);
+            TEST_ASSERT(ds4_session_sync(sessions[i], &prompt, err, sizeof(err)) == 0);
+            if (test_failures) goto done;
+            TEST_ASSERT(ds4_session_copy_logits(sessions[i], logits + i * vocab, vocab) == vocab);
+        }
+        TEST_ASSERT(!memcmp(logits, logits + vocab, bytes));
+        if (test_failures) goto done;
+        fprintf(stderr, "%s: %d tokens exact\n", setting, prompt.len);
+    }
+    const int next = ds4_session_argmax(sessions[0]);
+    TEST_ASSERT(next == ds4_session_argmax(sessions[1]));
+    for (int i = 0; i < 2; i++) {
+        TEST_ASSERT(ds4_session_eval(sessions[i], next, err, sizeof(err)) == 0);
+        if (test_failures) goto done;
+        TEST_ASSERT(ds4_session_copy_logits(sessions[i], logits + i * vocab, vocab) == vocab);
+    }
+    TEST_ASSERT(!memcmp(logits, logits + vocab, bytes));
+    if (!test_failures) fprintf(stderr, "%s: decode continuation exact\n", setting);
+done:
+    if (test_failures) fprintf(stderr, "%s: %s\n", setting, err);
+    for (int i = 0; i < 2; i++) ds4_session_free(sessions[i]);
+    free(logits);
+    ds4_engine_close(e);
+    return test_failures != 0;
+}
+
 /* The server's serial trial decodes the 1024-phase token scalar (count=1)
  * while the packed trial decodes it batched (count=2). The prefill is
  * bit-exact under M5_Q8_EXACT, so any residual divergence must come from the
@@ -8755,6 +8807,8 @@ int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "--mistral5-dsa-wide-long-decode"))
         return test_m5_decode_optimization(argv[2], "DS4_M5_DSA_WIDE_DECODE",
                                            "Mistral 5 wide DSA long decode", 16384);
+    if (argc == 3 && !strcmp(argv[1], "--mistral5-prefill-qkv-overlap"))
+        return test_m5_prefill_optimization(argv[2], "DS4_M5_PP_QKV_OVERLAP");
 #endif
     bool run_all = argc == 1;
     bool selected[sizeof(test_entries) / sizeof(test_entries[0])] = {0};

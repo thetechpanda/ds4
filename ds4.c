@@ -76027,6 +76027,22 @@ static bool m5_mixer_input(ds4_m5_gpu_graph *g, const ds4_model *m,
         }
         M5_CC_END();
     }
+    /* Wide prefill QKV projections use independent outputs and
+     * threadgroup-local scratch. Keep the optional weight unpack serial. */
+    const char *prefill_overlap = getenv("DS4_M5_PP_QKV_OVERLAP");
+    const char *unpack = getenv("DS4_QWEN4_Q8_PREFILL_UNPACK");
+    if (T >= 512u && !g->ssd_streaming && prefill_overlap && strcmp(prefill_overlap, "1") == 0 &&
+        (!unpack || strcmp(unpack, "0") == 0) && ds4_gpu_device_is_m5_apple_silicon() &&
+        w[0]->type == DS4_TENSOR_Q8_0 && w[1]->type == DS4_TENSOR_Q8_0 &&
+        w[2]->type == DS4_TENSOR_Q8_0 && M5_CC_BEGIN()) {
+        for (; first < 3; first++) {
+            if (!m5_graph_dense_mm(out[first], m, w[first], g->normed, T)) {
+                M5_CC_END();
+                return false;
+            }
+        }
+        M5_CC_END();
+    }
 #else
     (void)overlap_gdp_gate;
 #endif
