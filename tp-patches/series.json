@@ -1,7 +1,7 @@
 {
  "version": 1,
  "base": "dd23541a2df726dae82fbba1cbb4fb233a6e5f02",
- "target_tree": "039af34139bf0e9ccee7e203a27ee1f830c8faf7",
+ "target_tree": "77095dfef9e03a20cb9ed59d8aff2f9577ae40fe",
  "steps": [
   {
    "kind": "local",
@@ -2710,6 +2710,17 @@
    "tree": "039af34139bf0e9ccee7e203a27ee1f830c8faf7",
    "source_commits": [
     "a4b85b0a33bfe8db4a461696d1bb03282c762fe0"
+   ]
+  },
+  {
+   "kind": "local",
+   "role": "feature",
+   "reason": "Extend the opt-in wide DSA selector over the split radix path for 16K to under 32K keys, with capability fallback and real Nano parity at the split boundary",
+   "file": "0026.14-dsa-wide-before-split.patch",
+   "sha256": "1393e08cbca1de59114c9e6dd97273a299a72694f57c95334b2e66b761d5004f",
+   "tree": "77095dfef9e03a20cb9ed59d8aff2f9577ae40fe",
+   "source_commits": [
+    "9b5630016a664e3a0d2e6f24753bf896bd750de9"
    ]
   }
  ],
