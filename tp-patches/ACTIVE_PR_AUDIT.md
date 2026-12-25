@@ -2146,3 +2146,25 @@ a shell interpolation error after printing the fourth result; the
 four AIPerf and server logs were checked separately. Removed the
 candidate without promotion. Logs and the experiment diff are under
 the local `ds4-mxfp4-r4.SZ8cDy` directory.
+
+**MXFP4 prefill direct register scatter.** The candidate wrote the
+SIMD accumulators directly to the route outputs, removing the
+threadgroup-memory transpose and reducing scratch from 16 to 8 KiB.
+Real Nano logits were byte-identical at 4,096 tokens, following a
+512-token extension, and on the next decode step. The parity timeline
+confirmed 112 expert dispatches per path. In that trace the 4,096-token
+expert passes totaled 1,318 ms (control) and 1,351 ms (variant).
+
+Six serving trials at 12 concurrent requests, 4K input and one output
+token, order control/variant/variant/control/control/variant:
+
+| Metric | Control A | Variant A | Variant B | Control B | Control C | Variant C | Variant vs control |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Active PP (t/s) | 1,332.44 | 1,321.77 | 1,336.26 | 1,296.17 | 1,325.85 | 1,331.60 | +0.89% |
+| Mean TTFT (ms) | 36,006.73 | 36,298.15 | 35,903.60 | 37,014.15 | 36,186.00 | 36,029.94 | −0.89% |
+
+All 72 requests completed with zero errors and 12 queue entries per
+trial. The throughput ranges overlap and the extra pair gained only
+0.43%. Together with the slower traced expert passes, this was not
+enough evidence for promotion. Logs and diff are under the local
+`ds4-pp-scatter.RiOy0D` directory.
