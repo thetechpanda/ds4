@@ -2352,3 +2352,15 @@ Mean fell 1.69% and p50 fell 1.06%. All 48 requests succeeded with
 12 queue entries per trial. Both mean comparisons lost despite the
 copy saving. Removed without promotion; logs and diff are under
 `ds4-tg-shared-logits.V9T4vb`.
+
+**Q8 prefill 256-token TensorOps tile.** Doubled the aligned
+prefill RHS tile from 128 to 256 while retaining the 64-row weight
+tile and 32-K accumulation steps. Real Nano logits matched exactly
+at 4,096 and 4,608 tokens and on the next decode token; the trace
+confirmed 656 candidate dispatches. At 4,096 tokens traced Q8
+TensorOps time increased from 599.44 to 2,463.29 ms. Four
+12-session 4K/1 trials returned 1,361.81 / 910.83 / 943.18 /
+1,365.13 active PP t/s (control/variant/variant/control), a
+32.01% mean loss and a 47.15% increase in mean TTFT. All 48
+requests succeeded with 12 queue entries per trial. Removed without
+promotion. Logs and diff are under `ds4-pp-q8-n256.47pNTA`.
