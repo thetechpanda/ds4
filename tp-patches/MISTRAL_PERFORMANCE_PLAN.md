@@ -286,9 +286,13 @@ Step 0026.15 retains `DS4_M5_PP_QKV_OVERLAP=1` after exact real-Nano
 parity and +3.94% active PP at 12 sessions / 4K. Its 8K adaptive
 serving check was a loss (−1.08% TG, −0.99% PP), the same profile
 sensitivity as the wide TG selector, so both stay explicit opt-ins
-while the launcher defaults are unchanged. Next, profile the packed
-4K prefill pass breakdown (expert MXFP4, attention, DSA select,
-projections) to target the dominant remaining PP work.
+while the launcher defaults are unchanged. The 4K pass breakdown
+puts the expert MXFP4 pass at 2,991 ms of 6,586 ms (45%). The
+128-route tile lost (−9.12% PP) because 32 KB threadgroup memory
+halves per-core occupancy. Next, keep the 64-route tile and 16 KB
+activation scratch but stage each expert's packed MXFP4 weight chunk
+in threadgroup memory once per row tile, removing the per-token-tile
+device weight re-reads without an occupancy cost.
 
 **Goal command:**
 

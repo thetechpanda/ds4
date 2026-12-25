@@ -2417,3 +2417,17 @@ averaged 218.74 vs 221.12 active TG t/s (−1.08%), 1,312.86 vs
 (+0.95%). The packed 4K/1 win does not transfer, matching the wide
 DSA selector's profile sensitivity. `DS4_M5_PP_QKV_OVERLAP=1` stays
 opt-in. Logs are under `ds4-pp-qkv-integrated.uPyajh`.
+
+**Expert MXFP4 128-route token tile.** Extended the direct writeback
+expert kernel to 128-route tiles using the full 32 KB of M5
+threadgroup memory (device limit confirmed at 32,768 B), halving
+each expert's per-token-tile weight re-reads. Nano logits matched
+exactly at 4,001 and 4,513 tokens and on the next decode step, with
+168 `widths128` dispatches in the trace. The same-trace kernel time
+was 1,669.83 ms (9.94 ms average) vs 1,493.78 ms (8.89 ms) for the
+64-route kernel, and four 12-session 4K/1 serving trials averaged
+1,241.71 vs 1,366.25 active PP t/s (−9.12%) with TTFT 38,649.34 vs
+35,115.44 ms (+10.06%). The occupancy cost of a 32 KB
+threadgroup-memory tile outweighs the reduced weight traffic;
+M5 sustains more 16 KB tiles per core. Removed without promotion.
+Logs and diff are under `ds4-pp-expert-tile128.mj5E04`.
