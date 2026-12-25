@@ -2376,3 +2376,15 @@ switch only affects decode selection, indicating run-to-run drift
 in this mixed workload. The forced-MTP gains do not establish an
 adaptive-MTP gain. Keep the opt-in and leave the launcher default
 unchanged. Logs are under `ds4-nano-integrated.lD8wNH`.
+
+**Q8 prefill wide prefix with a normal tail.** Used 128-token TensorOps
+tiles for the bulk of an otherwise narrow-tiled prompt, retaining the
+original tail kernels. Nano logits matched exactly at 4,000 and
+4,511 tokens and on the next decode step. The 4,000-token Q8 trace
+improved from 758.02 to 601.67 ms, with 328 wide prefix passes.
+Eight 12-session 4K/1 serving trials averaged 1,299.16 vs 1,283.66
+active PP t/s (+1.21%), with overlapping ranges. Four single-request
+trials averaged 1,379.75 vs 1,382.56 t/s (−0.20%), with no repeatable
+gain in either order. All 100 requests completed without errors.
+Removed without promotion. Logs and diff are under
+`ds4-pp-q8-wide-prefix.edEBXO`.
