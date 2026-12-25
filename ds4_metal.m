@@ -55803,7 +55803,9 @@ int ds4_gpu_m5_dsa_select_tensor(
     if (!split) {
         m5_order_after_previous();
         bool wide = false;
-        if (width >= 131072) {
+        const char *wide_decode = getenv("DS4_M5_DSA_WIDE_DECODE");
+        if (width >= 131072 ||
+            (n_tokens <= 2 && wide_decode && strcmp(wide_decode, "1") == 0)) {
             @autoreleasepool {
                 id<MTLComputePipelineState> __strong *p = &g_m5_pipelines[M5_K_DSA_SELECT1024];
                 if (!*p) *p = ds4_gpu_get_pipeline(m5_kernel_names[M5_K_DSA_SELECT1024]);
