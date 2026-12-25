@@ -2035,29 +2035,26 @@ gate-overlap environment plus `DS4_M5_GDP_SESSION_BATCH=1`, port
 | attn-batch (ctl/var/var/ctl/ctl/var) | 228.81 | 231.87 | 231.56 | 232.01 | 221.66 | 224.17 | +0.75% (229.20 vs 227.49) |
 
 The p50 cross-check agrees (253.25 vs 251.07, +0.87%; p50 positive in
-all three paired rounds). All 36 requests completed without errors;
+all three paired rounds). All 72 requests completed without errors;
 no resident-slot queueing in any trial. The gain is within trial
 noise on the mean metric (control spread 221.66-232.01 overlaps the
 variant spread 224.17-231.87; one paired round negative) and far
-below the GDP batch's non-overlapping +2.6%: the DSA key selection
-(~960 dispatches per step at 12 sessions) and the idx-k layernorm
-(~96 per step) remain per-session, so the batch only removes ~256 of
-the ~1344 per-session attention dispatches per step (36 to 4 per
-attention block), and direct per-dispatch CPU timing shows encode
-cost is ~9 ns — the remaining per-dispatch GPU launch overhead is
-not large enough to make the difference measurable. The declared-parameter mechanism now covers both state
-families, but the dispatch-count headroom in attention is smaller
-than the GDP family's. Removed from Edge without packaging it. Raw
+below the GDP batch's non-overlapping +2.6%. DSA key selection and
+idx-k layernorm remain per-session. At full width the three batched
+kernels remove 256 dispatches per step (36 to 4 per attention block,
+eight blocks); the DSA dispatch count depends on context length and
+is higher above the split-selection threshold. Removed from Edge
+without packaging it. Raw
 logs retained in the local `ds4-k64-q8` directory
 (`bench-attn-batch`).
 
-**Decode GPU-saturation profile and family-cost isolation (round-end
+**Decode command-buffer profile and family-cost isolation (round-end
 study).** After the attention session batch came out neutral, a
 profiling pass established where the decode step's time actually goes,
 using the existing `DS4_METAL_CB_TIMES` command-buffer probe (per-buffer
 GPU span) and `DS4_M5_BATCH_PROFILE` (per-stage split) on the standard
-12-session, 2K/1024, forced-MTP workload (port 18458, same environment
-as the benchmark recipe).
+12-session, 54-token prompt / up to 512 generated tokens, forced-MTP
+diagnostic workload (port 18458).
 
 Per step (means over the steady-state run):
 
@@ -2071,43 +2068,62 @@ Per step (means over the steady-state run):
 Command-buffer accounting over 23.3 s of decode: 335 large buffers
 (target forwards, 58.6 ms mean GPU span) plus 679 small buffers
 (draft/advance, 2.9 ms mean). Summed GPU span is 92.9% of decode wall
-time; summed CPU encode is 1.7% (~9 ns/dispatch, reconfirming the
-earlier per-dispatch measurement). Per-buffer commit overhead is
-0.21 ms mean. Decode is GPU-saturated: the step is bound by the
-62 ms of GPU work in the target forward, not by encode, dispatch
-launch, or CPU sampling.
+time, including any gaps inside those spans; summed CPU encode is
+1.7%. The large buffers' commit-to-done time exceeded their GPU span
+by 0.21 ms on average. The target forward dominates this workload;
+the command-buffer span alone does not measure GPU utilization or
+isolate kernel launch costs.
 
 Family isolation (temporary timing-only gates that no-op a family's
-kernels while the rest of the step runs on stale data; MTP disabled so
-every step is exactly 12 rows and no acceptance coupling distorts the
-batch size):
+kernels while the rest of the step runs on stale data; MTP disabled,
+with 12 rows in the steady-state samples). These are timing deltas
+from separate runs, not isolated kernel measurements:
 
-| Family | Cost @12 rows | Scaled to 24-row step |
+| Diagnostic arm | Mean target time | Difference from baseline |
 | --- | ---: | ---: |
-| attention (attn_nope/pair/merge + DSA select + idx q/w projections) | 0.7 ms (48.39 to 47.70 ms) | ~1.4 ms (2-3%) |
-| GDP (conv4 + scan) | 3.4 ms (48.39 to 44.95 ms) | ~7 ms (11%) |
-| DSA selection only (separate A/B, MTP on) | ~0 ms (61.96 vs 62.45 ms) | ~0 ms |
+| baseline | 48.44 ms | — |
+| skip attention compute | 47.71 ms | −0.74 ms |
+| skip GDP conv4 + scan | 44.88 ms | −3.56 ms |
 
-The remainder of the 62 ms target forward — MoE (28 blocks) plus the
-dense projections, layernorms and embeddings — is ~52 ms, ~84% of the
-step, and sits at its tuned Q8/MXFP4 local optimum (the nax 64-row
-tile family; p4/r32/k64/u2 variants all lost earlier this round).
+Means are unweighted across the eight profile windows per arm.
+Changing intermediates also changes downstream routing. These deltas
+cannot be scaled to the 24-row MTP step or used to attribute its
+remaining time to MoE. The separate MTP-on DSA-skip diagnostic used
+the same short prompt. It did not reach Nano's 2,048-key sparse
+threshold, so it did not measure the sparse selection chain or its
+launch cost.
 
-The DSA result is the notable one: skipping all ~960 selection
-dispatches per step (scores + 4 hist/pick passes + count + write, at
-12 sessions x 8 attention blocks) leaves the target time unchanged
-within noise. Tiny per-dispatch kernels carry no measurable GPU-side
-launch cost on this runtime; the GDP batch win (+2.6% for 288
-dispatches) came from amortizing real per-dispatch work, not from
-removing empty launches. A batched DSA selection kernel was therefore
-not pursued.
+The temporary gates were removed. The measurements establish that
+target forward is the largest stage on this workload. Separating its
+dense Q8 and routed MXFP4 work requires direct timing with both paths
+intact. The original logs were written under the local `ds4-k64-q8`
+directory (`prof-gpu`, `ab-dsa`, `ab-fam0`).
 
-Conclusion for this platform (M5 Max, macOS 26.7.3,
-AGXG17CDevice): dispatch-count and command-boundary reduction is
-exhausted (GDP batch taken, attention batch neutral, DSA free). The
-remaining headroom is inside the ~52 ms of target-forward MoE GPU work
-itself — a kernel-level matmul research direction with no guaranteed
-payoff above the 4-trial noise floor (~2%). The temporary gates used
-for this study were removed; no permanent change resulted. Raw logs
-retained in the local `ds4-k64-q8` directory (`prof-gpu`, `ab-dsa`,
-`ab-fam0`).
+**Direct matmul timing, sparse decode.** Profiled Edge `04ea04b7`
+with `DS4_METAL_ENCODER_TIMELINE`, the promoted decode switches on,
+and forced MTP. Twelve concurrent greedy Nano requests each used
+2,312 prompt tokens and generated 96 tokens. All 12 completed; the
+server logged 12 resident-slot queue entries. The sample contains
+49 full-width target buffers identified by their 56 routed matmul
+dispatches (28 up and 28 down), each on a 240-route grid (24 rows).
+
+| GPU timing per full-width target buffer | Median |
+| --- | ---: |
+| Target buffer span | 67.31 ms |
+| Routed MXFP4 up + down | 27.34 ms |
+| Routed MXFP4 up / down separately | 14.73 / 12.56 ms |
+| Dedicated Q8 passes | 16.94 ms |
+| All Q8-containing passes, including mixed concurrent groups | 25.45 ms |
+| Sparse DSA score and select passes | 1.71 ms |
+
+The mixed passes do not expose Q8's individual contribution. The
+timeline inserts encoder boundaries, so these are diagnostic timings,
+not a throughput result. Sparse DSA ran 192 score/select dispatches
+per full-width buffer at this context length. Routed MXFP4 is the
+largest separately timed family; a candidate for byte-exact testing
+is computing four expert output rows per SIMDgroup to reuse input
+loads while retaining each output's existing lane mapping, FMA order,
+and reduction. The previous wider-threadgroup trial kept two output
+rows per SIMDgroup and tested a different change. No kernel candidate
+was timed here. Trace and request results were saved in the local
+`ds4-matmul-sparse.sAG59s` directory.
