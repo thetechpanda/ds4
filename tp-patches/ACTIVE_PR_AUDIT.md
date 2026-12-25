@@ -2364,3 +2364,15 @@ TensorOps time increased from 599.44 to 2,463.29 ms. Four
 32.01% mean loss and a 47.15% increase in mean TTFT. All 48
 requests succeeded with 12 queue entries per trial. Removed without
 promotion. Logs and diff are under `ds4-pp-q8-n256.47pNTA`.
+
+**Integrated wide DSA check with launcher settings.** Rebuilt the
+promoted source and passed `ds4_test --server` and launcher syntax
+validation. Four 12-session 8K/512 trials used native packed exact
+prefill and adaptive MTP with history lookup enabled (control/variant/
+variant/control). All 48 requests passed with 12 queue entries each.
+Mean TG was 217.94 / 208.62 / 216.90 / 214.00 t/s; aggregate
+mean fell 1.49% and p50 fell 1.38%. PP fell 3.51%, even though the
+switch only affects decode selection, indicating run-to-run drift
+in this mixed workload. The forced-MTP gains do not establish an
+adaptive-MTP gain. Keep the opt-in and leave the launcher default
+unchanged. Logs are under `ds4-nano-integrated.lD8wNH`.
