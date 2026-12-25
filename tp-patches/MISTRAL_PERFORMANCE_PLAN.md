@@ -306,6 +306,20 @@ capped by top_k 2048 with max 4-head reuse) or already rejected
 (router). The PP is at its optimization floor for the current kernel
 structure.
 
+The 8K decode breakdown reaches the same floor: the Q8 nax projection
+(267 ms, 40%) is at its 64-row/48-TG 2-stage optimum and the MXFP4
+route-pair expert pass (153 ms, 23%) is work-bound (wide tile lost).
+The Q8 nax PP tile (n128) uses a fixed 8 KB threadgroup buffer, so it
+is not occupancy-limited and is a deliberate GEMM tile, not a
+suboptimal default. The `gdp_scan_simd` pass (4% of both profiles,
+32 GDP blocks) is a sequential gated delta-product recurrence over
+tokens; parallelizing it would re-associate the float recurrence and
+break byte-exact parity, and widening its column-per-simdgroup tiling
+halves threadgroups (the pattern that lost for the wide route-pair).
+No measured actionable kernel improvement remains for TG or PP on the
+current structure; the remaining passes are small, capped, sequential,
+or already rejected.
+
 **Goal command:**
 
 ```text
