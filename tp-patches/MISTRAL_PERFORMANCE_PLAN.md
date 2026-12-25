@@ -283,10 +283,12 @@ promotion; see the [Nano audit](ACTIVE_PR_AUDIT.md).
 The F32 router reduction and Q8 wide-prefix candidates improved
 isolated pass timings but did not show repeatable serving wins.
 Step 0026.15 retains `DS4_M5_PP_QKV_OVERLAP=1` after exact real-Nano
-parity and +3.94% active PP at 12 sessions / 4K. Next, measure the
-overlap on longer and mixed requests before considering a default
-change. Keep the wide TG selector explicit: it did not reproduce
-its forced-MTP win under the 8K adaptive serving profile.
+parity and +3.94% active PP at 12 sessions / 4K. Its 8K adaptive
+serving check was a loss (−1.08% TG, −0.99% PP), the same profile
+sensitivity as the wide TG selector, so both stay explicit opt-ins
+while the launcher defaults are unchanged. Next, profile the packed
+4K prefill pass breakdown (expert MXFP4, attention, DSA select,
+projections) to target the dominant remaining PP work.
 
 **Goal command:**
 
