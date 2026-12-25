@@ -2168,3 +2168,15 @@ trial. The throughput ranges overlap and the extra pair gained only
 0.43%. Together with the slower traced expert passes, this was not
 enough evidence for promotion. Logs and diff are under the local
 `ds4-pp-scatter.RiOy0D` directory.
+
+**MXFP4 prefill two-pass output transpose (8 KiB scratch).** Kept
+coalesced writes, halved threadgroup scratch, and split the output
+transpose at 32 routes for 48- and 64-route tiles. Nano logits were
+byte-identical at 4,096 and 4,608 tokens and on the next decode step;
+the trace confirmed 112 candidate dispatches. In the same 12-request
+4K/1 serving workload, active PP was 1,323.73 / 1,063.01 / 1,061.64 /
+1,269.09 t/s (control/variant/variant/control), a mean loss of
+18.06% (1,062.33 vs 1,296.41 t/s). Mean TTFT increased 21.99%
+(45.17 vs 37.02 s). All 48 requests completed without errors, with
+12 resident-slot queue entries per trial. Removed without promotion;
+logs and diff are under the local `ds4-pp-half-scratch.ZnX4nP` directory.
