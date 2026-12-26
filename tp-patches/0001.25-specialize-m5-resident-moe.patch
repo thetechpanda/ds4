@@ -1,8 +1,8 @@
 diff --git a/metal/moe.metal b/metal/moe.metal
-index c5c0fb60ad922f5caf74ba074d1e4d7cb7f992d3..1ad4718bb84a44a7158096f27414649a0d414359 100644
+index e36092ec..8fd569b6 100644
 --- a/metal/moe.metal
 +++ b/metal/moe.metal
-@@ -3271,12 +3271,36 @@ void mmv_fn(
+@@ -3359,12 +3359,36 @@ void mmv_fn(
      disp_fn(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
  }
  
@@ -40,7 +40,7 @@ index c5c0fb60ad922f5caf74ba074d1e4d7cb7f992d3..1ad4718bb84a44a7158096f27414649a
  kernel void kernel_mul_mv_id(
          constant ds4_metal_args_mul_mv_id & args,
          device const char * src0s,
-@@ -3290,53 +3314,56 @@ kernel void kernel_mul_mv_id(
+@@ -3378,53 +3402,56 @@ kernel void kernel_mul_mv_id(
          ushort sgitg[[simdgroup_index_in_threadgroup]]) {
      (void)tiitg;
  
@@ -113,7 +113,7 @@ index c5c0fb60ad922f5caf74ba074d1e4d7cb7f992d3..1ad4718bb84a44a7158096f27414649a
          /*.ne1  =*/ 1,
          /*.nr0  =*/ args.nr0,
          /*.r2   =*/ 1,
-@@ -3361,6 +3388,7 @@ typedef decltype(kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q8_0_f32_impl<N_R0_Q8_0>>
+@@ -3449,6 +3476,7 @@ typedef decltype(kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q8_0_f32_impl<N_R0_Q8_0>>
  // Host-visible decode MoE matvec variants for the DS4 quant formats.
  template [[host_name("kernel_mul_mv_id_q8_0_f32")]]    kernel kernel_mul_mv_id_q8_0_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q8_0_f32_impl<N_R0_Q8_0>>>;
  template [[host_name("kernel_mul_mv_id_q2_K_f32")]]    kernel kernel_mul_mv_id_q_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q2_K_f32_impl<N_R0_Q2_K>>>;
@@ -121,7 +121,7 @@ index c5c0fb60ad922f5caf74ba074d1e4d7cb7f992d3..1ad4718bb84a44a7158096f27414649a
  template [[host_name("kernel_mul_mv_id_q4_K_f32")]]    kernel kernel_mul_mv_id_q_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q4_K_f32_impl<N_R0_Q4_K>>>;
  template [[host_name("kernel_mul_mv_id_q8_K_f32")]]    kernel kernel_mul_mv_id_q_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q8_K_f32_impl<N_R0_Q8_K>>>;
  template [[host_name("kernel_mul_mv_id_iq2_xxs_f32")]] kernel kernel_mul_mv_id_q_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_iq2_xxs_f32_impl<N_R0_IQ2_XXS>>>;
-@@ -3725,6 +3753,7 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_f32(
+@@ -3813,6 +3841,7 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_f32(
  // routed activation dispatch and avoids rereading the gate/up rows before the
  // down projection.  The host uses this only for the normal release path where
  // diagnostics do not request clamped gate/up intermediates.
@@ -129,7 +129,7 @@ index c5c0fb60ad922f5caf74ba074d1e4d7cb7f992d3..1ad4718bb84a44a7158096f27414649a
  kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32(
          constant ds4_metal_args_mul_mv_id & args,
          constant ds4_metal_dsv4_moe_swiglu_weight_args & act,
-@@ -3742,25 +3771,29 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32(
+@@ -3830,25 +3859,29 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32(
          ushort tiisg[[thread_index_in_simdgroup]],
          ushort sgitg[[simdgroup_index_in_threadgroup]]) {
      const short NSG = FC_mul_mv_nsg;
@@ -167,7 +167,7 @@ index c5c0fb60ad922f5caf74ba074d1e4d7cb7f992d3..1ad4718bb84a44a7158096f27414649a
      device const float *y =
          (device const float *)(src1 + i11 * args.nb11 + i12 * args.nb12);
  
-@@ -3822,10 +3855,10 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32(
+@@ -3914,10 +3947,10 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32(
              sumg[row] += dg * sg;
              sumu[row] += du * su;
  
@@ -182,7 +182,7 @@ index c5c0fb60ad922f5caf74ba074d1e4d7cb7f992d3..1ad4718bb84a44a7158096f27414649a
          }
  
          y4 += 32 * 32;
-@@ -3849,7 +3882,7 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32(
+@@ -3942,7 +3975,7 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32(
          reduced_gate[row] = simd_sum(sumg[row]);
          reduced_up[row] = simd_sum(sumu[row]);
      }
@@ -191,7 +191,7 @@ index c5c0fb60ad922f5caf74ba074d1e4d7cb7f992d3..1ad4718bb84a44a7158096f27414649a
          const uint out_row = first_row + tiisg;
          const float gate = reduced_gate[tiisg] * 0.25f;
          const float up = reduced_up[tiisg] * 0.25f;
-@@ -3868,6 +3901,11 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32(
+@@ -3961,6 +3994,11 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32(
      (void)tiitg;
  }
  
@@ -203,7 +203,7 @@ index c5c0fb60ad922f5caf74ba074d1e4d7cb7f992d3..1ad4718bb84a44a7158096f27414649a
  kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_f32(
          constant ds4_metal_args_mul_mv_id & args,
          constant ds4_metal_dsv4_moe_swiglu_weight_args & act,
-@@ -3885,25 +3923,29 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_f32(
+@@ -3978,25 +4016,29 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_f32(
          ushort tiisg[[thread_index_in_simdgroup]],
          ushort sgitg[[simdgroup_index_in_threadgroup]]) {
      constexpr short NSG = 4;
@@ -241,7 +241,7 @@ index c5c0fb60ad922f5caf74ba074d1e4d7cb7f992d3..1ad4718bb84a44a7158096f27414649a
      device const float *y =
          (device const float *)(src1 + i11 * args.nb11 + i12 * args.nb12);
  
-@@ -3974,10 +4016,10 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_f32(
+@@ -4071,10 +4113,10 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_f32(
              sumg[row] += dg * sg;
              sumu[row] += du * su;
  
@@ -256,7 +256,7 @@ index c5c0fb60ad922f5caf74ba074d1e4d7cb7f992d3..1ad4718bb84a44a7158096f27414649a
          }
  
          y4 += 32 * 32;
-@@ -4001,7 +4043,7 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_f32(
+@@ -4099,7 +4141,7 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_f32(
          reduced_gate[row] = simd_sum(sumg[row]);
          reduced_up[row] = simd_sum(sumu[row]);
      }
@@ -265,7 +265,7 @@ index c5c0fb60ad922f5caf74ba074d1e4d7cb7f992d3..1ad4718bb84a44a7158096f27414649a
          const uint out_row = first_row + tiisg;
          const float gate = reduced_gate[tiisg] * 0.25f;
          const float up = reduced_up[tiisg] * 0.25f;
-@@ -4020,6 +4062,10 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_f32(
+@@ -4118,6 +4160,10 @@ kernel void kernel_mul_mv_id_iq2_xxs_pair_swiglu_pack2_overlap_f32(
      (void)tiitg;
  }
  
@@ -276,7 +276,7 @@ index c5c0fb60ad922f5caf74ba074d1e4d7cb7f992d3..1ad4718bb84a44a7158096f27414649a
  
  kernel void kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32(
          constant ds4_metal_args_mul_mv_id & args,
-@@ -6194,6 +6240,7 @@ kernel void kernel_mul_mv_id_iq2_xxs_sum6_f32(
+@@ -6292,6 +6338,7 @@ kernel void kernel_mul_mv_id_iq2_xxs_sum6_f32(
      (void)tgpig;
  }
  
@@ -284,7 +284,7 @@ index c5c0fb60ad922f5caf74ba074d1e4d7cb7f992d3..1ad4718bb84a44a7158096f27414649a
  kernel void kernel_mul_mv_id_q2_K_sum6_f32(
          constant ds4_metal_args_mul_mv_id & args,
          device const char * src0s,
-@@ -6208,9 +6255,26 @@ kernel void kernel_mul_mv_id_q2_K_sum6_f32(
+@@ -6306,9 +6353,26 @@ kernel void kernel_mul_mv_id_q2_K_sum6_f32(
          ushort sgitg[[simdgroup_index_in_threadgroup]]) {
      const short NSG = FC_mul_mv_nsg;
      const short nr0 = N_R0_Q2_K;
@@ -313,7 +313,7 @@ index c5c0fb60ad922f5caf74ba074d1e4d7cb7f992d3..1ad4718bb84a44a7158096f27414649a
      device const int32_t *token_ids = (device const int32_t *)(ids + (uint64_t)token * args.nbi1);
      device const char *token_src1 = src1 + (uint64_t)token * args.nb12;
  
-@@ -6224,9 +6288,10 @@ kernel void kernel_mul_mv_id_q2_K_sum6_f32(
+@@ -6322,9 +6386,10 @@ kernel void kernel_mul_mv_id_q2_K_sum6_f32(
  
      for (int expert_slot = 0; expert_slot < n_expert; expert_slot++) {
          const int32_t expert = token_ids[expert_slot];
@@ -324,10 +324,10 @@ index c5c0fb60ad922f5caf74ba074d1e4d7cb7f992d3..1ad4718bb84a44a7158096f27414649a
 +            !ds4_tp_owns_expert(expert, args.ne02, args.tp_rank, args.tp_world)) continue;
 +        device const block_q2_K * x = (device const block_q2_K *)(src0s + (int64_t)(expert - tp_expert_base)*nb02 + first_row*nb01);
 +        device const float * y = (device const float *)(token_src1 + expert_slot*nb11);
-         device const float * y4 = y + ix * QK_K + 128 * iq + 8 * ir;
- 
-         for (int ib = ix; ib < nb; ib += 4) {
-@@ -6281,7 +6346,7 @@ kernel void kernel_mul_mv_id_q2_K_sum6_f32(
+ #ifdef DS4_TRELLIS_H
+         ds4_tq_mv<block_q2_K, dequantize_q2_K>(x, nullptr, y, tiisg, nb, nr0, sumf, nullptr);
+ #else
+@@ -6383,7 +6448,7 @@ kernel void kernel_mul_mv_id_q2_K_sum6_f32(
          const float sum_all = simd_sum(sumf[row]);
          if (tiisg == 0) {
              float outv = sum_all;
@@ -336,7 +336,7 @@ index c5c0fb60ad922f5caf74ba074d1e4d7cb7f992d3..1ad4718bb84a44a7158096f27414649a
                  outv += ((device const float *) add_in)[first_row + row];
              }
              dst_f32[first_row + row] = outv;
-@@ -6293,6 +6358,12 @@ kernel void kernel_mul_mv_id_q2_K_sum6_f32(
+@@ -6395,6 +6460,12 @@ kernel void kernel_mul_mv_id_q2_K_sum6_f32(
      (void)tgpig;
  }
  
@@ -350,7 +350,7 @@ index c5c0fb60ad922f5caf74ba074d1e4d7cb7f992d3..1ad4718bb84a44a7158096f27414649a
          constant ds4_metal_args_mul_mv_id & args,
          device const char * src00,
 diff --git a/speed-bench/README.md b/speed-bench/README.md
-index 53c8342e719136e64434978a875f0fb89328892a..926293e4b04b7a94d93daeef362b55ea7f5cbfd9 100644
+index 53c8342e..926293e4 100644
 --- a/speed-bench/README.md
 +++ b/speed-bench/README.md
 @@ -44,6 +44,107 @@ row is bit-identical and, with `--include-selection`, both variants select the
@@ -463,7 +463,7 @@ index 53c8342e719136e64434978a875f0fb89328892a..926293e4b04b7a94d93daeef362b55ea
  
 diff --git a/tests/test_metal_q2_decode_exact.c b/tests/test_metal_q2_decode_exact.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..e06601537843843fade99d80900444cb17f0128d
+index 00000000..e0660153
 --- /dev/null
 +++ b/tests/test_metal_q2_decode_exact.c
 @@ -0,0 +1,362 @@

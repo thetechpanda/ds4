@@ -8,7 +8,7 @@ See [AGENTS.md](AGENTS.md) for PR-status, review-document, and patch-maintenance
 rules. For ongoing Nano performance work, follow the [Mistral performance execution plan](MISTRAL_PERFORMANCE_PLAN.md).
 
 This directory rebuilds the experimental code tree from upstream `main` at
-`dd23541a` (full SHA and tree pins in `series.json`). The 99-step recipe starts with
+`3386db40` (full SHA and tree pins in `series.json`). The 99-step recipe starts with
 `0000-mistral.patch`. The first step applies directly to that base with
 `git apply --index` and produces the source tree of `mistral+main`; the
 remaining Edge steps produce the current Edge source tree. The 48 individual
@@ -35,6 +35,18 @@ Step 0026.15 adds `DS4_M5_PP_QKV_OVERLAP=1` as an opt-in for
 overlapping resident Q8 prompt projections on M5.
 The packaging commits maintain this directory.
 See the [upstream submission plan](MISTRAL_UPSTREAM.md).
+
+**2026-12-27 — trellis expert staging fix folded into owning component.**
+The 64-row Mistral expert kernel (`m5_expert_tile_r`) staged weights with an
+unguarded `qwen4_mm_stage8` call that cannot decode TQ2/TQ2_5 calibrated 2-bit
+blocks (marker: block scale d < 0), producing NaN on the `m5_f32_trellis`
+parity case. The fix replaces the call with the trellis-aware `m5_stage8`
+under `#ifdef DS4_TRELLIS_H`, mirroring the legacy kernel's pattern. Folded
+into `0033-pr1435-mistral-prefill-kernels.patch` (step 0000 component) per the
+rebase checklist. 21 patches regenerated, 78 retained. No speed,
+large-inference, CUDA, or distributed claims. The superseded pre-fix candidate
+packaging (commit 5ba66000) is archived in-tree at `archive/20261227/` and
+preserved at backup ref `backup/edge-3386db40-pre-trellis-fix`.
 
 The original integration bundle was reconstructed
 from historical sources and projected onto the net diff against upstream;

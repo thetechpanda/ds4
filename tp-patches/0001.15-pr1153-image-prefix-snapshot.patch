@@ -1,8 +1,8 @@
 diff --git a/ds4.c b/ds4.c
-index 71b04fbcc6adad0bf682544bb78f2da81a1f07b2..0d81ec90bb1a2448cd31da37497adc80b27b0309 100644
+index 424e0b3c..db1902dc 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -48629,6 +48629,10 @@ int ds4_token_assistant(ds4_engine *e) {
+@@ -48678,6 +48678,10 @@ int ds4_token_assistant(ds4_engine *e) {
      return e->vocab.assistant_id;
  }
  
@@ -14,10 +14,10 @@ index 71b04fbcc6adad0bf682544bb78f2da81a1f07b2..0d81ec90bb1a2448cd31da37497adc80
          const float *logits,
          uint32_t     begin,
 diff --git a/ds4.h b/ds4.h
-index 1fc3ab4cf70c04deafe013b71231fd0b39728445..7fbbd71d7e7c73fd3ea3181a19c1b4ff0b8a362c 100644
+index b9df1a44..f25c6ae8 100644
 --- a/ds4.h
 +++ b/ds4.h
-@@ -434,6 +434,7 @@ bool ds4_token_is_stop_for_think_mode(ds4_engine *e,
+@@ -442,6 +442,7 @@ bool ds4_token_is_stop_for_think_mode(ds4_engine *e,
                                        ds4_think_mode mode);
  int ds4_token_user(ds4_engine *e);
  int ds4_token_assistant(ds4_engine *e);
@@ -26,7 +26,7 @@ index 1fc3ab4cf70c04deafe013b71231fd0b39728445..7fbbd71d7e7c73fd3ea3181a19c1b4ff
  /* Tensor-parallel binding: allocates the GPU gate slab, registers it with
   * the transport and arms the per-layer gate machinery.  Call once, after
 diff --git a/ds4_help.c b/ds4_help.c
-index 7354084c8e43fe3733a3cd1703ffe0a9787b5047..7e7579b84a96eba292a283e1de66c4e6eb85e5bb 100644
+index 7354084c..7e7579b8 100644
 --- a/ds4_help.c
 +++ b/ds4_help.c
 @@ -384,6 +384,7 @@ static void print_kv_cache(FILE *fp, const help_colors *c) {
@@ -38,10 +38,10 @@ index 7354084c8e43fe3733a3cd1703ffe0a9787b5047..7e7579b84a96eba292a283e1de66c4e6
      opt(fp, c, "--tool-memory-max-ids N", "Exact tool-call IDs kept in RAM. Default: 100000");
      fputc('\n', fp);
 diff --git a/ds4_server.c b/ds4_server.c
-index f406597626461231b10201ab07c09ec327d22b93..ba9b49f5abd56c1cbcfc71f7724da2024f00b47c 100644
+index 59196072..cd892829 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -10437,6 +10437,7 @@ struct server {
+@@ -10564,6 +10564,7 @@ struct server {
      tool_memory tool_mem;
      server_image_cache image_cache; /* Protected by inference_mu. */
      bool disable_exact_dsml_tool_replay;
@@ -49,7 +49,7 @@ index f406597626461231b10201ab07c09ec327d22b93..ba9b49f5abd56c1cbcfc71f7724da202
      bool enable_cors;
      pthread_mutex_t tool_mu;
      pthread_mutex_t kv_mu;
-@@ -13935,6 +13936,115 @@ static void *decode_worker_main(void *arg) {
+@@ -14129,6 +14130,115 @@ static void *decode_worker_main(void *arg) {
      return NULL;
  }
  
@@ -165,7 +165,7 @@ index f406597626461231b10201ab07c09ec327d22b93..ba9b49f5abd56c1cbcfc71f7724da202
  /* Execute one request on the worker-owned session.
   *
   * Clients resend full prompts as text.  The worker first tries the old exact
-@@ -14316,6 +14426,40 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+@@ -14514,6 +14624,40 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
          ds4_tokens_free(&prefix);
      }
  
@@ -205,8 +205,8 @@ index f406597626461231b10201ab07c09ec327d22b93..ba9b49f5abd56c1cbcfc71f7724da202
 +
      int prompt_sync_rc = multimodal ?
          server_session_sync_multimodal(s, slot, prompt_for_sync,
-                                        j->req.images, j->req.image_count,
-@@ -16085,6 +16229,7 @@ typedef struct {
+                                        &j->req, &progress,
+@@ -16306,6 +16450,7 @@ typedef struct {
      kv_cache_options kv_cache;
      bool kv_cache_reject_different_quant;
      bool disable_exact_dsml_tool_replay;
@@ -214,7 +214,7 @@ index f406597626461231b10201ab07c09ec327d22b93..ba9b49f5abd56c1cbcfc71f7724da202
      int tool_memory_max_ids;
      bool enable_cors;
      int batched_sessions;
-@@ -16174,6 +16319,8 @@ static void server_close_resources(server *s) {
+@@ -16395,6 +16540,8 @@ static void server_close_resources(server *s) {
          live_tool_state_free(&slot->anthropic_live);
          visible_live_free(&slot->thinking_live);
          free(slot->live_text);
@@ -223,7 +223,7 @@ index f406597626461231b10201ab07c09ec327d22b93..ba9b49f5abd56c1cbcfc71f7724da202
          if (slot->session) ds4_session_free(slot->session);
      }
      free(s->slot_threads);
-@@ -16351,6 +16498,8 @@ static server_config parse_options(int argc, char **argv) {
+@@ -16572,6 +16719,8 @@ static server_config parse_options(int argc, char **argv) {
              c.kv_cache_reject_different_quant = true;
          } else if (!strcmp(arg, "--disable-exact-dsml-tool-replay")) {
              c.disable_exact_dsml_tool_replay = true;
@@ -232,7 +232,7 @@ index f406597626461231b10201ab07c09ec327d22b93..ba9b49f5abd56c1cbcfc71f7724da202
          } else if (!strcmp(arg, "--tool-memory-max-ids")) {
              c.tool_memory_max_ids = parse_int_arg(need_arg(&i, argc, argv, arg), arg);
          } else if (!strcmp(arg, "--quality")) {
-@@ -16611,6 +16760,7 @@ int main(int argc, char **argv) {
+@@ -16832,6 +16981,7 @@ int main(int argc, char **argv) {
      s.last_prefill_slot = slot_count - 1;
      s.default_tokens = cfg.default_tokens;
      s.disable_exact_dsml_tool_replay = cfg.disable_exact_dsml_tool_replay;
@@ -240,7 +240,7 @@ index f406597626461231b10201ab07c09ec327d22b93..ba9b49f5abd56c1cbcfc71f7724da202
      s.tool_mem.max_entries = cfg.tool_memory_max_ids;
      s.enable_cors = cfg.enable_cors;
      s.slots = xmalloc((size_t)slot_count * sizeof(*s.slots));
-@@ -23718,6 +23868,118 @@ static void test_kv_cache_chat_anchor_ignores_multiturn_tail(void) {
+@@ -24142,6 +24292,118 @@ static void test_kv_cache_chat_anchor_ignores_multiturn_tail(void) {
      ds4_tokens_free(&prompt);
  }
  
@@ -359,7 +359,7 @@ index f406597626461231b10201ab07c09ec327d22b93..ba9b49f5abd56c1cbcfc71f7724da202
  static void test_kv_cache_continued_uses_aligned_frontiers(void) {
      kv_disk_cache kc = {0};
      kc.enabled = true;
-@@ -25247,6 +25509,11 @@ static void ds4_server_unit_tests_run(void) {
+@@ -25681,6 +25943,11 @@ static void ds4_server_unit_tests_run(void) {
      test_kv_cache_store_len_uses_configured_boundary();
      test_kv_cache_chat_anchor_uses_last_user_before_assistant();
      test_kv_cache_chat_anchor_ignores_multiturn_tail();

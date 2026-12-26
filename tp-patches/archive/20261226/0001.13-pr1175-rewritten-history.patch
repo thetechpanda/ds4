@@ -1,0 +1,182 @@
+diff --git a/ds4_server.c b/ds4_server.c
+index 898e8fffbfe02332a1130f05c5aa9c1cbdaeb79c..34ab58e17b95c20846f9b768c5a67405faaadf21 100644
+--- a/ds4_server.c
++++ b/ds4_server.c
+@@ -4177,7 +4177,12 @@ static void responses_prepare_live_continuation(server *s, request *r,
+                                                 const chat_msgs *msgs) {
+     if (!r || r->api != API_RESPONSES || !msgs || msgs->len == 0) return;
+ 
+-    int tail_start = msgs->len;
++    /* User messages queued after tool results are part of the new suffix.
++     * Keep them in the renderer, outside the remembered parent comparison. */
++    int tool_end = msgs->len;
++    while (tool_end > 0 && !strcmp(msgs->v[tool_end - 1].role, "user"))
++        tool_end--;
++    int tail_start = tool_end;
+     while (tail_start > 0) {
+         const chat_msg *m = &msgs->v[tail_start - 1];
+         if (strcmp(m->role, "tool") && strcmp(m->role, "function")) break;
+@@ -17024,21 +17029,126 @@ static void test_slot_probe_live_state_tiers(void) {
+     {
+         server_slot slot = {0};
+         slot.session = ds4_session_new_test_checkpoint(ckpt_tok, 10);
+-        slot.responses_live.valid = true;
+-        slot.responses_live.live_tokens = 10;
+-        slot.responses_live.visible_text = xstrdup("<sys>turn1 ");
+-        slot.responses_live.visible_len = strlen(slot.responses_live.visible_text);
+-        job j = {0};
+-        j.req.api = API_RESPONSES;
+-        j.req.prompt_text = xstrdup("<sys>turn1 turn2");
+-        ds4_tokens_push(&j.req.prompt, 999);  /* token prefix diverges */
+-        slot_reuse pr = slot_probe_reuse_locked(&s, &slot, &j.req);
+-        TEST_ASSERT(pr.kind == REUSE_RESPONSES_VISIBLE);
+-        TEST_ASSERT(pr.reuse_tokens == 10);
+-        TEST_ASSERT(pr.suffix_off == slot.responses_live.visible_len);
+-        /* Wrong frontier: the remembered state must name the live position. */
+-        slot.responses_live.live_tokens = 9;
+-        TEST_ASSERT(slot_probe_reuse_locked(&s, &slot, &j.req).kind ==
++        buf in = {0};
++
++        /* Frontier: the history before the model's assistant tool call. */
++        buf_printf(&in, "[%s,%s]", sys_pi, user_list);
++        request frontier;
++        prepare_qwen_responses_turn(&frontier, in.ptr, tools_a);
++        buf_free(&in);
++        TEST_ASSERT(frontier.full_input_key != NULL);
++        publish_qwen_tool_frontier(&s, &slot, &frontier, false, "call_live");
++
++        /* Unchanged parent: reuse succeeds by id even though the newest
++         * assistant's reasoning and formatting changed. */
++        buf_printf(&in, "[%s,%s,%s,%s]", sys_pi, user_list,
++                   pending_reformatted, result);
++        request replay;
++        prepare_qwen_responses_turn(&replay, in.ptr, tools_a);
++        buf_free(&in);
++        TEST_ASSERT(!replay.tool_delta_only);
++        TEST_ASSERT(replay.tool_parent_key != NULL);
++        TEST_ASSERT(!strcmp(replay.tool_parent_key, frontier.full_input_key));
++        TEST_ASSERT(probe_qwen_tool_replay(&s, &slot, &replay).kind ==
++                    REUSE_RESPONSES_TOOL_OUTPUT);
++        request_free(&replay);
++
++        /* A notification after the result is new suffix content, not part
++         * of the parent which generated the pending assistant call. */
++        const int notification_counts[] = {1, 9};
++        for (size_t n = 0; n < sizeof(notification_counts) / sizeof(notification_counts[0]); n++) {
++            buf_printf(&in, "[%s,%s,%s,%s", sys_pi, user_list,
++                       pending_reformatted, result);
++            for (int i = 0; i < notification_counts[n]; i++) {
++                buf_printf(&in, ",{\"role\":\"user\",\"content\":\"Notification %d.\"}", i);
++            }
++            buf_puts(&in, "]");
++            prepare_qwen_responses_turn(&replay, in.ptr, tools_a);
++            buf_free(&in);
++            TEST_ASSERT(!replay.tool_delta_only);
++            TEST_ASSERT(qwen_tool_ids_match(&slot, &replay, false));
++            TEST_ASSERT(replay.tool_parent_key != NULL);
++            if (replay.tool_parent_key)
++                TEST_ASSERT(!strcmp(replay.tool_parent_key, frontier.full_input_key));
++            slot_reuse pr = probe_qwen_tool_replay(&s, &slot, &replay);
++            TEST_ASSERT(pr.kind == REUSE_RESPONSES_TOOL_OUTPUT && pr.reuse_tokens == 10);
++            TEST_ASSERT(replay.responses_live_suffix_text != NULL);
++            if (replay.responses_live_suffix_text) {
++                const char *tail = replay.responses_live_suffix_text;
++                const char *start = "<|im_start|>user\n<tool_response>\na.c b.c\n</tool_response>";
++                const char *result = strstr(tail, start);
++                TEST_ASSERT(result != NULL);
++                TEST_ASSERT(strstr(tail, "<tool_call>") == NULL);
++                if (result) tail = result + strlen(start);
++                TEST_ASSERT(strstr(tail, "<tool_response>") == NULL);
++                for (int i = 0; i < notification_counts[n]; i++) {
++                    char text[48];
++                    snprintf(text, sizeof(text), "Notification %d.", i);
++                    const char *found = strstr(tail, text);
++                    TEST_ASSERT(found != NULL);
++                    if (found) {
++                        tail = found + strlen(text);
++                        TEST_ASSERT(strstr(tail, text) == NULL);
++                    }
++                }
++                TEST_ASSERT(strstr(tail, "<|im_start|>assistant\n<think>\n") != NULL);
++            }
++
++            /* Shifted token offsets can be rebased when the retained image
++             * identity matches; changed pixels or a stale frontier cannot. */
++            ds4_vision_span image = {.token_start = 2,
++                .embedding = {.token_count = 2, .fingerprint = {7}}};
++            ds4_session_set_test_images(slot.session, &image, 1);
++            replay.images = calloc(1, sizeof(*replay.images));
++            replay.images[0] = image;
++            replay.images[0].token_start++;
++            replay.image_count = 1;
++            TEST_ASSERT(!ds4_session_vision_prefix_matches(slot.session, replay.images, 1));
++            TEST_ASSERT(slot_probe_reuse_locked(&s, &slot, &replay).kind == REUSE_RESPONSES_TOOL_OUTPUT);
++            TEST_ASSERT(ds4_session_rebase_vision_state(slot.session, replay.images, 1));
++            TEST_ASSERT(replay.images[0].token_start == image.token_start);
++            replay.images[0].embedding.fingerprint[0] = 8;
++            TEST_ASSERT(slot_probe_reuse_locked(&s, &slot, &replay).kind == REUSE_NONE);
++            replay.images[0].embedding.fingerprint[0] = 7;
++            slot.responses_live.live_tokens = 9;
++            TEST_ASSERT(slot_probe_reuse_locked(&s, &slot, &replay).kind == REUSE_NONE);
++            slot.responses_live.live_tokens = 10;
++            ds4_session_set_test_images(slot.session, NULL, 0);
++            request_free(&replay);
++        }
++
++        /* Ordinary user input without a result must not acquire an ID tier.
++         * Nor may a suffix hide a later assistant turn or changed system. */
++        buf_printf(&in, "[%s,%s,%s]", sys_pi, user_list, notification);
++        prepare_qwen_responses_turn(&replay, in.ptr, tools_a);
++        buf_free(&in);
++        TEST_ASSERT(replay.full_input_key != NULL && replay.tool_parent_key == NULL);
++        TEST_ASSERT(replay.responses_live_call_ids.len == 0);
++        TEST_ASSERT(probe_qwen_tool_replay(&s, &slot, &replay).kind == REUSE_NONE);
++        request_free(&replay);
++        const char *barriers[] = {asst_dir, sys_other};
++        for (size_t i = 0; i < sizeof(barriers) / sizeof(barriers[0]); i++) {
++            buf_printf(&in, "[%s,%s,%s,%s,%s,%s]", sys_pi, user_list,
++                       pending, result, barriers[i], notification);
++            prepare_qwen_responses_turn(&replay, in.ptr, tools_a);
++            buf_free(&in);
++            TEST_ASSERT(replay.responses_live_call_ids.len == 0);
++            TEST_ASSERT(probe_qwen_tool_replay(&s, &slot, &replay).kind == REUSE_NONE);
++            request_free(&replay);
++        }
++
++        /* A summary replaces the earlier history but keeps the pending
++         * assistant and its id: the parent comparison must fail. */
++        buf_printf(&in, "[%s,%s,%s,%s,%s]", sys_pi, user_summ, pending, result, notification);
++        prepare_qwen_responses_turn(&replay, in.ptr, tools_a);
++        buf_free(&in);
++        TEST_ASSERT(!replay.tool_delta_only);
++        TEST_ASSERT(qwen_tool_ids_match(&slot, &replay, false));
++        TEST_ASSERT(replay.tool_parent_key != NULL);
++        if (replay.tool_parent_key)
++            TEST_ASSERT(strcmp(replay.tool_parent_key,
++                               frontier.full_input_key) != 0);
++        TEST_ASSERT(probe_qwen_tool_replay(&s, &slot, &replay).kind ==
+                     REUSE_NONE);
+         live_tool_state_free(&slot.responses_live);
+         ds4_session_free_test_checkpoint(slot.session);
+diff --git a/tests/test_server_vision_live_state.py b/tests/test_server_vision_live_state.py
+index 67391588a30cb8a5f2fb00f9aaec0f05f8b7026c..cc9938e472c5b964b133f4f753a660a6c10bf193 100644
+--- a/tests/test_server_vision_live_state.py
++++ b/tests/test_server_vision_live_state.py
+@@ -21,6 +21,8 @@ Sections:
+             (reported in the server log) -- never the long image-conditioned
+             conversation, and neither by an unrelated request nor by a new
+             image conversation.
++  responses-tool-users  Qwen tool outputs followed by user messages retain the
++                        validated live frontier; checks 0/1/9 users and guards.
+   tool-409  A tool-result-only continuation has no replayable history, so when
+             its live frontier cannot be rebuilt the server must answer 409
+             instead of generating from a context-free prompt.
+@@ -273,7 +275,7 @@ def main():
+     parser.add_argument("--model", default="deepseek-v4-flash")
+     parser.add_argument("--section", choices=["growing-images", "eviction", "tool-409"], required=True)
+     parser.add_argument("--log", type=Path,
+-                        help="server stderr log, for the eviction assertions")
++                        help="server log for eviction and Responses reuse assertions")
+     args = parser.parse_args()
+     if args.section == "growing-images":
+         growing_images_section(args)

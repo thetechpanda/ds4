@@ -2497,3 +2497,17 @@ entries per trial. Both paired gains were below 0.6%, against
 approximately 5% drift between trial pairs and a slower traced expert
 pass. Removed without promotion. Logs and diff are under
 `ds4-pp-expert-128-rows.OOnLX3`.
+
+## 27 December 2026 — trellis expert staging fix folded into owning component
+
+The 3386db40 rebase exposed a NaN regression in the `m5_f32_trellis` parity
+case (resident and SSD Metal). Bisect pinned first-bad to
+`29801f23` "Accelerate Mistral Metal prefill kernels" (component
+`0033-pr1435-mistral-prefill-kernels.patch`, step 0000). The new 64-row expert
+kernel `m5_expert_tile_r` staged weights with an unguarded `qwen4_mm_stage8`
+call that cannot decode TQ2 (type 128) / TQ2_5 (type 129) calibrated 2-bit
+blocks (marker: block scale d < 0). The fix replaces the call with the
+trellis-aware `m5_stage8` under `#ifdef DS4_TRELLIS_H`, mirroring the legacy
+`m5_expert_tile` kernel's pattern. Folded into the owning component per the
+rebase checklist (step 4). 21 patches regenerated, 78 retained. No speed,
+large-inference, CUDA, or distributed claims.

@@ -1,8 +1,8 @@
 diff --git a/ds4_server.c b/ds4_server.c
-index 898e8fffbfe02332a1130f05c5aa9c1cbdaeb79c..34ab58e17b95c20846f9b768c5a67405faaadf21 100644
+index 2a66d524..16e4bdbb 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -4177,7 +4177,12 @@ static void responses_prepare_live_continuation(server *s, request *r,
+@@ -4192,7 +4192,12 @@ static void responses_prepare_live_continuation(server *s, request *r,
                                                  const chat_msgs *msgs) {
      if (!r || r->api != API_RESPONSES || !msgs || msgs->len == 0) return;
  
@@ -16,7 +16,7 @@ index 898e8fffbfe02332a1130f05c5aa9c1cbdaeb79c..34ab58e17b95c20846f9b768c5a67405
      while (tail_start > 0) {
          const chat_msg *m = &msgs->v[tail_start - 1];
          if (strcmp(m->role, "tool") && strcmp(m->role, "function")) break;
-@@ -17024,21 +17029,126 @@ static void test_slot_probe_live_state_tiers(void) {
+@@ -17245,21 +17250,126 @@ static void test_slot_probe_live_state_tiers(void) {
      {
          server_slot slot = {0};
          slot.session = ds4_session_new_test_checkpoint(ckpt_tok, 10);
@@ -159,10 +159,10 @@ index 898e8fffbfe02332a1130f05c5aa9c1cbdaeb79c..34ab58e17b95c20846f9b768c5a67405
          live_tool_state_free(&slot.responses_live);
          ds4_session_free_test_checkpoint(slot.session);
 diff --git a/tests/test_server_vision_live_state.py b/tests/test_server_vision_live_state.py
-index 67391588a30cb8a5f2fb00f9aaec0f05f8b7026c..cc9938e472c5b964b133f4f753a660a6c10bf193 100644
+index db976256..35ac612a 100644
 --- a/tests/test_server_vision_live_state.py
 +++ b/tests/test_server_vision_live_state.py
-@@ -21,6 +21,8 @@ Sections:
+@@ -26,6 +26,8 @@ Sections:
              (reported in the server log) -- never the long image-conditioned
              conversation, and neither by an unrelated request nor by a new
              image conversation.
@@ -171,9 +171,9 @@ index 67391588a30cb8a5f2fb00f9aaec0f05f8b7026c..cc9938e472c5b964b133f4f753a660a6
    tool-409  A tool-result-only continuation has no replayable history, so when
              its live frontier cannot be rebuilt the server must answer 409
              instead of generating from a context-free prompt.
-@@ -273,7 +275,7 @@ def main():
+@@ -338,7 +340,7 @@ def main():
      parser.add_argument("--model", default="deepseek-v4-flash")
-     parser.add_argument("--section", choices=["growing-images", "eviction", "tool-409"], required=True)
+     parser.add_argument("--section", choices=["growing-images", "image-prefix", "responses-replay", "eviction", "tool-409"], required=True)
      parser.add_argument("--log", type=Path,
 -                        help="server stderr log, for the eviction assertions")
 +                        help="server log for eviction and Responses reuse assertions")

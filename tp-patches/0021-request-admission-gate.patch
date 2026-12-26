@@ -1,5 +1,5 @@
 diff --git a/QA_BEFORE_RELEASES.md b/QA_BEFORE_RELEASES.md
-index ed0903ecc4dbfce5bf23cb02d9ed85c99e51c67e..189a570c38e9169c89fa2b6bc0f7a5ee5d1ec8c2 100644
+index b8b75ca5..04bbf96f 100644
 --- a/QA_BEFORE_RELEASES.md
 +++ b/QA_BEFORE_RELEASES.md
 @@ -1197,6 +1197,33 @@ output budget and stop reason before blaming inference, parsing or memory.
@@ -37,10 +37,10 @@ index ed0903ecc4dbfce5bf23cb02d9ed85c99e51c67e..189a570c38e9169c89fa2b6bc0f7a5ee
  
  The agent is the most stateful component.  Test it manually, not only by build.
 diff --git a/docs/SERVER.md b/docs/SERVER.md
-index 7a81d6c8a150d8f5bac97155971e440821cb0176..0c9790e697a452b8472bc3ee7d60d77eb90e0f4f 100644
+index b56ed2e2..bc47e771 100644
 --- a/docs/SERVER.md
 +++ b/docs/SERVER.md
-@@ -174,6 +174,23 @@ slot count. Both chunk sizes are silently clamped from one through one
+@@ -182,6 +182,23 @@ slot count. Both chunk sizes are silently clamped from one through one
  less than the resident slot count, with a minimum of one. Resident KV
  memory is sized by `--batched-session` and `--ctx`.
  
@@ -65,7 +65,7 @@ index 7a81d6c8a150d8f5bac97155971e440821cb0176..0c9790e697a452b8472bc3ee7d60d77e
  resident session. The request ID also identifies the request in `--trace`.
  Queue messages show whether it is waiting for a slot or a prefill turn.
 diff --git a/ds4_help.c b/ds4_help.c
-index a6dab717deda609a3598a3598cc2c1a0254a15a8..74f48fef0cf1c833023497e106f465275301aa3a 100644
+index a6dab717..74f48fef 100644
 --- a/ds4_help.c
 +++ b/ds4_help.c
 @@ -359,6 +359,8 @@ static void print_server_api(FILE *fp, const help_colors *c) {
@@ -78,7 +78,7 @@ index a6dab717deda609a3598a3598cc2c1a0254a15a8..74f48fef0cf1c833023497e106f46527
      para(fp, c, "Endpoints: /v1/chat/completions, /v1/responses, /v1/completions, and /v1/messages.");
      para(fp, c, "Model endpoint aliases include deepseek-v4-flash and deepseek-v4-pro; both serve the loaded GGUF.");
 diff --git a/ds4_server.c b/ds4_server.c
-index cc8b290052352602a0bfbedce1188bd7136b0d12..79132c27875e6300413d035f69a5ef21a38e0020 100644
+index b09d5c8c..7282983b 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
 @@ -17,6 +17,7 @@
@@ -89,15 +89,15 @@ index cc8b290052352602a0bfbedce1188bd7136b0d12..79132c27875e6300413d035f69a5ef21
  #include <ctype.h>
  #include <dirent.h>
  #include <errno.h>
-@@ -7703,6 +7704,7 @@ static bool http_response(int fd, bool enable_cors, int code, const char *type,
-                          code == 400 ? "Bad Request" :
+@@ -7728,6 +7729,7 @@ static bool http_response(int fd, bool enable_cors, int code, const char *type,
                           code == 404 ? "Not Found" :
+                          code == 408 ? "Request Timeout" :
                           code == 409 ? "Conflict" :
 +                         code == 429 ? "Too Many Requests" :
                           code == 503 ? "Service Unavailable" :
                           code == 500 ? "Internal Server Error" : "Error";
      const size_t body_len = body ? strlen(body) : 0;
-@@ -7781,6 +7783,42 @@ static bool http_error_context_length_exceeded(int fd, bool enable_cors,
+@@ -7806,6 +7808,42 @@ static bool http_error_context_length_exceeded(int fd, bool enable_cors,
      return ok;
  }
  
@@ -140,7 +140,7 @@ index cc8b290052352602a0bfbedce1188bd7136b0d12..79132c27875e6300413d035f69a5ef21
  /* Streaming is a translation state machine over the raw DS4 text.  The model
   * may produce <think> and DSML tool blocks; clients should receive those as
   * protocol-native reasoning/tool deltas, never as visible assistant text. */
-@@ -11092,6 +11130,21 @@ typedef enum {
+@@ -11222,6 +11260,21 @@ typedef enum {
      SERVER_SCHEDULER_POLITE,
  } server_scheduler;
  
@@ -162,7 +162,7 @@ index cc8b290052352602a0bfbedce1188bd7136b0d12..79132c27875e6300413d035f69a5ef21
  struct server {
      /* Dashboard throughput and completed requests are protected by model_mu. */
      dashboard_rate_bin dashboard_rate[DASHBOARD_RATE_BINS];
-@@ -11170,6 +11223,16 @@ struct server {
+@@ -11300,6 +11353,16 @@ struct server {
      pthread_mutex_t mu;
      pthread_cond_t cv;
      pthread_cond_t clients_cv;
@@ -179,7 +179,7 @@ index cc8b290052352602a0bfbedce1188bd7136b0d12..79132c27875e6300413d035f69a5ef21
      job *head;
      job *tail;
      bool stopping;
-@@ -11323,6 +11386,14 @@ struct job {
+@@ -11466,6 +11529,14 @@ struct job {
      bool prefill_wait_logged;
      bool done;
      bool cancelled;
@@ -194,7 +194,7 @@ index cc8b290052352602a0bfbedce1188bd7136b0d12..79132c27875e6300413d035f69a5ef21
      pthread_mutex_t mu;
      pthread_cond_t cv;
      job *next;
-@@ -11344,11 +11415,29 @@ static void job_mark_cancelled(job *j) {
+@@ -11487,11 +11558,29 @@ static void job_mark_cancelled(job *j) {
      pthread_mutex_unlock(&j->mu);
  }
  
@@ -225,7 +225,7 @@ index cc8b290052352602a0bfbedce1188bd7136b0d12..79132c27875e6300413d035f69a5ef21
  }
  
  static bool slot_job_cancelled(const server_slot *slot) {
-@@ -16144,6 +16233,12 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+@@ -16343,6 +16432,12 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
          .stream = j->req.stream,
          .enable_cors = s->enable_cors,
          .request_job = j,
@@ -238,7 +238,7 @@ index cc8b290052352602a0bfbedce1188bd7136b0d12..79132c27875e6300413d035f69a5ef21
      };
      snprintf(progress.ctx, sizeof(progress.ctx), "%s", ctx_span);
      char req_flags[64];
-@@ -17879,7 +17974,7 @@ static void *worker_main(void *arg) {
+@@ -18087,7 +18182,7 @@ static void *worker_main(void *arg) {
          if (!j) break;
          const bool embedding = j->req.kind == REQ_EMBEDDING;
          generate_job(s, &s->slots[0], j);
@@ -247,7 +247,7 @@ index cc8b290052352602a0bfbedce1188bd7136b0d12..79132c27875e6300413d035f69a5ef21
          /* Mirror slot_worker_main: the checkpoint may have changed in any way
           * during the job, and the memory-text probe tier plus the staleness
           * tiers read the slot's rendered-text cache and activity stamp. */
-@@ -17909,7 +18004,7 @@ static void *slot_worker_main(void *arg) {
+@@ -18117,7 +18212,7 @@ static void *slot_worker_main(void *arg) {
  
          const bool embedding = j->req.kind == REQ_EMBEDDING;
          generate_job(s, slot, j);
@@ -256,7 +256,7 @@ index cc8b290052352602a0bfbedce1188bd7136b0d12..79132c27875e6300413d035f69a5ef21
          /* The checkpoint may have changed in any way during the job (sync,
           * rewind, generation, disk load, reset); refresh the rendered-text
           * cache the memory-text probe relies on before the slot becomes
-@@ -18211,7 +18306,7 @@ static void server_cancel_job(server *s, job *j) {
+@@ -18430,7 +18525,7 @@ static void server_cancel_job(server *s, job *j) {
      pthread_cond_broadcast(&s->model_cv);
      pthread_mutex_unlock(&s->model_mu);
  
@@ -265,7 +265,7 @@ index cc8b290052352602a0bfbedce1188bd7136b0d12..79132c27875e6300413d035f69a5ef21
  }
  
  static void wait_for_job_or_disconnect(server *s, job *j) {
-@@ -18231,6 +18326,182 @@ static void wait_for_job_or_disconnect(server *s, job *j) {
+@@ -18450,6 +18545,182 @@ static void wait_for_job_or_disconnect(server *s, job *j) {
      pthread_mutex_unlock(&j->mu);
  }
  
@@ -448,7 +448,7 @@ index cc8b290052352602a0bfbedce1188bd7136b0d12..79132c27875e6300413d035f69a5ef21
  static void *client_main(void *arg) {
      client_arg *ca = arg;
      server *s = ca->srv;
-@@ -18341,7 +18612,42 @@ static void *client_main(void *arg) {
+@@ -18562,7 +18833,42 @@ static void *client_main(void *arg) {
      pthread_mutex_init(&j.mu, NULL);
      pthread_cond_init(&j.cv, NULL);
  
@@ -491,7 +491,7 @@ index cc8b290052352602a0bfbedce1188bd7136b0d12..79132c27875e6300413d035f69a5ef21
          http_error(fd, s->enable_cors, 503, "server shutting down");
          pthread_cond_destroy(&j.cv);
          pthread_mutex_destroy(&j.mu);
-@@ -18545,6 +18851,7 @@ static void server_close_resources(server *s) {
+@@ -18767,6 +19073,7 @@ static void server_close_resources(server *s) {
      pthread_mutex_destroy(&s->model_mu);
      pthread_mutex_destroy(&s->trace_mu);
      pthread_cond_destroy(&s->model_cv);
@@ -499,7 +499,7 @@ index cc8b290052352602a0bfbedce1188bd7136b0d12..79132c27875e6300413d035f69a5ef21
      pthread_cond_destroy(&s->clients_cv);
      pthread_cond_destroy(&s->cv);
      pthread_mutex_destroy(&s->mu);
-@@ -18850,12 +19157,44 @@ static server_config parse_options(int argc, char **argv) {
+@@ -19072,12 +19379,44 @@ static server_config parse_options(int argc, char **argv) {
      return c;
  }
  
@@ -544,7 +544,7 @@ index cc8b290052352602a0bfbedce1188bd7136b0d12..79132c27875e6300413d035f69a5ef21
      pthread_mutex_unlock(&s->mu);
      if (server_uses_prefill_phases(s)) {
          pthread_mutex_lock(&s->model_mu);
-@@ -18893,6 +19232,23 @@ int main(int argc, char **argv) {
+@@ -19115,6 +19454,23 @@ int main(int argc, char **argv) {
          getenv("DS4_CONCURRENT_TG"), SERVER_CONCURRENT_DEFAULT, cfg.batched_sessions);
      const int max_prefill_sessions = server_bounded_env(
          getenv("DS4_CONCURRENT_PP"), SERVER_CONCURRENT_DEFAULT, cfg.batched_sessions);
@@ -568,7 +568,7 @@ index cc8b290052352602a0bfbedce1188bd7136b0d12..79132c27875e6300413d035f69a5ef21
      const int decode_chunk_steps = server_bounded_env(
          getenv("DS4_TG_CHUNK_STEPS"), SERVER_CHUNK_DEFAULT_STEPS, cfg.batched_sessions - 1);
      const int prefill_chunk_steps = server_bounded_env(
-@@ -19009,6 +19365,9 @@ int main(int argc, char **argv) {
+@@ -19231,6 +19587,9 @@ int main(int argc, char **argv) {
      s.exclusive_wait_ms = exclusive_wait_ms;
      s.max_decode_sessions = max_decode_sessions;
      s.max_prefill_sessions = max_prefill_sessions;
@@ -578,7 +578,7 @@ index cc8b290052352602a0bfbedce1188bd7136b0d12..79132c27875e6300413d035f69a5ef21
      s.decode_chunk_steps = decode_chunk_steps;
      s.prefill_chunk_steps = prefill_chunk_steps;
      if (ds4_engine_is_qwen4(engine)) s.qwen_prefill_chunk = (int)graph_prefill_chunk;
-@@ -19046,6 +19405,7 @@ int main(int argc, char **argv) {
+@@ -19268,6 +19627,7 @@ int main(int argc, char **argv) {
      pthread_mutexattr_destroy(&inference_attr);
      pthread_mutex_init(&s.model_mu, NULL);
      pthread_cond_init(&s.model_cv, NULL);
@@ -586,7 +586,7 @@ index cc8b290052352602a0bfbedce1188bd7136b0d12..79132c27875e6300413d035f69a5ef21
      pthread_mutex_init(&s.trace_mu, NULL);
  
      for (int i = 0; i < slot_count; i++) {
-@@ -19092,6 +19452,11 @@ int main(int argc, char **argv) {
+@@ -19314,6 +19674,11 @@ int main(int argc, char **argv) {
                         "ds4-server: MTP speculative decoding is disabled while native session batching is active");
          }
      }
@@ -598,7 +598,7 @@ index cc8b290052352602a0bfbedce1188bd7136b0d12..79132c27875e6300413d035f69a5ef21
      if (cfg.trace_path) {
          s.trace = fopen(cfg.trace_path, "w");
          if (!s.trace) {
-@@ -26980,11 +27345,13 @@ static void test_cancel_server_init(server *s) {
+@@ -27405,11 +27770,13 @@ static void test_cancel_server_init(server *s) {
      pthread_cond_init(&s->cv, NULL);
      pthread_mutex_init(&s->model_mu, NULL);
      pthread_cond_init(&s->model_cv, NULL);
@@ -612,7 +612,7 @@ index cc8b290052352602a0bfbedce1188bd7136b0d12..79132c27875e6300413d035f69a5ef21
      pthread_cond_destroy(&s->model_cv);
      pthread_mutex_destroy(&s->model_mu);
      pthread_cond_destroy(&s->cv);
-@@ -27112,7 +27479,7 @@ static void test_cancel_running_job_keeps_worker_ownership(void) {
+@@ -27537,7 +27904,7 @@ static void test_cancel_running_job_keeps_worker_ownership(void) {
      TEST_ASSERT(slot.running == &j);
  
      slot.running = NULL;
@@ -621,7 +621,7 @@ index cc8b290052352602a0bfbedce1188bd7136b0d12..79132c27875e6300413d035f69a5ef21
      TEST_ASSERT(j.done);
      test_cancel_job_destroy(&j);
      test_cancel_server_destroy(&s);
-@@ -30222,6 +30589,535 @@ static void test_embedding_mode_suffix(void) {
+@@ -30670,6 +31037,535 @@ static void test_embedding_mode_suffix(void) {
      TEST_ASSERT(!strcmp(suffix, "spark_spec4_vision"));
  }
  
@@ -1157,7 +1157,7 @@ index cc8b290052352602a0bfbedce1188bd7136b0d12..79132c27875e6300413d035f69a5ef21
  /* The driver is defined just below (it is shared with the gate-fields test);
   * the KV test reuses it, so it needs a forward declaration here. */
  static char *test_dashboard_stats_response(server *s);
-@@ -30381,6 +31277,19 @@ static void ds4_server_unit_tests_run(void) {
+@@ -30829,6 +31725,19 @@ static void ds4_server_unit_tests_run(void) {
      TEST_ASSERT(server_scheduler_from_env(NULL) == SERVER_SCHEDULER_DEFAULT);
      TEST_ASSERT(server_scheduler_from_env("exclusive") == SERVER_SCHEDULER_EXCLUSIVE);
      TEST_ASSERT(server_scheduler_from_env("polite") == SERVER_SCHEDULER_POLITE);

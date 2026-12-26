@@ -1,8 +1,8 @@
 diff --git a/docs/SERVER.md b/docs/SERVER.md
-index 55c97a0cd2c3c069afde35a15da54eacd85f34d8..716109f4d82fc546d6b9fdc3bc59be8ef8496c1c 100644
+index 3b22a81e..812ef5c7 100644
 --- a/docs/SERVER.md
 +++ b/docs/SERVER.md
-@@ -138,6 +138,42 @@ use the ordered fallback.
+@@ -146,6 +146,42 @@ use the ordered fallback.
  Long prefills yield to active decoders in bounded intervals, normally 128
  tokens. `--mixed-prefill-quantum N` changes that interval for testing. While
  nothing is decoding, a V4.1 slot prefills in the engine's own chunk.
@@ -46,10 +46,10 @@ index 55c97a0cd2c3c069afde35a15da54eacd85f34d8..716109f4d82fc546d6b9fdc3bc59be8e
  Metal, where `--mtp` also batches speculative decoding with resident weights
  and uses ordered speculative cycles with SSD expert streaming. Its
 diff --git a/ds4_server.c b/ds4_server.c
-index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe0a464b12 100644
+index e96b677d..e19917ad 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -4393,6 +4393,25 @@ static bool live_kv_turn_needs_end_token(const char *finish, int stop_token,
+@@ -4411,6 +4411,25 @@ static bool live_kv_turn_needs_end_token(const char *finish, int stop_token,
             end_token >= 0 && stop_token == end_token;
  }
  
@@ -75,7 +75,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
  static bool live_kv_boundary_ready(server_model_syntax syntax, bool end_committed) {
      /* Every published closed-turn key includes EOS for these renderers, even
       * when parsing promotes a partial decode into a recovered tool call. */
-@@ -10678,8 +10697,11 @@ static void server_log(ds4_log_type type, const char *fmt, ...) {
+@@ -10786,8 +10805,11 @@ static void server_log(ds4_log_type type, const char *fmt, ...) {
  
  typedef struct job job;
  typedef struct server_slot server_slot;
@@ -88,7 +88,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
  
  typedef ds4_kvstore_entry kv_entry;
  typedef ds4_kvstore_options kv_cache_options;
-@@ -10842,10 +10864,13 @@ struct server_slot {
+@@ -10950,10 +10972,13 @@ struct server_slot {
      job *running;
      bool busy;
      bool prefill_waiting;
@@ -102,7 +102,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
      int decode_token;
      bool decode_speculative;
      int decode_mtp_max_tokens;
-@@ -10959,6 +10984,12 @@ static void server_image_cache_put(server_image_cache *cache,
+@@ -11089,6 +11114,12 @@ static void server_image_cache_put(server_image_cache *cache,
  static bool id_list_contains(const stop_list *ids, const char *id);
  static void id_list_push_unique(stop_list *ids, const char *id);
  
@@ -115,7 +115,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
  struct server {
      ds4_engine *engine;
      bool embeddings_disabled;
-@@ -11005,6 +11036,16 @@ struct server {
+@@ -11135,6 +11166,16 @@ struct server {
      bool mistral5_batch_mtp;
      bool prompt_tail_cache; /* Qualified Metal prompt checkpoint policy. */
      bool model_stopping;
@@ -132,7 +132,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
      /* A bounded prefill quantum must hand the next model turn to an already
       * active generator. Without an explicit handoff, the prefill worker can
       * repeatedly reacquire model_mu before decode workers enqueue their next
-@@ -11013,8 +11054,9 @@ struct server {
+@@ -11143,8 +11184,9 @@ struct server {
      int decode_pending;
      int active_generations;
      int mixed_prefill_quantum;
@@ -143,7 +143,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
      pthread_mutex_t mu;
      pthread_cond_t cv;
      pthread_cond_t clients_cv;
-@@ -12406,7 +12448,7 @@ static void kv_cache_store_current(server *s, server_slot *slot,
+@@ -12549,7 +12591,7 @@ static void kv_cache_store_current(server *s, server_slot *slot,
  static bool kv_cache_store_current_scheduled(server *s, server_slot *slot,
                                               const char *reason,
                                               const char *protect_text) {
@@ -152,7 +152,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
      kv_cache_store_current(s, slot, reason, protect_text);
      server_prefill_leave(s);
      return true;
-@@ -12563,7 +12605,7 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
+@@ -12706,7 +12748,7 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
      if (loaded_text_bytes_out) *loaded_text_bytes_out = 0;
      ds4_kvstore_load_result lr = {0};
      ds4_kvstore_trailer_hooks hooks = kv_cache_tool_map_hooks(s, NULL);
@@ -161,7 +161,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
      /* Disk payloads intentionally carry no image identity. If this slot held
       * vision state, discard it before restoring a text-only checkpoint so the
       * next sync does not reject the fresh payload as a stale image match. */
-@@ -13501,13 +13543,22 @@ static void log_flags(char *buf, size_t len, bool responses_protocol,
+@@ -13644,13 +13686,22 @@ static void log_flags(char *buf, size_t len, bool responses_protocol,
  #undef ADD_FLAG
  }
  
@@ -186,7 +186,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
      const double elapsed = now - decode_t0;
      const double interval_s = now - *last_t;
      const int interval_tokens = completion - *last_completion;
-@@ -13745,16 +13796,113 @@ static char *build_invalid_tool_call_error_suffix(const request *r,
+@@ -13888,16 +13939,113 @@ static char *build_invalid_tool_call_error_suffix(const request *r,
      return build_invalid_dsml_tool_error_suffix(r, thinking, detail);
  }
  
@@ -302,7 +302,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
      if (!s || !slot || slot_job_cancelled(slot)) return false;
      if (!s->batched_mode) {
          pthread_mutex_lock(&s->inference_mu);
-@@ -13767,19 +13915,50 @@ static bool server_prefill_enter(server *s, server_slot *slot) {
+@@ -13910,19 +14058,50 @@ static bool server_prefill_enter(server *s, server_slot *slot) {
  
      pthread_mutex_lock(&s->model_mu);
      slot->prefill_waiting = true;
@@ -356,7 +356,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
      s->last_prefill_slot = slot->id;
      s->model_busy = true;
      pthread_mutex_unlock(&s->model_mu);
-@@ -13793,6 +13972,12 @@ static void server_prefill_leave(server *s) {
+@@ -13936,6 +14115,12 @@ static void server_prefill_leave(server *s) {
      if (!s->batched_mode) return;
      pthread_mutex_lock(&s->model_mu);
      s->model_busy = false;
@@ -369,7 +369,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
      if (s->active_generations > 0 && !s->model_stopping &&
          !g_stop_requested) {
          s->decode_handoff = true;
-@@ -13812,7 +13997,7 @@ static void server_prefill_leave(server *s) {
+@@ -13955,7 +14140,7 @@ static void server_prefill_leave(server *s) {
  
  static int server_prefill_quantum_for(const server *s,
                                        bool generation_active) {
@@ -378,7 +378,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
          int quantum = s->mixed_prefill_quantum;
          if (quantum < 1024 && s->engine && ds4_engine_is_glm53(s->engine)) {
              quantum = 1024;
-@@ -13830,6 +14015,7 @@ static int server_prefill_quantum_for(const server *s,
+@@ -13973,6 +14158,7 @@ static int server_prefill_quantum_for(const server *s,
  }
  
  static int server_prefill_quantum(server *s) {
@@ -386,7 +386,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
      pthread_mutex_lock(&s->model_mu);
      bool generation_active = s->active_generations > 0;
      pthread_mutex_unlock(&s->model_mu);
-@@ -13845,7 +14031,7 @@ static int server_session_sync(server *s, server_slot *slot,
+@@ -13988,7 +14174,7 @@ static int server_session_sync(server *s, server_slot *slot,
                                 char *err, size_t errlen) {
      if (!s || !slot || !prompt) return 1;
      if (!s->batched_mode) {
@@ -395,7 +395,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
          int rc = ds4_session_sync(slot->session, prompt, err, errlen);
          server_prefill_leave(s);
          return rc;
-@@ -13859,13 +14045,13 @@ static int server_session_sync(server *s, server_slot *slot,
+@@ -14002,13 +14188,13 @@ static int server_session_sync(server *s, server_slot *slot,
      while (!g_stop_requested && !slot_job_cancelled(slot) &&
             (!called || done < prompt->len)) {
          int quantum = server_prefill_quantum(s);
@@ -412,10 +412,19 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
          int rc = ds4_session_sync(slot->session, &prefix, err, errlen);
          if (rc == 0) done = ds4_session_pos(slot->session);
          server_prefill_leave(s);
-@@ -13900,6 +14086,22 @@ static int server_multimodal_resume_pos(ds4_session *session,
-         ds4_session_vision_prefix_matches(session, images, image_count));
+@@ -14090,7 +14276,7 @@ static int server_prepare_images(server *s, server_slot *slot,
+         if (span->embedding.data) continue;
+         if (progress) server_prefill_keepalive(progress, now_sec());
+         if (g_stop_requested || slot_job_cancelled(slot)) return DS4_SESSION_SYNC_INTERRUPTED;
+-        if (!server_prefill_enter(s, slot)) return DS4_SESSION_SYNC_INTERRUPTED;
++        if (!server_prefill_enter(s, slot, NULL)) return DS4_SESSION_SYNC_INTERRUPTED;
+         ds4_vision_embedding raw = {0};
+         bool ok = server_encode_image(s, &r->image_sources[i], &raw, err, errlen);
+         server_prefill_leave(s);
+@@ -14117,6 +14303,21 @@ static int server_prepare_images(server *s, server_slot *slot,
+         "ds4-server: reused %zu/%zu images from live KV", reused, r->image_count);
+     return 0;
  }
- 
 +static int server_multimodal_prefill_target(const ds4_vision_span *images,
 +                                           size_t image_count, int done,
 +                                           int target, int prompt_len, bool shared_turn) {
@@ -431,20 +440,19 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
 +    }
 +    return target;
 +}
-+
+ 
  static int server_session_sync_multimodal(server *s, server_slot *slot,
                                            const ds4_tokens *prompt,
-                                           const ds4_vision_span *images,
-@@ -13909,7 +14111,7 @@ static int server_session_sync_multimodal(server *s, server_slot *slot,
-         return server_session_sync(s, slot, prompt, err, errlen);
-     if (!s || !slot || !prompt || !images) return 1;
+@@ -14131,7 +14332,7 @@ static int server_session_sync_multimodal(server *s, server_slot *slot,
+     int rc = server_prepare_images(s, slot, prompt, r, progress, err, errlen);
+     if (rc) return rc;
      if (!s->batched_mode) {
 -        if (!server_prefill_enter(s, slot)) return DS4_SESSION_SYNC_INTERRUPTED;
 +        if (!server_prefill_enter(s, slot, NULL)) return DS4_SESSION_SYNC_INTERRUPTED;
          int rc = ds4_session_sync_multimodal(slot->session, prompt,
                                               images, image_count,
                                               err, errlen);
-@@ -13927,18 +14129,14 @@ static int server_session_sync_multimodal(server *s, server_slot *slot,
+@@ -14149,18 +14350,14 @@ static int server_session_sync_multimodal(server *s, server_slot *slot,
      bool called = false;
      while (!g_stop_requested && !slot_job_cancelled(slot) &&
             (!called || done < prompt->len)) {
@@ -470,7 +478,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
          size_t prefix_images = 0;
          while (prefix_images < image_count) {
              uint64_t end = (uint64_t)images[prefix_images].token_start +
-@@ -13948,7 +14146,6 @@ static int server_session_sync_multimodal(server *s, server_slot *slot,
+@@ -14170,7 +14367,6 @@ static int server_session_sync_multimodal(server *s, server_slot *slot,
          }
          ds4_tokens prefix = *prompt;
          prefix.len = target;
@@ -478,26 +486,25 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
          int rc = ds4_session_sync_multimodal(slot->session, &prefix,
                                               images, prefix_images,
                                               err, errlen);
-@@ -14019,8 +14216,16 @@ static int server_generation_rewind(server *s, server_slot *slot,
+@@ -14241,8 +14437,15 @@ static int server_generation_rewind(server *s, server_slot *slot,
      ds4_tokens_copy(&prefix, ds4_session_tokens(slot->session));
      bool rebuild = ds4_session_common_prefix(slot->session, &prefix) != prefix.len;
      pthread_mutex_unlock(&s->inference_mu);
 -    int rc = rebuild ? server_session_sync_multimodal(s, slot, &prefix,
--        r->images, r->image_count, err, errlen) : 0;
+-        r, NULL, err, errlen) : 0;
 +    int rc = 0;
 +    if (rebuild) {
 +        /* A generation replay joins the prefill phase and releases its own
 +         * decode membership first so it never waits on itself. */
 +        const bool handoff = server_uses_prefill_phases(s) || s->max_prefill_sessions > 0;
 +        if (handoff) server_generation_leave(s);
-+        rc = server_session_sync_multimodal(s, slot, &prefix, r->images,
-+                                            r->image_count, err, errlen);
++        rc = server_session_sync_multimodal(s, slot, &prefix, r, NULL, err, errlen);
 +        if (handoff) server_generation_enter(s, slot);
 +    }
      ds4_tokens_free(&prefix);
      if (rc == 0 && resample)
          rc = server_eval_token(s, slot, last_token, err, errlen);
-@@ -14747,7 +14952,7 @@ static bool should_canonicalize_tool_checkpoint(const server *s, const tool_call
+@@ -14944,7 +15147,7 @@ static bool should_canonicalize_tool_checkpoint(const server *s, const tool_call
      return true;
  }
  
@@ -506,7 +513,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
      if (!s || !s->batched_mode) return;
      pthread_mutex_lock(&s->model_mu);
      s->active_generations++;
-@@ -14755,7 +14960,8 @@ static void server_generation_enter(server *s) {
+@@ -14952,7 +15155,8 @@ static void server_generation_enter(server *s) {
       * acquired the executor after this request's final prefill quantum but
       * before it registered as a generator; waiting until that prefill leaves
       * can otherwise repeat the first-token starvation race. */
@@ -516,7 +523,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
      pthread_cond_broadcast(&s->model_cv);
      pthread_mutex_unlock(&s->model_mu);
  }
-@@ -14901,33 +15107,77 @@ static void timespec_add_us(struct timespec *ts, long us) {
+@@ -15098,33 +15302,77 @@ static void timespec_add_us(struct timespec *ts, long us) {
      ts->tv_nsec %= 1000000000L;
  }
  
@@ -615,7 +622,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
  
      pthread_mutex_lock(&s->model_mu);
      for (;;) {
-@@ -14936,43 +15186,34 @@ static void *decode_worker_main(void *arg) {
+@@ -15133,43 +15381,34 @@ static void *decode_worker_main(void *arg) {
          }
          if (s->decode_pending == 0 && s->model_stopping) break;
  
@@ -674,7 +681,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
          s->model_busy = true;
          pthread_mutex_unlock(&s->model_mu);
  
-@@ -15022,6 +15263,7 @@ static void *decode_worker_main(void *arg) {
+@@ -15219,6 +15458,7 @@ static void *decode_worker_main(void *arg) {
          pthread_mutex_lock(&s->model_mu);
          s->model_busy = false;
          s->decode_handoff = false;
@@ -682,7 +689,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
          for (int i = 0; i < count; i++) {
              server_slot *slot = members[i];
              slot->decode_in_flight = false;
-@@ -15806,7 +16048,7 @@ decode_again:
+@@ -16008,7 +16248,7 @@ decode_again:
      int stop_token = -1;
      bool turn_end_committed = false;
      trace_event(s, trace_id, "prefill done; decode_max=%d ctx_room=%d", max_tokens, room);
@@ -691,7 +698,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
      double last_decode_log_t = decode_t0;
      int last_decode_log_completion = 0;
      thinking_state thinking = thinking_state_from_prompt(&j->req);
-@@ -15820,7 +16062,7 @@ decode_again:
+@@ -16022,7 +16262,7 @@ decode_again:
  
      const bool sample_tool_syntax = ds4_engine_is_qwen4_35b(s->engine);
      ds4_session_begin_sampling(slot->session, j->req.sampling.presence_penalty);
@@ -700,7 +707,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
      while (!g_stop_requested && !job_cancelled(j) && completion < max_tokens &&
             ds4_session_pos(slot->session) < ds4_session_ctx(slot->session)) {
          dsml_decode_state dsml_state = j->req.kind == REQ_CHAT && j->req.has_tools ?
-@@ -16155,7 +16397,7 @@ decode_again:
+@@ -16357,7 +16597,7 @@ decode_again:
              }
  
              if (completion >= next_decode_log) {
@@ -709,7 +716,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
                                      responses_protocol,
                                      j->req.has_tools,
                                      thinking.inside,
-@@ -16272,7 +16514,7 @@ decode_again:
+@@ -16474,7 +16714,7 @@ decode_again:
              break;
          }
      }
@@ -718,7 +725,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
  
      /* The client replays this assistant turn and render_chat_prompt_text()
       * closes it with the model's end token.  Without that token in the live KV
-@@ -16293,6 +16535,7 @@ decode_again:
+@@ -16495,6 +16735,7 @@ decode_again:
                         "ds4-server: turn end token not kept in live KV: %s",
                         err[0] ? err : "decode failed");
      }
@@ -726,7 +733,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
      bool frontier_ready = live_kv_boundary_ready(j->req.model_syntax, turn_end_committed) &&
                            ds4_session_checkpoint_valid(slot->session);
  
-@@ -16435,7 +16678,7 @@ decode_again:
+@@ -16637,7 +16878,7 @@ decode_again:
      }
  
      if (completion > last_decode_log_completion) {
@@ -735,7 +742,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
                              responses_protocol,
                              j->req.has_tools,
                              thinking.inside,
-@@ -16967,6 +17210,8 @@ static void generate_job(server *s, server_slot *slot, job *j) {
+@@ -17177,6 +17418,8 @@ static void generate_job(server *s, server_slot *slot, job *j) {
      }
  
      pthread_mutex_lock(&s->model_mu);
@@ -744,7 +751,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
      if (slot->running == j) slot->running = NULL;
      pthread_cond_broadcast(&s->model_cv);
      pthread_mutex_unlock(&s->model_mu);
-@@ -17759,10 +18004,10 @@ static const char *need_arg(int *i, int argc, char **argv, const char *opt) {
+@@ -17983,10 +18226,10 @@ static const char *need_arg(int *i, int argc, char **argv, const char *opt) {
      return argv[++(*i)];
  }
  
@@ -759,7 +766,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
      ds4_context_memory m =
          ds4_context_memory_estimate_with_prefill_mode(backend,
                                                        ctx_size,
-@@ -17789,6 +18034,7 @@ static void log_context_memory(ds4_backend backend, int ctx_size,
+@@ -18013,6 +18256,7 @@ static void log_context_memory(ds4_backend backend, int ctx_size,
                     (double)m.total_bytes * (double)session_count / gib,
                     (caches * (double)session_count + (double)m.scratch_bytes) / gib);
      }
@@ -767,7 +774,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
  }
  static void server_close_resources(server *s) {
      pthread_mutex_lock(&s->embedding_metrics_mu);
-@@ -18138,6 +18384,11 @@ static void server_request_worker_stop(server *s) {
+@@ -18362,6 +18606,11 @@ static void server_request_worker_stop(server *s) {
      dispatch_jobs_locked(s);
      pthread_cond_broadcast(&s->cv);
      pthread_mutex_unlock(&s->mu);
@@ -779,7 +786,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
  }
  
  static void server_request_decode_stop(server *s) {
-@@ -18158,6 +18409,20 @@ int main(int argc, char **argv) {
+@@ -18382,6 +18631,20 @@ int main(int argc, char **argv) {
      sigaction(SIGTERM, &sa, NULL);
  
      server_config cfg = parse_options(argc, argv);
@@ -800,7 +807,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
      int embedding_input_cap;
      if (!parse_embedding_input_cap(getenv("DS4_EMBEDDING_INPUT_CAP"),
                                     &embedding_input_cap)) {
-@@ -18246,11 +18511,9 @@ int main(int argc, char **argv) {
+@@ -18470,11 +18733,9 @@ int main(int argc, char **argv) {
      }
  
      const int slot_count = cfg.batched_sessions > 0 ? cfg.batched_sessions : 1;
@@ -815,7 +822,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
  
      server s = {0};
      s.engine = engine;
-@@ -18268,6 +18531,13 @@ int main(int argc, char **argv) {
+@@ -18492,6 +18753,13 @@ int main(int argc, char **argv) {
      s.embedding_input_cap = embedding_input_cap;
      s.slot_count = slot_count;
      s.batched_mode = cfg.batched_sessions > 0;
@@ -829,7 +836,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
      s.prompt_tail_cache = cfg.engine.backend == DS4_BACKEND_METAL;
      s.qwen4_batch_mtp = cfg.engine.backend == DS4_BACKEND_METAL &&
                         ds4_engine_is_qwen4(engine) && ds4_engine_mtp_draft_tokens(engine) > 1;
-@@ -18325,9 +18595,16 @@ int main(int argc, char **argv) {
+@@ -18549,9 +18817,16 @@ int main(int argc, char **argv) {
                     "ds4-server: exact DSML tool replay disabled; tool history uses canonical JSON rendering");
      }
      if (s.batched_mode) {
@@ -847,7 +854,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
                     server_prefill_quantum_for(&s, false),
                     server_prefill_quantum_for(&s, true),
                     server_decode_coalesce_us());
-@@ -18530,6 +18807,46 @@ static void test_batched_prefill_round_robin(void) {
+@@ -18754,6 +19029,46 @@ static void test_batched_prefill_round_robin(void) {
      TEST_ASSERT(server_next_prefill_slot_locked(&s) == -1);
  }
  
@@ -894,7 +901,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
  static void test_mixed_prefill_quantum_option(void) {
      char *default_argv[] = {"ds4-server"};
      server_config defaults = parse_options(1, default_argv);
-@@ -19774,7 +20091,7 @@ static void test_batched_prefill_hands_off_to_active_decode(void) {
+@@ -19998,7 +20313,7 @@ static void test_batched_prefill_hands_off_to_active_decode(void) {
      pthread_mutex_init(&s.model_mu, NULL);
      pthread_cond_init(&s.model_cv, NULL);
  
@@ -903,7 +910,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
      TEST_ASSERT(s.active_generations == 1);
      TEST_ASSERT(s.decode_handoff);
  
-@@ -19836,6 +20153,203 @@ static void test_batched_prefill_hands_off_to_active_decode(void) {
+@@ -20060,6 +20375,203 @@ static void test_batched_prefill_hands_off_to_active_decode(void) {
      pthread_mutex_destroy(&s.inference_mu);
  }
  
@@ -1107,7 +1114,7 @@ index 303f2ec02463a0a7e56b2f294aaf5d4bb6504a56..ee7f2657929397bbf285f3fd99e74ebe
  static void test_multimodal_disk_cache_prefix(void) {
      char markers[1][SERVER_IMAGE_MARKER_BYTES];
      memset(markers, 0, sizeof(markers));
-@@ -29014,9 +29528,23 @@ static void ds4_server_unit_tests_run(void) {
+@@ -29464,9 +29976,23 @@ static void ds4_server_unit_tests_run(void) {
      test_responses_tool_image_output();
      test_server_image_embedding_cache();
      test_batched_prefill_round_robin();

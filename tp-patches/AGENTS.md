@@ -5,6 +5,14 @@ the path in place. Its `series.json`, patches, maintenance scripts, and retained
 fix inventory describe the experimental tree; do not treat them as disposable
 merge scaffolding.
 
+All agents working in this repository—regardless of which directory they
+touch—must read and comply with this file alongside `AGENT.md` and
+`CONTRIBUTING.md`. Stop and report if any of the three is missing or if
+they conflict. Any delegator must explicitly pass this obligation to every
+nested child, including `general` and `explore` subagents. Role-appropriate
+compliance evidence is required before accepting work; noncompliance is
+rejected.
+
 ## PR status and review notes
 
 - Keep `ACTIVE_PR_AUDIT.md` as the canonical PR status and performance record.
@@ -36,32 +44,73 @@ merge scaffolding.
 
 ## Patch recipe maintenance
 
-- `series.json` is the ordered source of truth for the rebuilt code tree. Keep
-  its hashes, tree pins, tracked PR heads, and local-fix records consistent with
-  the actual patch sequence.
-- Fix regressions introduced by an existing recipe step in the owning patch
-  and reroll the affected steps. Merge overlapping local patches when required
-  to keep a coherent change; preserve individually labeled PR provenance.
-- Preserve every fix documented in `LOCAL_FIXES.md` when rebasing, removing, or
-  replacing a bundled patch. A successful patch application alone does not prove
-  behavioral equivalence.
-- Follow `README.md` and `maintain.py` for recipe rebuilds. Do not change recipe
-  code or pins during a PR inventory-only review.
-
-- The active recipe must apply sequentially with `git apply --index` on the
-  current upstream `origin/main`. Keep existing feature and PR patch boundaries
-  when rerolling, adapting only affected steps and recording any upstream-absorbed
-  steps. Verify every tree pin and compare the final rebuilt source tree with
-  the intended Edge source tree (excluding `tp-patches`).
-
-- A locally retained PR must have one individually labeled recipe step and a
-  matching entry in `series.json`'s PR inventory. Preserve the historical
-  source head separately from the observed current head. An upstream-absorbed
-  or absent PR may be tracked with no local step.
-- When extracting or rerolling historical adaptations, preserve the net diff
-  from upstream. Avoid removing upstream content in an early integration patch
-  only to re-add the same content in a later PR patch. Record shared hunks and
-  verify the intended final source tree and the linear source commit history.
+Use this ordered checklist for a recipe rebase; clean patch application or a
+self-reproduced tree is not behavioral proof.
+1. **Isolate and pin.** Record both the old audited base and fetched
+   `origin/main` target SHA, plus current Edge source commit, recipe revision and
+   relevant PR heads. Work in a new disposable checkout;
+   leave the original checkout and delivery refs untouched. Verify a backup,
+   inventory untracked/ignored files, and protect user data from destructive
+   cleanup or replacement.
+2. **Establish ancestry and scope.** Check pinned base and source/PR ancestry;
+   identify duplicate ancestors and upstream-absorbed changes before replay.
+   Never replay upstream ancestors as recipe changes.
+   `series.json` is the ordered source of truth: keep hashes, tree pins,
+   tracked PR heads and local-fix records consistent. A locally retained PR
+   needs one individually labeled step and matching inventory entry; an absent
+   or upstream-absorbed PR may have no local step. Preserve historical source
+   head separately from observed head. Do not change recipe code or pins during
+   an inventory-only review.
+3. **Inventory behavior independently.** Compare upstream's delta from the
+   pinned base with old Edge behavior, including features whose patches apply
+   cleanly. Trace changed server API signatures through all callers; inspect
+   cache sizing, lifetime and eviction paths and tests. For Metal, match shader
+   declarations, definitions and dispatch; specifically check PR #1061's
+   shared `dsv41_mma_coord` helper interaction. Read source and tests to verify
+   agent claims directly:
+   reports, patch success and pins are not independent evidence.
+4. **Replay cumulatively.** Apply in order with `git apply --index` to pinned
+   upstream, evaluating every step against its actual predecessors, not bare
+   `main`. Keep feature/PR boundaries when coherent; merge overlapping local
+   patches when required; adapt affected steps, record absorbed steps/shared
+   hunks, and do not remove upstream content only to restore it later. Fix
+   regressions in their owning patch and reroll
+   affected successors. Preserve every `LOCAL_FIXES.md` fix and PR provenance;
+   archive replaced material before updating hashes and tree pins.
+5. **Reconcile source and history.** Independently compare rebuilt source with
+   intended Edge source (excluding `tp-patches`). Review the complete linear
+   history: commit count, order, subjects, tree changes, non-source commits and
+   Mistral/component boundaries. Compare against the pinned old Edge range and
+   account for every omission and absorption; never substitute generated
+   history. The 192-to-147 total-commit reduction is a historical example, not
+   the current range (191). Verify every Mistral boundary and component mapping.
+6. **Run gates and state limits.** Follow `README.md` and the scripts. Fetch
+   refs, then run `python3 tp-patches/build.py --base <new-sha>` as a trial
+   before repinning; tree checks are skipped only when `<new-sha>` differs from
+   the audited base. After updating pins for the accepted target, run
+   `python3 tp-patches/maintain.py --offline` against the repinned recipe;
+   `--skip-tests` is never sufficient. The scripts check recipe pins/history
+   and model-free server/Qwen paths, not Metal runtime or DeepSeek numerical
+   correctness. Separately run a clean full build (`make clean && make`) and
+   affected-path tests required by `CONTRIBUTING.md` and `AGENT.md`. On macOS,
+   any Metal library or dispatch
+   change—including DeepSeek—requires `make test-mistral5-vision-metal`; it
+   compiles the library but is not DeepSeek numerical proof. Run relevant
+   numerical/affected-path checks. Do not start CUDA,
+   distributed, model inference or other heavy/unavailable checks without
+   explicit user approval.
+7. **Stop before promotion unless evidenced.** Recheck fetched `origin/main`
+   and record its exact current SHA; also recheck the delivery ref and checkout,
+   user data and backup. Any drift from the reviewed state means stop and
+   investigate. Record commands, machine/backend, results and limitations. All
+   reviews and gates must pass before advancing delivery refs or replacing a
+   user checkout; obtain and record explicit approval for unavailable checks.
+   Missing approval or any failed check blocks promotion.
+8. **Post-check and recover safely.** After promotion, recheck refs, pins,
+   source tree, untracked/user data and backup availability. If a check fails
+   or post-check differs, stop further actions, preserve the isolated
+   checkout/logs, and restore only from verified backup through a
+   non-destructive recovery path.
 
 ## Mistral performance work
 

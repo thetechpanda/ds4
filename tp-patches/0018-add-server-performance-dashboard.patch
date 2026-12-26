@@ -1,6 +1,6 @@
 diff --git a/dashboard/README.md b/dashboard/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..c288f4c7d9fbe2c04ea9dd13d7220d15f6bd1c9e
+index 00000000..c288f4c7
 --- /dev/null
 +++ b/dashboard/README.md
 @@ -0,0 +1,38 @@
@@ -44,7 +44,7 @@ index 0000000000000000000000000000000000000000..c288f4c7d9fbe2c04ea9dd13d7220d15
 +corresponding measurements.
 diff --git a/dashboard/metrics.h b/dashboard/metrics.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..05a79b2719ff0eeaf2372d09bb54506340ba9114
+index 00000000..05a79b27
 --- /dev/null
 +++ b/dashboard/metrics.h
 @@ -0,0 +1,54 @@
@@ -104,7 +104,7 @@ index 0000000000000000000000000000000000000000..05a79b2719ff0eeaf2372d09bb545063
 +#endif
 diff --git a/dashboard/metrics.inc b/dashboard/metrics.inc
 new file mode 100644
-index 0000000000000000000000000000000000000000..6838760f0b603889b91261bbd21af71d7b90ecd3
+index 00000000..6838760f
 --- /dev/null
 +++ b/dashboard/metrics.inc
 @@ -0,0 +1,112 @@
@@ -222,7 +222,7 @@ index 0000000000000000000000000000000000000000..6838760f0b603889b91261bbd21af71d
 +}
 diff --git a/dashboard/performance.inc b/dashboard/performance.inc
 new file mode 100644
-index 0000000000000000000000000000000000000000..a6756ce4d1847cce8fc62f8c4fc7e3b96a913551
+index 00000000..a6756ce4
 --- /dev/null
 +++ b/dashboard/performance.inc
 @@ -0,0 +1,411 @@
@@ -639,7 +639,7 @@ index 0000000000000000000000000000000000000000..a6756ce4d1847cce8fc62f8c4fc7e3b9
 +"</html>\n"
 diff --git a/dashboard/routes.inc b/dashboard/routes.inc
 new file mode 100644
-index 0000000000000000000000000000000000000000..8992e450157bcd25458402e3f5cc6a478fd469dc
+index 00000000..8992e450
 --- /dev/null
 +++ b/dashboard/routes.inc
 @@ -0,0 +1,151 @@
@@ -795,10 +795,10 @@ index 0000000000000000000000000000000000000000..8992e450157bcd25458402e3f5cc6a47
 +        goto done;
 +    }
 diff --git a/docs/SERVER.md b/docs/SERVER.md
-index bbd2cf9e47b3d53f5f11a472dadbb9e0fd7220f8..7a81d6c8a150d8f5bac97155971e440821cb0176 100644
+index 1ce11a02..b56ed2e2 100644
 --- a/docs/SERVER.md
 +++ b/docs/SERVER.md
-@@ -257,6 +257,16 @@ Quantization variants may share compatible prefixes. Add
+@@ -279,6 +279,16 @@ Quantization variants may share compatible prefixes. Add
  Cache files contain prompt text and model state: treat the directory as
  private. It is disposable; stop the server before clearing it.
  
@@ -816,7 +816,7 @@ index bbd2cf9e47b3d53f5f11a472dadbb9e0fd7220f8..7a81d6c8a150d8f5bac97155971e4408
  
  For DeepSeek, the server preserves sampled DSML tool blocks and assigns
 diff --git a/ds4_kvstore.c b/ds4_kvstore.c
-index a056c616770bd6adac7933a273ce4dd4f0241d3e..c07778e4dc795e39be0184b6b5c4358e38a834e1 100644
+index 470a7d4d..4498b1f8 100644
 --- a/ds4_kvstore.c
 +++ b/ds4_kvstore.c
 @@ -689,6 +689,7 @@ bool ds4_kvstore_evict(ds4_kvstore *kc, const ds4_tokens *live,
@@ -827,7 +827,7 @@ index a056c616770bd6adac7933a273ce4dd4f0241d3e..c07778e4dc795e39be0184b6b5c4358e
              kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
                      "%s: kv cache evicted reason=disk-cache-full tokens=%u hits=%u size=%.2f MiB file=%s",
                      kv_log_name(kc),
-@@ -1184,6 +1185,7 @@ static bool kv_cache_tail_prune(ds4_kvstore *kc, const char *keep) {
+@@ -1200,6 +1201,7 @@ static bool kv_cache_tail_prune(ds4_kvstore *kc, const char *keep) {
          if (victim < 0) return false;
          ds4_kvstore_entry *e = &kc->entry[victim];
          if (unlink(e->path) != 0) return false;
@@ -835,7 +835,7 @@ index a056c616770bd6adac7933a273ce4dd4f0241d3e..c07778e4dc795e39be0184b6b5c4358e
          kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
                  "%s: kv cache evicted reason=near-tail-bound tokens=%u size=%.2f MiB file=%s",
                  kv_log_name(kc), e->tokens, (double)e->file_size / (1024.0 * 1024.0), e->path);
-@@ -1507,6 +1509,12 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
+@@ -1524,6 +1526,12 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
          }
          unlink(tmp);
      } else {
@@ -848,7 +848,7 @@ index a056c616770bd6adac7933a273ce4dd4f0241d3e..c07778e4dc795e39be0184b6b5c4358e
          kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
                  "%s: kv cache stored tokens=%d trimmed=%d reason=%s key=%s size=%.2f MiB save=%.1f ms",
                  kv_log_name(kc),
-@@ -1701,6 +1709,7 @@ static int kv_cache_try_load(ds4_kvstore *kc, ds4_engine *engine,
+@@ -1718,6 +1726,7 @@ static int kv_cache_try_load(ds4_kvstore *kc, ds4_engine *engine,
      int idx = kv_cache_find_prefix(kc, prompt_text, model_id, quant_bits,
                                      ds4_session_ctx(session), vision, deeper_than);
      if (idx < 0) {
@@ -856,7 +856,7 @@ index a056c616770bd6adac7933a273ce4dd4f0241d3e..c07778e4dc795e39be0184b6b5c4358e
          kv_logf(kc, DS4_KVSTORE_LOG_DEBUG,
                  "%s: kv cache text lookup miss prompt_bytes=%zu entries=%d",
                  kv_log_name(kc), prompt_bytes, kc->len);
-@@ -1792,6 +1801,7 @@ static int kv_cache_try_load(ds4_kvstore *kc, ds4_engine *engine,
+@@ -1815,6 +1824,7 @@ static int kv_cache_try_load(ds4_kvstore *kc, ds4_engine *engine,
          } else {
              ds4_session_invalidate(session);
              unlink(path);
@@ -864,7 +864,7 @@ index a056c616770bd6adac7933a273ce4dd4f0241d3e..c07778e4dc795e39be0184b6b5c4358e
              kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
                      "%s: kv cache discarded corrupt text-prefix payload%s%s %s",
                      kv_log_name(kc),
-@@ -1801,6 +1811,7 @@ static int kv_cache_try_load(ds4_kvstore *kc, ds4_engine *engine,
+@@ -1824,6 +1834,7 @@ static int kv_cache_try_load(ds4_kvstore *kc, ds4_engine *engine,
          }
      } else {
          if (header_ok) ds4_session_invalidate(session);
@@ -872,7 +872,7 @@ index a056c616770bd6adac7933a273ce4dd4f0241d3e..c07778e4dc795e39be0184b6b5c4358e
          kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
                  "%s: kv cache load failed%s%s %s: %s load=%.1f ms",
                  kv_log_name(kc),
-@@ -1815,6 +1826,10 @@ static int kv_cache_try_load(ds4_kvstore *kc, ds4_engine *engine,
+@@ -1838,6 +1849,10 @@ static int kv_cache_try_load(ds4_kvstore *kc, ds4_engine *engine,
      if (loaded > 0) {
          const double load_ms = (kv_now_sec() - load_t0) * 1000.0;
          kc->continued_last_store_tokens = loaded;
@@ -884,7 +884,7 @@ index a056c616770bd6adac7933a273ce4dd4f0241d3e..c07778e4dc795e39be0184b6b5c4358e
          ds4_kvstore_touch_file(path, hdr.hits + 1);
          kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
 diff --git a/ds4_kvstore.h b/ds4_kvstore.h
-index a1b828a675d2f2da0b71559f5667a2b22395474c..4f7e9ac03fbdb5318ac8bc3022a8b6937e4a6372 100644
+index 1fbc30f1..4a4754d1 100644
 --- a/ds4_kvstore.h
 +++ b/ds4_kvstore.h
 @@ -89,6 +89,17 @@ typedef struct {
@@ -906,10 +906,10 @@ index a1b828a675d2f2da0b71559f5667a2b22395474c..4f7e9ac03fbdb5318ac8bc3022a8b693
      void *log_ud;
      void (*log)(void *ud, ds4_kvstore_log_type type, const char *msg);
 diff --git a/ds4_server.c b/ds4_server.c
-index 5a7ac9db0712b9dce2f056d62dd05f4d015f9a88..214c00ec0850d7eea7f8a702b88aee78e80af858 100644
+index c291d7cd..5545e9a8 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -10891,7 +10891,10 @@ typedef struct {
+@@ -10999,7 +10999,10 @@ typedef struct {
      bool token_text_disk_key;
  } visible_live_state;
  
@@ -920,7 +920,7 @@ index 5a7ac9db0712b9dce2f056d62dd05f4d015f9a88..214c00ec0850d7eea7f8a702b88aee78
      server *srv;
      int id;
      ds4_session *session;
-@@ -11056,6 +11059,11 @@ typedef enum {
+@@ -11186,6 +11189,11 @@ typedef enum {
  } server_scheduler;
  
  struct server {
@@ -932,7 +932,7 @@ index 5a7ac9db0712b9dce2f056d62dd05f4d015f9a88..214c00ec0850d7eea7f8a702b88aee78
      ds4_engine *engine;
      bool embeddings_disabled;
      char embedding_model_id[160];
-@@ -11274,6 +11282,7 @@ static bool server_encode_image(server *s, const server_image_input *input,
+@@ -11417,6 +11425,7 @@ static bool server_encode_image(server *s, const server_image_input *input,
   * completion after it has written the response, so request data and the socket
   * remain valid without heap-allocating per-request job objects. */
  struct job {
@@ -940,7 +940,7 @@ index 5a7ac9db0712b9dce2f056d62dd05f4d015f9a88..214c00ec0850d7eea7f8a702b88aee78
      int fd;
      request req;
      uint64_t id;
-@@ -14575,6 +14584,8 @@ static void log_tool_calls_summary(const char *ctx, const tool_calls *calls,
+@@ -14795,6 +14804,8 @@ static void log_tool_calls_summary(const char *ctx, const tool_calls *calls,
      buf_free(&names);
  }
  
@@ -949,10 +949,10 @@ index 5a7ac9db0712b9dce2f056d62dd05f4d015f9a88..214c00ec0850d7eea7f8a702b88aee78
  static void server_progress_cb(void *ud, const char *event, int current, int total) {
      server_prefill_progress *p = ud;
      if (!p || !event || job_cancelled(p->request_job)) return;
-@@ -14609,6 +14620,11 @@ static void server_progress_cb(void *ud, const char *event, int current, int tot
-             }
-         }
-     }
+@@ -14804,6 +14815,11 @@ static void server_progress_cb(void *ud, const char *event, int current, int tot
+ 
+     double now = now_sec();
+     server_prefill_keepalive(p, now);
 +    if (!p->phase && p->request_job && p->srv && p->slot) {
 +        const int position = current < p->prompt_tokens ? current : p->prompt_tokens;
 +        dashboard_prefill(p->srv, p->slot, position - p->cached_tokens,
@@ -961,7 +961,7 @@ index 5a7ac9db0712b9dce2f056d62dd05f4d015f9a88..214c00ec0850d7eea7f8a702b88aee78
      if (is_display) return;
      double elapsed = now - p->t0;
      if (p->seen && current == p->last_current) {
-@@ -16141,6 +16157,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+@@ -16340,6 +16356,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
                 ctx_span,
                 req_flags[0] ? " " : "",
                 req_flags);
@@ -969,7 +969,7 @@ index 5a7ac9db0712b9dce2f056d62dd05f4d015f9a88..214c00ec0850d7eea7f8a702b88aee78
      ds4_session_set_progress(slot->session, server_progress_cb, &progress);
      ds4_session_set_display_progress(slot->session, server_progress_cb, &progress);
  
-@@ -16285,6 +16302,8 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+@@ -16484,6 +16501,8 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
          ds4_tokens_free(&effective_prompt);
          return;
      }
@@ -978,7 +978,7 @@ index 5a7ac9db0712b9dce2f056d62dd05f4d015f9a88..214c00ec0850d7eea7f8a702b88aee78
      /* Once a non-live request wins, old protocol live bindings are stale. Keep
       * a binding only when this request explicitly continued from it. */
      if (!responses_live_continuation) responses_live_clear(s, slot);
-@@ -16418,6 +16437,7 @@ decode_again:
+@@ -16618,6 +16637,7 @@ decode_again:
      int stop_token = -1;
      bool turn_end_committed = false;
      trace_event(s, trace_id, "prefill done; decode_max=%d ctx_room=%d", max_tokens, room);
@@ -986,7 +986,7 @@ index 5a7ac9db0712b9dce2f056d62dd05f4d015f9a88..214c00ec0850d7eea7f8a702b88aee78
      const double decode_t0 = server_decode_now(s);
      double last_decode_log_t = decode_t0;
      int last_decode_log_completion = 0;
-@@ -16593,6 +16613,7 @@ decode_again:
+@@ -16793,6 +16813,7 @@ decode_again:
              char *piece = ds4_token_text(s->engine, token, &piece_len);
              ds4_session_note_output(slot->session, token);
              completion++;
@@ -994,7 +994,7 @@ index 5a7ac9db0712b9dce2f056d62dd05f4d015f9a88..214c00ec0850d7eea7f8a702b88aee78
              kept++;
  
              trace_piece(s, trace_id, piece, piece_len);
-@@ -17573,6 +17594,9 @@ static void generate_job(server *s, server_slot *slot, job *j) {
+@@ -17781,6 +17802,9 @@ static void generate_job(server *s, server_slot *slot, job *j) {
      }
      pthread_mutex_lock(&s->model_mu);
      slot->running = j;
@@ -1004,7 +1004,7 @@ index 5a7ac9db0712b9dce2f056d62dd05f4d015f9a88..214c00ec0850d7eea7f8a702b88aee78
      pthread_mutex_unlock(&s->model_mu);
  
      if (j->req.kind == REQ_EMBEDDING) {
-@@ -17583,7 +17607,9 @@ static void generate_job(server *s, server_slot *slot, job *j) {
+@@ -17791,7 +17815,9 @@ static void generate_job(server *s, server_slot *slot, job *j) {
          ds4_session_set_cancel(slot->session, NULL, NULL);
      }
  
@@ -1014,7 +1014,7 @@ index 5a7ac9db0712b9dce2f056d62dd05f4d015f9a88..214c00ec0850d7eea7f8a702b88aee78
      server_prefill_release_locked(s, slot);
      slot->decode_chunk_member = false;
      if (slot->running == j) slot->running = NULL;
-@@ -17752,6 +17778,7 @@ static bool enqueue(server *s, job *j) {
+@@ -17960,6 +17986,7 @@ static bool enqueue(server *s, job *j) {
          return false;
      }
      j->id = ++s->request_seq;
@@ -1022,7 +1022,7 @@ index 5a7ac9db0712b9dce2f056d62dd05f4d015f9a88..214c00ec0850d7eea7f8a702b88aee78
      if (s->tail) s->tail->next = j; else s->head = j;
      s->tail = j;
      if (s->batched_mode) {
-@@ -18152,6 +18179,7 @@ static void *client_main(void *arg) {
+@@ -18373,6 +18400,7 @@ static void *client_main(void *arg) {
          goto done;
      }
  
@@ -1030,7 +1030,7 @@ index 5a7ac9db0712b9dce2f056d62dd05f4d015f9a88..214c00ec0850d7eea7f8a702b88aee78
      if (!strcmp(hr.method, "OPTIONS")) {
          http_response(fd, s->enable_cors, 204, NULL, "");
          http_request_free(&hr);
-@@ -30112,6 +30140,141 @@ static void test_embedding_mode_suffix(void) {
+@@ -30560,6 +30588,141 @@ static void test_embedding_mode_suffix(void) {
      TEST_ASSERT(!strcmp(suffix, "spark_spec4_vision"));
  }
  
@@ -1172,7 +1172,7 @@ index 5a7ac9db0712b9dce2f056d62dd05f4d015f9a88..214c00ec0850d7eea7f8a702b88aee78
  static void ds4_server_unit_tests_run(void) {
      test_embedding_input_limit();
      test_embedding_request_parse();
-@@ -30354,6 +30517,7 @@ static void ds4_server_unit_tests_run(void) {
+@@ -30807,6 +30970,7 @@ static void ds4_server_unit_tests_run(void) {
      test_kv_cache_eviction_protects_checkpoint_about_to_load();
      test_kv_cache_eviction_protects_after_earlier_victims();
      test_kv_cache_eviction_keeps_protected_checkpoint_when_full();

@@ -1,8 +1,8 @@
 diff --git a/ds4_agent.c b/ds4_agent.c
-index 15a0a311a4b0e63725a8513023a77c509dab80ba..07e495e546fe665589b37f4241b195d75b157243 100644
+index 246fd359..7eec65a1 100644
 --- a/ds4_agent.c
 +++ b/ds4_agent.c
-@@ -7093,6 +7093,11 @@ static bool agent_parse_bool_default(const char *s, bool def) {
+@@ -7104,6 +7104,11 @@ static bool agent_parse_bool_default(const char *s, bool def) {
  #define AGENT_READ_SMALL_CONTEXT_MAX 8192
  #define AGENT_READ_MEDIUM_CONTEXT_MAX 16384
  #define AGENT_TOOL_RESULT_RESERVE_TOKENS 1024
@@ -14,15 +14,15 @@ index 15a0a311a4b0e63725a8513023a77c509dab80ba..07e495e546fe665589b37f4241b195d7
  #define AGENT_EDIT_UPTO_MIN_PREFIX_BYTES 64
  #define AGENT_EDIT_UPTO_MIN_PREFIX_LINES 2
  #define AGENT_COMPACT_SOFT_PERCENT 85
-@@ -10978,6 +10983,7 @@ static int worker_run_turn(agent_worker *w, const char *user_text) {
-     int carried_generation = 0;
+@@ -11082,6 +11087,7 @@ static int worker_run_turn(agent_worker *w, const char *user_text) {
+     int carried_generation = 0, longest_tool = 0;
      bool resume_assistant = false, resume_in_think = false;
      int resume_start = 0;
 +    int invalid_tool_calls = 0;
      for (int tool_round = 0; ; tool_round++) {
-         if (!resume_assistant &&
-             !agent_worker_compact_if_needed(w, "soft limit before assistant continuation",
-@@ -11375,6 +11381,11 @@ static int worker_run_turn(agent_worker *w, const char *user_text) {
+         if (!resume_assistant && agent_worker_should_compact(w, longest_tool)) {
+             if (!agent_worker_compact(w, "soft limit before assistant continuation",
+@@ -11524,6 +11530,11 @@ static int worker_run_turn(agent_worker *w, const char *user_text) {
              agent_set_status(w, AGENT_WORKER_IDLE);
              return 0;
          }

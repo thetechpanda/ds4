@@ -1,5 +1,5 @@
 diff --git a/.gitignore b/.gitignore
-index 494e9cb2d6e029776e87b99ccdc348b55db67d1b..6a69018c4ebf20c297f38730fd12f7daa336c1bf 100644
+index 494e9cb2..6a69018c 100644
 --- a/.gitignore
 +++ b/.gitignore
 @@ -41,7 +41,6 @@
@@ -11,7 +11,7 @@ index 494e9cb2d6e029776e87b99ccdc348b55db67d1b..6a69018c4ebf20c297f38730fd12f7da
  /tests/test_sampling
  /tests/test_web_recovery
 diff --git a/Makefile b/Makefile
-index 50e2bbbb472fa8969edbd4c3162c7299b42a3080..d3ab7afc63e771b323f9680b3fdf3fec0528a425 100644
+index 006582c0..f962e6f1 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -1706,7 +1706,7 @@ test-download-model:
@@ -33,10 +33,10 @@ index 50e2bbbb472fa8969edbd4c3162c7299b42a3080..d3ab7afc63e771b323f9680b3fdf3fec
  	rm -f ds4-kernel-qwen-production tests/test_qwen4_kernels tests/test_qwen4_cuda tests/test_qwen4_cuda_production tests/test_qwen4_rocm tests/test_qwen4_vision tests/test_qwen4_prefill
  	rm -f speed-bench/session_concurrency_bench
 diff --git a/ds4.c b/ds4.c
-index 46e7571331a1a58ed8eb1e9b9a6b8a6aba093258..2ee5a75adc9203eef182a26161fa3cafa1a9bfe0 100644
+index 89d56861..b269af2f 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -48284,6 +48284,13 @@ static bool special_token_at(const ds4_vocab *vocab, const char *p, int *token,
+@@ -48333,6 +48333,13 @@ static bool special_token_at(const ds4_vocab *vocab, const char *p, int *token,
      return false;
  }
  
@@ -50,7 +50,7 @@ index 46e7571331a1a58ed8eb1e9b9a6b8a6aba093258..2ee5a75adc9203eef182a26161fa3caf
  /* Length of the chat marker string at p, or 0. Independent of the vocab. */
  static size_t chat_marker_len_at(const char *p) {
      const unsigned char c = (unsigned char)*p;
-@@ -48323,13 +48330,6 @@ char *ds4_chat_escape_markers(const char *text, size_t len, size_t *out_len) {
+@@ -48372,13 +48379,6 @@ char *ds4_chat_escape_markers(const char *text, size_t len, size_t *out_len) {
      return out;
  }
  
@@ -64,7 +64,7 @@ index 46e7571331a1a58ed8eb1e9b9a6b8a6aba093258..2ee5a75adc9203eef182a26161fa3caf
  static void tokenize_span(const ds4_vocab *vocab, const char *p, size_t n, token_vec *out) {
      if (!n) return;
      bpe_tokenize_span(vocab, p, n, out);
-@@ -97012,6 +97012,7 @@ int ds4_sessions_prefill_mistral_batch(ds4_prefill_item *items, int count,
+@@ -97220,6 +97220,7 @@ int ds4_sessions_prefill_mistral_batch(ds4_prefill_item *items, int count,
              s->checkpoint_valid = false;
          }
          ds4_session_dspark_scheduler_begin_request(s);
@@ -73,10 +73,10 @@ index 46e7571331a1a58ed8eb1e9b9a6b8a6aba093258..2ee5a75adc9203eef182a26161fa3caf
          graphs[i]->vis_spans = NULL;
          graphs[i]->vis_span_count = 0;
 diff --git a/ds4_kvstore.c b/ds4_kvstore.c
-index c07778e4dc795e39be0184b6b5c4358e38a834e1..fb5e75dd2670f3fe9963e988fd60c08b741b2af0 100644
+index 4498b1f8..e41b09ab 100644
 --- a/ds4_kvstore.c
 +++ b/ds4_kvstore.c
-@@ -1345,43 +1345,6 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
+@@ -1361,43 +1361,6 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
          }
      }
  
@@ -96,7 +96,7 @@ index c07778e4dc795e39be0184b6b5c4358e38a834e1..fb5e75dd2670f3fe9963e988fd60c08b
 -        ds4_tokens_free(&store_tokens);
 -        return false;
 -    }
--    const uint64_t payload_bytes = staged.bytes + kv_vision_bytes(image_count);
+-    uint64_t payload_bytes = staged.bytes + kv_vision_bytes(image_count);
 -
 -    uint64_t est_file_bytes = 0, est_required_bytes = 0;
 -    if (!ds4_kvstore_file_size_fits(kc, (uint64_t)text_len, payload_bytes,
@@ -120,7 +120,7 @@ index c07778e4dc795e39be0184b6b5c4358e38a834e1..fb5e75dd2670f3fe9963e988fd60c08b
      ds4_kvstore_eviction_context incoming = {
          .text = text,
          .text_len = text_len,
-@@ -1391,23 +1354,6 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
+@@ -1407,23 +1370,6 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
          .reject_different_quant = kc->reject_different_quant,
          .protect_text = protect_text,
      };
@@ -144,42 +144,24 @@ index c07778e4dc795e39be0184b6b5c4358e38a834e1..fb5e75dd2670f3fe9963e988fd60c08b
  
      kv_buf tmpb = {0};
      kv_buf_printf(&tmpb, "%s.tmp.%ld", path, (long)getpid());
-@@ -1426,17 +1372,7 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
+@@ -1442,7 +1388,6 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
          return false;
      }
  
--    const uint64_t now = (uint64_t)time(NULL);
--    uint8_t h[DS4_KVSTORE_FIXED_HEADER];
--    uint8_t ext_flags = trailer_est_bytes > 0 && hooks ? hooks->ext_flag : 0;
--    if (text_override) ext_flags |= cache_text_ext;
--    if (image_count > 0) ext_flags |= DS4_KVSTORE_EXT_VISION;
--    ds4_kvstore_fill_header(h, (uint8_t)model_id, (uint8_t)quant_bits,
--                            reason_code, ext_flags,
--                            (uint32_t)store_tokens.len, 0,
--                            (uint32_t)ds4_session_ctx(session),
--                            now, now, payload_bytes);
--    uint8_t tb[4];
-+    uint8_t h[DS4_KVSTORE_FIXED_HEADER], tb[4];
+-    /* Leave room for the header. The serializer determines the payload length. */
+     uint8_t h[DS4_KVSTORE_FIXED_HEADER], tb[4];
      ds4_kvstore_le_put32(tb, (uint32_t)text_len);
      const uint64_t payload_start = sizeof(h) + sizeof(tb) + (uint64_t)text_len;
-     errno = 0;
-@@ -1444,24 +1380,49 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
-               fwrite(tb, 1, sizeof(tb), fp) == sizeof(tb) &&
-               fwrite(text, 1, text_len, fp) == text_len &&
-               kv_vision_write(fp, session, image_count) &&
--              ds4_session_write_staged_payload(&staged, fp,
--                                               save_err, sizeof(save_err)) == 0 &&
--              kv_trailer_write(hooks, fp, text, &trailer_bytes) &&
--              fflush(fp) == 0;
--    int saved_errno = errno;
--    if (fclose(fp) != 0) {
--        if (!saved_errno) saved_errno = errno;
-+              ds4_session_save_payload(session, fp, save_err, sizeof(save_err)) == 0;
-+    const off_t end = ok ? ftello(fp) : -1;
-+    ok = end >= 0 && (uint64_t)end >= payload_start;
+@@ -1454,19 +1399,30 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
+               ds4_session_save_payload(session, fp, save_err, sizeof(save_err)) == 0;
+     const off_t end = ok ? ftello(fp) : -1;
+     ok = end >= 0 && (uint64_t)end >= payload_start;
+-    payload_bytes = ok ? (uint64_t)end - payload_start : 0;
 +    const uint64_t payload_bytes = ok ? (uint64_t)end - payload_start : 0;
-+    uint64_t file_bytes = 0, required_bytes = 0, trailer_bytes = 0;
-+    const bool estimate_over = ok && !ds4_kvstore_file_size_fits(
+     uint64_t file_bytes = 0, required_bytes = 0, trailer_bytes = 0;
+     const bool estimate_over = ok && !ds4_kvstore_file_size_fits(
+-        kc, text_len, payload_bytes, trailer_est_bytes, &file_bytes, &required_bytes);
+-    ok = ok && !estimate_over && kv_trailer_write(hooks, fp, text, &trailer_bytes);
 +        kc, (uint64_t)text_len, payload_bytes, trailer_est_bytes,
 +        &file_bytes, &required_bytes);
 +    ok = ok && !estimate_over;
@@ -188,31 +170,32 @@ index c07778e4dc795e39be0184b6b5c4358e38a834e1..fb5e75dd2670f3fe9963e988fd60c08b
 +        !kv_cache_tail_admit(kc, file_bytes, required_bytes)) {
 +        errno = ENOSPC;
 +        tail_admission_failed = true;
-         ok = false;
-     }
++        ok = false;
++    }
 +    ok = ok && kv_trailer_write(hooks, fp, text, &trailer_bytes);
-+    if (ok) {
-+        const uint64_t now = (uint64_t)time(NULL);
-+        uint8_t ext_flags = trailer_est_bytes > 0 && hooks ? hooks->ext_flag : 0;
-+        if (text_override) ext_flags |= cache_text_ext;
-+        if (image_count > 0) ext_flags |= DS4_KVSTORE_EXT_VISION;
-+        ds4_kvstore_fill_header(h, (uint8_t)model_id, (uint8_t)quant_bits,
+     if (ok) {
+         const uint64_t now = (uint64_t)time(NULL);
+         uint8_t ext_flags = trailer_est_bytes > 0 && hooks ? hooks->ext_flag : 0;
+         if (text_override) ext_flags |= cache_text_ext;
+         if (image_count > 0) ext_flags |= DS4_KVSTORE_EXT_VISION;
+         ds4_kvstore_fill_header(h, (uint8_t)model_id, (uint8_t)quant_bits,
+-                                reason_code, ext_flags, (uint32_t)store_tokens.len, 0,
+-                                (uint32_t)ds4_session_ctx(session), now, now, payload_bytes);
 +                                reason_code, ext_flags,
 +                                (uint32_t)store_tokens.len, 0,
 +                                (uint32_t)ds4_session_ctx(session),
 +                                now, now, payload_bytes);
-+        ok = fseeko(fp, 0, SEEK_SET) == 0 &&
-+             fwrite(h, 1, sizeof(h), fp) == sizeof(h) && fflush(fp) == 0;
-+    }
-     int saved_errno = save_err[0] ? 0 : errno;
-     if (fclose(fp) != 0) {
+         ok = fseeko(fp, 0, SEEK_SET) == 0 &&
+              fwrite(h, 1, sizeof(h), fp) == sizeof(h) && fflush(fp) == 0;
+     }
+@@ -1475,10 +1431,14 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
          if (!saved_errno && !save_err[0]) saved_errno = errno;
          ok = false;
      }
 -    /* Trailer hooks may have changed size since the estimate. Recheck
 -     * admission before publication, while all prior files remain intact. */
 -    if (ok && reason_code == DS4_KVSTORE_REASON_NEAR_TAIL &&
--        !kv_cache_tail_admit(kc, final_file_bytes, final_required_bytes)) {
+-        !kv_cache_tail_admit(kc, file_bytes, required_bytes)) {
 +    const bool final_over = ok && !ds4_kvstore_file_size_fits(
 +        kc, (uint64_t)text_len, payload_bytes, trailer_bytes,
 +        &file_bytes, &required_bytes);
@@ -224,7 +207,16 @@ index c07778e4dc795e39be0184b6b5c4358e38a834e1..fb5e75dd2670f3fe9963e988fd60c08b
          saved_errno = ENOSPC;
          ok = false;
      }
-@@ -1493,6 +1454,14 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
+@@ -1499,7 +1459,7 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
+     }
+     const double save_ms = (kv_now_sec() - save_t0) * 1000.0;
+     if (!ok) {
+-        if (estimate_over) {
++        if (estimate_over || final_over) {
+             kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
+                     "%s: kv cache skipped tokens=%d reason=%s because %s file size %.2f MiB (%.2f MiB with safety) exceeds budget %.2f MiB save=%.1f ms",
+                     kv_log_name(kc),
+@@ -1510,6 +1470,14 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
                      (double)required_bytes / (1024.0 * 1024.0),
                      (double)kc->budget_bytes / (1024.0 * 1024.0),
                      save_ms);
@@ -239,7 +231,7 @@ index c07778e4dc795e39be0184b6b5c4358e38a834e1..fb5e75dd2670f3fe9963e988fd60c08b
          } else {
              kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
                      "%s: kv cache store failed (%s): %s save=%.1f ms",
-@@ -1502,7 +1471,8 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
+@@ -1519,7 +1487,8 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
                      (save_err[0] ? save_err : "unknown error"),
                      save_ms);
          }
@@ -249,7 +241,7 @@ index c07778e4dc795e39be0184b6b5c4358e38a834e1..fb5e75dd2670f3fe9963e988fd60c08b
              snprintf(err, err_len, "%s",
                       saved_errno ? strerror(saved_errno) :
                       (save_err[0] ? save_err : "unknown error"));
-@@ -1514,7 +1484,7 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
+@@ -1531,7 +1500,7 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
           * promote, trailer) bypass this site by design, so they never inflate
           * the cumulative store counters the dashboard reads. */
          kc->stores++;
@@ -259,10 +251,10 @@ index c07778e4dc795e39be0184b6b5c4358e38a834e1..fb5e75dd2670f3fe9963e988fd60c08b
                  "%s: kv cache stored tokens=%d trimmed=%d reason=%s key=%s size=%.2f MiB save=%.1f ms",
                  kv_log_name(kc),
 diff --git a/ds4_server.c b/ds4_server.c
-index 7399f4f983a66800e3d9f361e4b239b72551d291..36ca73dc097e029cb01e8d98823a7590e621cdd8 100644
+index f4a2da01..6ceda276 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -945,6 +945,9 @@ static void request_free(request *r) {
+@@ -955,6 +955,9 @@ static void request_free(request *r) {
      memset(r, 0, sizeof(*r));
  }
  
@@ -272,7 +264,7 @@ index 7399f4f983a66800e3d9f361e4b239b72551d291..36ca73dc097e029cb01e8d98823a7590
  static void mistral_note_control(mistral_output *m, const char *piece,
                                   size_t pos, bool thinking) {
      if (!pos && !strcmp(piece, "[THINK]")) m->opened = true;
-@@ -971,7 +974,6 @@ static void mistral_output_truncate(mistral_output *m, size_t len) {
+@@ -981,7 +984,6 @@ static void mistral_output_truncate(mistral_output *m, size_t len) {
          m->calls.len--;
  }
  
@@ -280,7 +272,7 @@ index 7399f4f983a66800e3d9f361e4b239b72551d291..36ca73dc097e029cb01e8d98823a7590
  #define DS4_EMBEDDING_MAX_BATCH 64
  #define DS4_EMBEDDING_DEFAULT_INPUT_CAP 8192
  
-@@ -10965,6 +10967,18 @@ typedef struct {
+@@ -11073,6 +11075,18 @@ typedef struct {
  
  #include "dashboard/metrics.h"
  
@@ -299,7 +291,7 @@ index 7399f4f983a66800e3d9f361e4b239b72551d291..36ca73dc097e029cb01e8d98823a7590
  struct server_slot {
      dashboard_slot_metrics dashboard;
      server *srv;
-@@ -11003,6 +11017,7 @@ struct server_slot {
+@@ -11111,6 +11125,7 @@ struct server_slot {
      job *running;
      bool busy;
      bool prefill_waiting;
@@ -307,7 +299,7 @@ index 7399f4f983a66800e3d9f361e4b239b72551d291..36ca73dc097e029cb01e8d98823a7590
      bool prefill_admitted;
      int prefill_chunk_left;
      double prefill_wait_deadline;
-@@ -11194,6 +11209,11 @@ struct server {
+@@ -11324,6 +11339,11 @@ struct server {
      bool model_busy;
      bool qwen4_batch_mtp;
      bool mistral5_batch_mtp;
@@ -319,7 +311,7 @@ index 7399f4f983a66800e3d9f361e4b239b72551d291..36ca73dc097e029cb01e8d98823a7590
      bool prompt_tail_cache; /* Qualified Metal prompt checkpoint policy. */
      bool model_stopping;
      server_scheduler scheduler;
-@@ -14470,6 +14490,278 @@ static int server_prefill_quantum(server *s) {
+@@ -14613,6 +14633,278 @@ static int server_prefill_quantum(server *s) {
      return server_prefill_quantum_for(s, generation_active);
  }
  
@@ -598,7 +590,7 @@ index 7399f4f983a66800e3d9f361e4b239b72551d291..36ca73dc097e029cb01e8d98823a7590
  /* Synchronize one resident slot without monopolizing the model executor.  A
   * non-matching prompt is first rebuilt to one quantum; a matching checkpoint
   * advances from its current frontier. Absolute positions remain session-local,
-@@ -14489,11 +14781,31 @@ static int server_session_sync(server *s, server_slot *slot,
+@@ -14632,11 +14924,31 @@ static int server_session_sync(server *s, server_slot *slot,
      int common = ds4_session_common_prefix(slot->session, prompt);
      int done = common == live && prompt->len >= live ? live : 0;
      bool called = false;
@@ -631,7 +623,7 @@ index 7399f4f983a66800e3d9f361e4b239b72551d291..36ca73dc097e029cb01e8d98823a7590
          int remaining = prompt->len - done;
          int target = done + (quantum < remaining ? quantum : remaining);
          if (target <= 0) target = prompt->len;
-@@ -14760,7 +15072,7 @@ static bool prefill_display_due(int current, int last_display_logged) {
+@@ -14980,7 +15292,7 @@ static bool prefill_display_due(int current, int last_display_logged) {
      return current - last_display_logged >= SERVER_PREFILL_DISPLAY_INTERVAL;
  }
  
@@ -640,7 +632,7 @@ index 7399f4f983a66800e3d9f361e4b239b72551d291..36ca73dc097e029cb01e8d98823a7590
      server_prefill_progress *p = ud;
      if (!p || !event || job_cancelled(p->request_job)) return;
      const bool is_chunk = strcmp(event, "prefill_chunk") == 0;
-@@ -14874,6 +15186,22 @@ static void server_progress_cb(void *ud, const char *event, int current, int tot
+@@ -15069,6 +15381,22 @@ static void server_progress_cb(void *ud, const char *event, int current, int tot
      }
  }
  
@@ -663,7 +655,7 @@ index 7399f4f983a66800e3d9f361e4b239b72551d291..36ca73dc097e029cb01e8d98823a7590
  static void send_prefill_failure_response(server *s, const job *j,
                                            const server_prefill_progress *progress,
                                            const char *ctx, const char *flags,
-@@ -15449,6 +15777,7 @@ static bool should_canonicalize_tool_checkpoint(const server *s, const tool_call
+@@ -15644,6 +15972,7 @@ static bool should_canonicalize_tool_checkpoint(const server *s, const tool_call
  static void server_generation_enter(server *s, server_slot *slot) {
      if (!s || !s->batched_mode) return;
      pthread_mutex_lock(&s->model_mu);
@@ -671,7 +663,7 @@ index 7399f4f983a66800e3d9f361e4b239b72551d291..36ca73dc097e029cb01e8d98823a7590
      s->active_generations++;
      /* Reserve the next model turn immediately. A different prefill may have
       * acquired the executor after this request's final prefill quantum but
-@@ -15815,6 +16144,7 @@ static void *decode_worker_main(void *arg) {
+@@ -16010,6 +16339,7 @@ static void *decode_worker_main(void *arg) {
          int plain_count;
          const int count = server_take_decode_batch_locked(s, members, limit, &chunk, &plain_count);
          if (count == 0) continue;
@@ -679,7 +671,7 @@ index 7399f4f983a66800e3d9f361e4b239b72551d291..36ca73dc097e029cb01e8d98823a7590
          server_prefill_pause_end_locked(s);
          for (int i = 0; i < count; i++) {
              items[i].session = members[i]->session;
-@@ -17161,15 +17491,11 @@ decode_again:
+@@ -17361,15 +17691,11 @@ decode_again:
                  break;
              }
          }
@@ -700,7 +692,7 @@ index 7399f4f983a66800e3d9f361e4b239b72551d291..36ca73dc097e029cb01e8d98823a7590
              int pos = block_start + kept;
              const double rewind_t0 = now_sec();
              trace_event(s, trace_id, "speculative boundary rewind: from=%d to=%d",
-@@ -17186,8 +17512,8 @@ decode_again:
+@@ -17386,8 +17712,8 @@ decode_again:
          if (stop_decode) {
              /* Speculative decode commits a whole block, so a stop token can
               * leave accepted-but-unreported draft tokens past the boundary.
@@ -711,7 +703,7 @@ index 7399f4f983a66800e3d9f361e4b239b72551d291..36ca73dc097e029cb01e8d98823a7590
               * tool-result continuation append after a token the client never
               * saw.  DeepSeek has no frontier, so this invalidates its
               * checkpoint and the next matching request rebuilds this prefix
-@@ -17199,15 +17525,25 @@ decode_again:
+@@ -17399,15 +17725,25 @@ decode_again:
               * the history is replayed rather than rejected with a 409. */
              if (kept < ntok && !text_stop && !job_cancelled(j) &&
                  strcmp(finish, "error")) {
@@ -745,7 +737,7 @@ index 7399f4f983a66800e3d9f361e4b239b72551d291..36ca73dc097e029cb01e8d98823a7590
                  }
              }
              break;
-@@ -19543,6 +19879,18 @@ int main(int argc, char **argv) {
+@@ -19765,6 +20101,18 @@ int main(int argc, char **argv) {
                         ds4_engine_is_qwen4(engine) && ds4_engine_mtp_draft_tokens(engine) > 1;
      s.mistral5_batch_mtp = ds4_engine_is_mistral5(engine) &&
                             ds4_engine_mtp_draft_tokens(engine) > 1;
@@ -764,7 +756,7 @@ index 7399f4f983a66800e3d9f361e4b239b72551d291..36ca73dc097e029cb01e8d98823a7590
      s.mixed_prefill_quantum = cfg.mixed_prefill_quantum;
      s.active_decode_prefill_quantum = active_decode_prefill_quantum;
      s.prefill_decode_grace_ms = prefill_decode_grace_ms;
-@@ -19817,6 +20165,113 @@ static void test_batched_prefill_round_robin(void) {
+@@ -20039,6 +20387,113 @@ static void test_batched_prefill_round_robin(void) {
      TEST_ASSERT(server_next_prefill_slot_locked(&s) == -1);
  }
  
@@ -878,7 +870,7 @@ index 7399f4f983a66800e3d9f361e4b239b72551d291..36ca73dc097e029cb01e8d98823a7590
  static void test_prefill_turn_sharing(void) {
      server_slot slots[4] = {0};
      server s = {.slots = slots, .slot_count = 4, .last_prefill_slot = 3,
-@@ -23403,38 +23858,6 @@ static void test_mistral5_tool_round_trip(void) {
+@@ -23759,38 +24214,6 @@ static void test_mistral5_tool_round_trip(void) {
      free(marked.mistral.calls.v);
  }
  
@@ -917,7 +909,7 @@ index 7399f4f983a66800e3d9f361e4b239b72551d291..36ca73dc097e029cb01e8d98823a7590
  static void test_mistral5_chat_tool_visible_checkpoint(void) {
      server s = {0};
      pthread_mutex_init(&s.tool_mu, NULL);
-@@ -23456,7 +23879,7 @@ static void test_mistral5_chat_tool_visible_checkpoint(void) {
+@@ -23812,7 +24235,7 @@ static void test_mistral5_chat_tool_visible_checkpoint(void) {
                      "[TOOL_RESULTS]42[/TOOL_RESULTS][THINK]";
      slot_reuse hit = slot_probe_reuse_locked(&s, &slot, &r);
      TEST_ASSERT(hit.kind == REUSE_THINKING_VISIBLE);
@@ -926,7 +918,7 @@ index 7399f4f983a66800e3d9f361e4b239b72551d291..36ca73dc097e029cb01e8d98823a7590
      TEST_ASSERT(!strcmp(r.prompt_text + hit.suffix_off,
                          "[TOOL_RESULTS]42[/TOOL_RESULTS][THINK]"));
  
-@@ -24088,6 +24511,35 @@ static void test_live_kv_keeps_replayed_turn_end_token(void) {
+@@ -24444,6 +24867,35 @@ static void test_live_kv_keeps_replayed_turn_end_token(void) {
      TEST_ASSERT(live_kv_renders_end_token(SERVER_MODEL_SYNTAX_DEEPSEEK));
      TEST_ASSERT(live_kv_renders_end_token(SERVER_MODEL_SYNTAX_DEEPSEEK41));
      TEST_ASSERT(!live_kv_renders_end_token(SERVER_MODEL_SYNTAX_GLM));
@@ -962,7 +954,7 @@ index 7399f4f983a66800e3d9f361e4b239b72551d291..36ca73dc097e029cb01e8d98823a7590
  }
  
  static void test_qwen_checkpoint_suffix_matches_render(void) {
-@@ -31629,6 +32081,9 @@ static void ds4_server_unit_tests_run(void) {
+@@ -32077,6 +32529,9 @@ static void ds4_server_unit_tests_run(void) {
      test_responses_tool_image_output();
      test_server_image_embedding_cache();
      test_batched_prefill_round_robin();
@@ -972,7 +964,7 @@ index 7399f4f983a66800e3d9f361e4b239b72551d291..36ca73dc097e029cb01e8d98823a7590
      test_prefill_turn_sharing();
      test_mixed_prefill_quantum_option();
      test_multimodal_prefill_resume_frontier();
-@@ -31686,7 +32141,6 @@ static void ds4_server_unit_tests_run(void) {
+@@ -32134,7 +32589,6 @@ static void ds4_server_unit_tests_run(void) {
      test_render_chat_prompt_text_renders_tools_before_system();
      test_render_glm_chat_prompt_text();
      test_mistral5_tool_round_trip();
@@ -981,7 +973,7 @@ index 7399f4f983a66800e3d9f361e4b239b72551d291..36ca73dc097e029cb01e8d98823a7590
      test_render_qwen_chat_prompt_text();
      test_system_turn_order();
 diff --git a/tests/test_kvstore_near_tail.c b/tests/test_kvstore_near_tail.c
-index 79b6b4118b717e1a3395b9430a5b79adfe0cb540..f3bac33fac47f2c8347916feac101b3376db3b5f 100644
+index 79b6b411..f3bac33f 100644
 --- a/tests/test_kvstore_near_tail.c
 +++ b/tests/test_kvstore_near_tail.c
 @@ -19,7 +19,7 @@ struct ds4_session {
@@ -1155,7 +1147,7 @@ index 79b6b4118b717e1a3395b9430a5b79adfe0cb540..f3bac33fac47f2c8347916feac101b33
      /* Large-size metadata boundary, no payload allocation or inference. */
 diff --git a/tests/test_mistral5_vision_cache_migration.py b/tests/test_mistral5_vision_cache_migration.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..0f8ec9da2e7d10581deca5fed2bb5ca93c9e2eae
+index 00000000..0f8ec9da
 --- /dev/null
 +++ b/tests/test_mistral5_vision_cache_migration.py
 @@ -0,0 +1,213 @@
