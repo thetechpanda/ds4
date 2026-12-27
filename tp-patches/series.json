@@ -1,7 +1,7 @@
 {
   "version": 1,
   "base": "3386db4074203644fe089be721aa20a4c8069b7a",
-  "target_tree": "81fec5e905302a6cb8ab36d9730908261696b020",
+  "target_tree": "33b175f8e0ea18833ad795e15af0e615ecf1e4ae",
   "steps": [
     {
       "kind": "local",
@@ -2747,6 +2747,17 @@
       "tree": "81fec5e905302a6cb8ab36d9730908261696b020",
       "source_commits": [
         "8036c4ae0a26d2138c7f808d6b11be82f0ebdfee"
+      ]
+    },
+    {
+      "kind": "local",
+      "role": "feature",
+      "reason": "Fix Metal compiler warnings in GDP wrapper (unused variable, missing return)",
+      "file": "0026.17-m5-gdp-wrapper-warning-fixes.patch",
+      "sha256": "064be97ee248e3171c464ccf4df4617848bc48e1f0d3bfee58680996c7c3204a",
+      "tree": "33b175f8e0ea18833ad795e15af0e615ecf1e4ae",
+      "source_commits": [
+        "40cd434d3967d863dc9cd2f26b8c65d4974cec4e"
       ]
     }
   ],
