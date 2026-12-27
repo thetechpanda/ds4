@@ -1,7 +1,7 @@
 {
   "version": 1,
   "base": "3386db4074203644fe089be721aa20a4c8069b7a",
-  "target_tree": "23d8b913bad5d20ebc12bb479ba7163078946b76",
+  "target_tree": "81fec5e905302a6cb8ab36d9730908261696b020",
   "steps": [
     {
       "kind": "local",
@@ -2736,6 +2736,17 @@
       "tree": "23d8b913bad5d20ebc12bb479ba7163078946b76",
       "source_commits": [
         "51df0e8088bb56cf5d3eb5e597ff780824722e44"
+      ]
+    },
+    {
+      "kind": "local",
+      "role": "feature",
+      "reason": "Add -fno-finite-math-only to Darwin engine objects for sampler parity with test_sampling.o",
+      "file": "0026.16-darwin-sampler-finite-math.patch",
+      "sha256": "d3a0f5deeff218b783858a8d4c8d2f19baa11db15f69c127daa859196e9d621b",
+      "tree": "81fec5e905302a6cb8ab36d9730908261696b020",
+      "source_commits": [
+        "8036c4ae0a26d2138c7f808d6b11be82f0ebdfee"
       ]
     }
   ],
