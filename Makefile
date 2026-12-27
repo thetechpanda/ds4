@@ -90,6 +90,11 @@ ifeq ($(UNAME_S),Darwin)
 
 all: ds4 ds4-server ds4-bench ds4-eval ds4-agent
 
+# Darwin host sampler parity: -ffast-math implies -ffinite-math-only on Apple
+# clang; the Linux branch already adds it globally.  Keep the engine objects
+# consistent with tests/test_sampling.o, which carries the flag explicitly.
+ds4.o ds4_cpu.o ds4_cpu_test_hooks.o: CFLAGS += -fno-finite-math-only
+
 help:
 	@echo "DS4 build targets:"
 	@echo "  make              Build Metal ./ds4, ./ds4-server, ./ds4-bench, ./ds4-eval, and ./ds4-agent"
