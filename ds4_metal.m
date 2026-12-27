@@ -55726,6 +55726,7 @@ int ds4_gpu_m5_gdp_scan_tensor(
 int ds4_gpu_m5_conv4_qkv_sessions_tensor(const ds4_gpu_m5_conv *qkv,
         const void *model_map, uint64_t model_size,
         uint32_t il, uint32_t n_sessions, uint32_t n_tokens) {
+    (void)il;
     if (n_sessions == 0 || n_sessions > DS4_M5_GDP_BATCH_MAX_SESSIONS) return 0;
     const int save_t0 = qkv[0].snap != NULL;
     int rc = 1;
@@ -55775,6 +55776,8 @@ int ds4_gpu_m5_gdp_scan_sessions_tensor(
         uint32_t qk_heads, uint32_t v_heads,
         uint32_t qk_head_dim, uint32_t v_head_dim, uint32_t num_householder,
         float decay_lower_bound) {
+    (void)model_size;
+    (void)il;
     struct {
         uint32_t n_tokens, qk_heads, v_heads, qk_head_dim, v_head_dim, num_householder;
         float decay_lower_bound;
@@ -55783,7 +55786,7 @@ int ds4_gpu_m5_gdp_scan_sessions_tensor(
         float dt_bias[24];
     } args = {
         n_tokens, qk_heads, v_heads, qk_head_dim, v_head_dim, num_householder,
-        decay_lower_bound, state_snaps[0] != NULL, n_sessions
+        decay_lower_bound, state_snaps[0] != NULL, n_sessions, {0}, {0}
     };
     const uint64_t qk_dim = (uint64_t)qk_heads * qk_head_dim;
     const uint64_t v_dim = (uint64_t)v_heads * v_head_dim;
