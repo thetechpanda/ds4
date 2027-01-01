@@ -121,6 +121,10 @@ const ds4_tokens *ds4_session_tokens(ds4_session *s) { return &s->tokens; }
 int ds4_session_pos(ds4_session *s) { return s->tokens.len; }
 int ds4_session_ctx(ds4_session *s) { (void)s; return 8192; }
 bool ds4_session_checkpoint_valid(const ds4_session *s) { return s->tokens.len > 0; }
+int ds4_session_mistral5_checkpoint(const ds4_session *s, int common) {
+    (void)s; (void)common;
+    return 0; /* This fixture has no Mistral graph. */
+}
 bool ds4_session_has_vision_state(const ds4_session *s) { (void)s; return false; }
 bool ds4_session_vision_prefix_matches(const ds4_session *s,
                                       const ds4_vision_span *images, size_t n) {
