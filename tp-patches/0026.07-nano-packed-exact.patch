@@ -301,10 +301,10 @@ index 52807776e04b7b32df4740ff3832946ac442ea7f..3fa556053ed337801b81a222f5248132
   * scratch usually has enough capacity for a full tile even for 12/24 live
   * rows. Each output row is independent, and padded rows are never consumed.
 diff --git a/ds4_server.c b/ds4_server.c
-index b5f1f1e41d37b49e0e4b76e2e04f4309c8e36284..fef39177cc23f907761dfb08c2397983f2e6e4e7 100644
+index 0a1d1e7629ba287f6f6dc3c63f65d3b4e2f313b4..389cb085ec1ef9c02dafc4a7df48d63c60f1b06f 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -14725,10 +14725,15 @@ static int server_mistral_prefill_batch_budget(int scheduler_budget, int slot_ca
+@@ -14742,10 +14742,15 @@ static int server_mistral_prefill_batch_budget(int scheduler_budget, int slot_ca
      return scheduler_budget;
  }
  
@@ -322,7 +322,7 @@ index b5f1f1e41d37b49e0e4b76e2e04f4309c8e36284..fef39177cc23f907761dfb08c2397983
  }
  
  /* One bounded turn. Return UNSUPPORTED before registering when scalar sync
-@@ -14924,7 +14929,11 @@ static int server_session_sync(server *s, server_slot *slot,
+@@ -14941,7 +14946,11 @@ static int server_session_sync(server *s, server_slot *slot,
      int common = ds4_session_common_prefix(slot->session, prompt);
      int done = common == live && prompt->len >= live ? live : 0;
      bool called = false;

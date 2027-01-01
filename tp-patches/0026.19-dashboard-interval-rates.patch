@@ -233,10 +233,10 @@ index 64204a12b5b42beb20035785c9a4f6f48345f799..48e84fa0de3d44b0a174fe0dd9a23d15
                               j && m->pp_tokens > 0);
              dashboard_number(&slots, "tg_tps", m->tg_elapsed > 0 ? m->tg_tokens / m->tg_elapsed : 0,
 diff --git a/ds4_server.c b/ds4_server.c
-index 4cb25d72ddb682395feea22b651a098c8bf8cd14..4c005975ce1743ab49564d3a925f6222ab83daab 100644
+index ce781a248fb005ef4c8fce5060e039ca3cf41ea5..688d9734e3f86a97c2f2de083d7ef8d6c2dc6dd2 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -32350,6 +32350,68 @@ static void test_gate_disconnect_while_parked(void) {
+@@ -32439,6 +32439,68 @@ static void test_gate_disconnect_while_parked(void) {
   * the KV test reuses it, so it needs a forward declaration here. */
  static char *test_dashboard_stats_response(server *s);
  
@@ -305,7 +305,7 @@ index 4cb25d72ddb682395feea22b651a098c8bf8cd14..4c005975ce1743ab49564d3a925f6222
  /* /dashboard/stats exposes the KV disk store: kv_enabled plus, when the store
   * is configured, its path, budget, in-memory index snapshot, and the 7
   * cumulative activity counters. When unconfigured only kv_enabled:false is
-@@ -32589,6 +32651,8 @@ static void ds4_server_unit_tests_run(void) {
+@@ -32678,6 +32740,8 @@ static void ds4_server_unit_tests_run(void) {
      test_gate_silent_parked_sends_nothing();
      test_gate_two_releases_wake_two_waiters();
      test_gate_disconnect_while_parked();

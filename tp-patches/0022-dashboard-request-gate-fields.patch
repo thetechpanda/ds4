@@ -41,10 +41,10 @@ index 8992e450157bcd25458402e3f5cc6a478fd469dc..64204a12b5b42beb20035785c9a4f6f4
           * cumulative activity counters. When the store is unconfigured only
           * kv_enabled:false is emitted (the other keys are absent, not zero,
 diff --git a/ds4_server.c b/ds4_server.c
-index 183b6409c1b89ed7ae1cf5a17a82a39852d84a16..c485aabf8395f5532912cf833ef15c93aab9f9ae 100644
+index f83b2b0e189a9c2290787b35251ec5f7b79d58fb..9203d9aa84e35111ed72282d6397501ceed93139 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -31717,6 +31717,74 @@ static char *test_dashboard_stats_response(server *s) {
+@@ -31779,6 +31779,74 @@ static char *test_dashboard_stats_response(server *s) {
      return out;
  }
  
@@ -119,7 +119,7 @@ index 183b6409c1b89ed7ae1cf5a17a82a39852d84a16..c485aabf8395f5532912cf833ef15c93
  static void ds4_server_unit_tests_run(void) {
      test_embedding_input_limit();
      test_embedding_request_parse();
-@@ -31754,6 +31822,7 @@ static void ds4_server_unit_tests_run(void) {
+@@ -31816,6 +31884,7 @@ static void ds4_server_unit_tests_run(void) {
      test_gate_silent_parked_sends_nothing();
      test_gate_two_releases_wake_two_waiters();
      test_gate_disconnect_while_parked();

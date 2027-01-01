@@ -1,7 +1,7 @@
 {
   "version": 1,
   "base": "18495dccf94a1f15c5e3442437dcfc01f1649859",
-  "target_tree": "dcc9f3fb6b89db515570f9bf3f4a84edead16bad",
+  "target_tree": "6f6882675190eba2585433b1bd65c7765d903b43",
   "steps": [
     {
       "kind": "local",
@@ -2627,38 +2627,38 @@
     {
       "kind": "local",
       "role": "feature",
-      "reason": "Rotate prefill slices across ready sessions and cap the prompt turn-budget divisor",
+      "reason": "Rotate prefill slices among admitted sessions, preserve the lifetime admission gate and share the turn budget",
       "file": "0015-rotate-prefill-turns.patch",
-      "sha256": "ba587948ad72384ac9834747274165c2b94206e426e8248b7d075ef880621d8a",
-      "tree": "2560b52fffe9dff8a4dc40107dba18fee2653123",
-      "rebased_commit": "6f53863e9ef4d66cecb1c680bcf7cd382b604f60"
+      "sha256": "b9257885fb6984e6fc5e6bcb0c20b4611983fcff67aafc19960b2590aa54f7a2",
+      "tree": "7031c511c0ad0d276c95efbf543d3ab117c391b4",
+      "rebased_commit": "81bf053360959388af2f70f08e1be2e52d210c5b"
     },
     {
       "kind": "local",
       "role": "feature",
-      "reason": "Add bounded prefill groups and explicit scheduler defaults",
+      "reason": "Configure scheduler defaults and rotate chunks within the capped admitted prefill cohort",
       "file": "0016-prefill-chunk-defaults.patch",
-      "sha256": "973851c6c7e733cdfaa30dc04881883c9bafce75f3e9d11cbca107fea25235b8",
-      "tree": "bc25adaa1f0b9bd79780793cd26dee570afba0c5",
-      "rebased_commit": "18ee2faac971eb521bd10bfa813f67429233f60b"
+      "sha256": "66596de1dadbedde1be1caae9c27709711a171a56cf2c4d1f93284c9ab6fdcdd",
+      "tree": "bceab2fe72cb77fa2bdae3a5fd902b5b82363691",
+      "rebased_commit": "fc80217bb38989828d2b7c6a40cf59931d3cfe9d"
     },
     {
       "kind": "local",
       "role": "bug-fix",
       "reason": "Yield idle exclusive prefill turns and trace batched requests through the scheduler",
       "file": "0017-exclusive-prefill-and-request-logging.patch",
-      "sha256": "0d5f858e312656ccc6d2edd8d3c510bfee6bbd0fa16d48386841e212f59652da",
-      "tree": "0189ef3bf81595163ca7d5655709107ceaffa3d2",
-      "rebased_commit": "a93eaf38edf4e265863c8396cafb515b1883af5c"
+      "sha256": "f8bc035bf89c3aa82608c6362ddd65388f114a07376acc32bfe3d414def78d78",
+      "tree": "5566dff3e5ea51bf125dcaae89ca834de9786c1e",
+      "rebased_commit": "e8b8ffc5098eb95bd20d35849191765ed2c71bbf"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Serve an embedded dashboard for DS4 session and scheduler metrics",
       "file": "0018-add-server-performance-dashboard.patch",
-      "sha256": "b82b1ee7c97a052ce84964cacf6332e56440ef89818fd05b9771871887312893",
-      "tree": "e016635fd1cbdd57b449e41326b33e6c0b93c183",
-      "rebased_commit": "9bf6bc7ca672190ccc75f68d409f57a0cbe19e11"
+      "sha256": "2fad5be89523d82c4e1b325550ee70d48ee846e1c5caedb4b0ad6837e012c7b2",
+      "tree": "45d9f63b56821f083952187b914b919c2b30fb92",
+      "rebased_commit": "8c79a3dce0028e0de5dfacad8b5dfe85bdc356d1"
     },
     {
       "kind": "local",
@@ -2666,53 +2666,53 @@
       "reason": "Include Edge research notes, local ignore entries, and executable vision batch client",
       "file": "0019-sync-edge-tree.patch",
       "sha256": "22a943ee1822a5d8c560acff0d4654ca3e07a65bc63bbde1b78268b6c2650620",
-      "tree": "64bbd1b9639c62aa2e387b5ccf33a190813dde43",
-      "rebased_commit": "d89107306a6b8ff9d07c688450a463a2ee921af0"
+      "tree": "7979e1f77528c3b4196e5afca8db6ca58d5145b2",
+      "rebased_commit": "e32b0c6fcb93c34ff349f4b7f68caf4fbc7418c3"
     },
     {
       "kind": "local",
       "role": "bug-fix",
       "reason": "Retry a bounded number of premature Qwen model stop tokens in an open tool call while honoring client stops",
       "file": "0020-recover-qwen-tool-call-stop.patch",
-      "sha256": "0eeb23404286d698114ad0bbbcb3fcea32992d1f1c93797c28bc260f409e66e5",
-      "tree": "f3e66b6bde472dafe320eccb8fd7fb7e9c75e884",
-      "rebased_commit": "760273e8bf298308808dbb0862c6c89fb409e6ee"
+      "sha256": "4e1abb014aebc20e0924dac21d4396f5153f763018089e2bc9d828b1527e23d7",
+      "tree": "1c2fd5943e8aac8883f67852d6e08fbdfd8fe2da",
+      "rebased_commit": "ec733454888933a89cd2df262f47af5ee47fd943"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Cap concurrent in-flight generation requests with a request admission gate (reject/delay/silent policies)",
       "file": "0021-request-admission-gate.patch",
-      "sha256": "3d5aefd783c019ce1c61692f514013a4f7d4352bb44fb39753401b3924cbe767",
-      "tree": "f97686427973d35446f353a1de9fbc3720056159",
-      "rebased_commit": "399ddb96af80d0ffb07b71d3d9bf230ca65b30c2"
+      "sha256": "bf0d41b1e1cb7892ca49785338b0b9a67bfd4ee5847062e86759ddd663f047fd",
+      "tree": "2dc868c17eeba039ce1ba5ea5ed03383d10d16bd",
+      "rebased_commit": "cc4e29ca7ba32377861f6dc7010f5c9cf24dd785"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Expose the request admission gate counters on /dashboard/stats",
       "file": "0022-dashboard-request-gate-fields.patch",
-      "sha256": "191289950c0e918a5d18e338a59ea91c9539299a6b3d6220cf8eac85abdad9e6",
-      "tree": "751507cb773c98909dd24605474e0f1d67ebb70d",
-      "rebased_commit": "b6a0f7fe3f01dad020a0844d16abdcd9fe7469e4"
+      "sha256": "c08f99d9d790f8025106d87f4517d4d621e61c52a7aa639ce4e3b2153e9a0d40",
+      "tree": "ea16e346e979a17563903f2be8b3059722def47d",
+      "rebased_commit": "53f47a70e740a2e66ef692d2c07c3067ca78ade1"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Report real decode numbers: wall-clock decode t/s, pause-visible batch lines (paused_s, zero-batch parked lines), mid-chunk prefill progress, no log I/O under model_mu",
       "file": "0023-report-real-decode-numbers.patch",
-      "sha256": "74cb61657833ea81b7e18fca2e29dd8c5780ea3acdfa47239d6f0c0ce6a06173",
-      "tree": "39a41c776e9efe9871e47245810669e73e81636d",
-      "rebased_commit": "59b29fe724d9638d877a787240b350e2f7eccc92"
+      "sha256": "0caeb7a5a8209baf5066e90f3f436d65c824ac235674d1bd65a3b9412b3763f8",
+      "tree": "2788648f979a0bebbc4097145ba5d43fa15141af",
+      "rebased_commit": "3031fe6c8c3abb9bd25620f91dac945a3eab04c8"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Bound the decode gap during prefill: active-decode prefill quantum cap (DS4_ACTIVE_DECODE_PREFILL_QUANTUM) and bounded decode grace between prefill chunks (DS4_PREFILL_DECODE_GRACE_MS)",
       "file": "0024-bounded-decode-gaps.patch",
-      "sha256": "6537aa770aed69de47b8da1e6d6c257791e2c7a88dbeba1a7604b9eb2d04401b",
-      "tree": "b8073bd942265e4bf274c8d96a8bde7949b914d1",
-      "rebased_commit": "0cdde0ee10520b4d2d6266ed5b1ce3ca0d0f198a"
+      "sha256": "2de3f5d1f7fb67deba8ed157f2864be3a1dca3923178f5b729dd8aef49162842",
+      "tree": "af595f51d4946674a119c83dc8db05c1e231d9f5",
+      "rebased_commit": "a142374121ba2916d7beaea381e683ba8117ed99"
     },
     {
       "kind": "local",
@@ -2720,8 +2720,8 @@
       "reason": "Retain Edge project and request admission gate documentation",
       "file": "0025-reconcile-edge-integration.patch",
       "sha256": "976d5dfa121760e045f6ced91a0f9c843bf2911f95947331d3bd110f0b928a35",
-      "tree": "e3285c2f6d3f259f4fe6f5145b2f7040c7333070",
-      "rebased_commit": "309b55a4c6ed2a333cc4e8aaa0790783d3acac49"
+      "tree": "645b5abbe6380c46126a9606bcf9d0c30ad75d70",
+      "rebased_commit": "daf8671f6556512a1ba0190ca62cdc8b05c04b1e"
     },
     {
       "kind": "local",
@@ -2729,35 +2729,35 @@
       "reason": "Restore upstream V4.1 Metal candidate scoring and per-step selection state lost in the collapsed integration",
       "file": "0026-restore-upstream-v41-candidate-scoring.patch",
       "sha256": "4e4ebfb1511247092995232031d228e63b5bd5131f27c39033ee240702ca8006",
-      "tree": "ebf8cea74befd994d4af86af1b75bc118200cb13",
-      "rebased_commit": "03a3dc3385e04de894cb9f961c94e89fd1cd22be"
+      "tree": "61b93bc947df84a0ceb8f96b08eb3e8f11c90295",
+      "rebased_commit": "5d523375bf804da3bbc1db0f63c86968d82f5991"
     },
     {
       "kind": "local",
       "role": "integration",
       "file": "0026.01-edge-integration.patch",
-      "reason": "Connect standalone inference to Edge scheduling, tool recovery and checkpoint policies",
-      "tree": "0f49acb6037e73d1f84fa83ccd4ea2cedeb9b2ae",
-      "sha256": "755c9857543b6e4a1a81bec8d56097471492a676f74341af9d4eab11efd8a22a",
-      "rebased_commit": "3592269becf6e488851f0d57b3a684a3ff6066ba"
+      "reason": "Connect standalone inference to Edge scheduling, tool recovery and checkpoint policies; native Mistral prefill selection accounts for occupied admission seats",
+      "tree": "7973c56910958af7ea5c136a0cb6796922f7521f",
+      "sha256": "0efeb85a710d7d7c4fea05459916e23030058a37247a613155ae4bf4da5c9a05",
+      "rebased_commit": "67740fe06c4901f0305dff93ed661c520b8a5b01"
     },
     {
       "kind": "local",
       "role": "documentation",
       "file": "0026.02-edge-mistral-docs.patch",
       "reason": "Document Edge Nano launch settings, measured throughput and output differences",
-      "tree": "a1878b93768ca97aa8a680a5cd905d5c9d8b2413",
+      "tree": "e117d611ae1f0548449050d610ee3fa364aae686",
       "sha256": "4ed773ff2862616f7dcbe4764586042373db2c093cce84b5b39ebf08335563a6",
-      "rebased_commit": "c91e2bcddee09762a1c36bea69a19d8cf4fa9f4b"
+      "rebased_commit": "56f448b8990c44e7249c4c3b915f539a682ef218"
     },
     {
       "kind": "local",
       "role": "documentation",
       "file": "0026.03-edge-mistral-performance-comparison.patch",
       "reason": "Document the matched historical Edge backup and current Edge performance comparison",
-      "tree": "24eea18d4932ba6772480ab3475a30ed765973ca",
+      "tree": "1b1e1079bfa8ed33349c6c893dfba2a3afc08a96",
       "sha256": "ab9eb7b3a6d9ef9a22e2877933da753c835285349bb3e6405155369ef6b4d9b9",
-      "rebased_commit": "acac37ead3bb9c6eabe2edbce24578caa4a05702"
+      "rebased_commit": "3c4ca404f100b053f5e5a38f92c8ca58a348dab6"
     },
     {
       "kind": "local",
@@ -2765,12 +2765,13 @@
       "reason": "Match the Nano cancellation fixture's scalar chunk history",
       "file": "0026.04-nano-cancellation-fixture.patch",
       "sha256": "e089d6dfe78e46886d03a78af445a43755611c6f51c42841de3a6c334c3224c0",
-      "tree": "b9345f906877c32f7ad3a057c28be0be0d0f8327",
+      "tree": "b97b72054ba3e75e556550c8f96cbe49e57faa26",
       "source_commits": [
         "8fbbd181e00296bad4833d55eeeb453aa86df07f",
-        "e5719e5097f8e7d98e59f09f7d1ad1b4989f5304"
+        "e5719e5097f8e7d98e59f09f7d1ad1b4989f5304",
+        "c8af3eeae035e4df9a3c225267b3201d6390345c"
       ],
-      "rebased_commit": "e5719e5097f8e7d98e59f09f7d1ad1b4989f5304"
+      "rebased_commit": "c8af3eeae035e4df9a3c225267b3201d6390345c"
     },
     {
       "kind": "local",
@@ -2778,12 +2779,13 @@
       "reason": "Add the original width-stable Nano packed-prefill research path",
       "file": "0026.05-nano-packed-width-research.patch",
       "sha256": "b9b6a337ea918add9ee1072048c72d1a79315a4eb055092a5670577c1578b652",
-      "tree": "492d98ec36365e511b60f37fadb4ef774dad86ce",
+      "tree": "b5b1d73de4f2e36e9e9464a9166fdf1fdfb7b7c0",
       "source_commits": [
         "ef030e0756babd3715dab45d495ca3dc48200d7b",
-        "06ca3f129d5ddafed83878fe9ea7942f75ebe172"
+        "06ca3f129d5ddafed83878fe9ea7942f75ebe172",
+        "a742577c4000a172d2f30ed840931e9345d83d41"
       ],
-      "rebased_commit": "06ca3f129d5ddafed83878fe9ea7942f75ebe172"
+      "rebased_commit": "a742577c4000a172d2f30ed840931e9345d83d41"
     },
     {
       "kind": "local",
@@ -2791,37 +2793,39 @@
       "reason": "Guard the validated Nano packed prefill tile schedule",
       "file": "0026.06-nano-packed-tile-guard.patch",
       "sha256": "d96912121639926ac7f5287a32866b7f5ba7e2367c3aa49eab062ac07a8f7108",
-      "tree": "cc9412705f5aa5c07e420e6267ba1f9f41612617",
+      "tree": "a2c1f75a16ce14358e4426744d5501af847aaf03",
       "source_commits": [
         "1e9b9f61f92b22cb7ae3998e8a20bbb257d139c6",
-        "800a178142c18b7865ac1075566e84635bf6b231"
+        "800a178142c18b7865ac1075566e84635bf6b231",
+        "b7d4a17c1100639c21b968a5837c0e8cd525d238"
       ],
-      "rebased_commit": "800a178142c18b7865ac1075566e84635bf6b231"
+      "rebased_commit": "b7d4a17c1100639c21b968a5837c0e8cd525d238"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Make opt-in Nano packed prefill match serial kernel dispatch",
       "file": "0026.07-nano-packed-exact.patch",
-      "sha256": "9c7bcc045e1afc3d515e9a77dded249a4258d60a62acaa7249847ed7ab31c2d1",
-      "tree": "9bd3d1727d51fa640f608f58f1f675f9e20f9882",
+      "sha256": "a60fce4190e1f67db7b1e41fdde417f25c3b0cda56d9fd23d2c99b3faf2575ea",
+      "tree": "a22b8873a4e2a9da43dd38526b71eb4b64fbf1cd",
       "source_commits": [
         "cf70b8a72dd6a4d297c1f272aa915e23b2f9ade6",
-        "14f0f4c67ab10426520c3ac9013afc5ec1d6536c"
+        "14f0f4c67ab10426520c3ac9013afc5ec1d6536c",
+        "39ea564035e8056ff874043d97abafcdb9970778"
       ],
-      "rebased_commit": "14f0f4c67ab10426520c3ac9013afc5ec1d6536c"
+      "rebased_commit": "39ea564035e8056ff874043d97abafcdb9970778"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Add opt-in batched Nano GDP overlap and preserve long scalar prefill at PP=1",
       "file": "0026.08-edge-nano-gdp-overlap.patch",
-      "sha256": "53a376a03ded3cc07755b32fbe2a3381e84de180d2d4c5114b787817b04108f6",
-      "tree": "b62635732e340528af92916b5c429a21638e409c",
+      "sha256": "8a4bfc54e76d017bf493022341c74e78140cd350f260cea60e22a96863ae2eea",
+      "tree": "6a53d0f2603df1b03baff3433acffb9f18f8c3be",
       "source_commits": [
         "5cf0d25aafa8e48f7cf8180e21a31a5dbbd582e3"
       ],
-      "rebased_commit": "06a28832a6df2cc72c4b6fe854ba664590e57b83"
+      "rebased_commit": "e7791f4c3db0a1e6dc5441982a89e1e6013125ee"
     },
     {
       "kind": "local",
@@ -2829,8 +2833,8 @@
       "reason": "Remove the slower cross-session GDP state overlap while preserving gate overlap and rollback coverage",
       "file": "0026.09-drop-nano-gdp-state-overlap.patch",
       "sha256": "18333e44693ee34aa289667c8d5e998bbfefbc0bf9b519394ab1e45b5ea5fac5",
-      "tree": "014926a898a08ae3dd8ff4ad1af3a670e7aa8983",
-      "rebased_commit": "a92a7394ac1f9991a2e795248fefdb5c7fbade1f"
+      "tree": "0d02a946fed69a2af71fb9c3749f6b82f735c823",
+      "rebased_commit": "ae67905b7802b13693dfecc137a5e554947dd979"
     },
     {
       "kind": "local",
@@ -2838,12 +2842,13 @@
       "reason": "Generalize the decode parity fixture to take the optimization setting and label, with per-session logit diff diagnostics",
       "file": "0026.10-decode-parity-helper.patch",
       "sha256": "2666dbbf76ec600c38d90bedc123d1f531d18b02f38b80ff8d6b063424452ea3",
-      "tree": "c69a2935a69f8d51b50ea7b9551996e459b33970",
+      "tree": "96f9b062ba371b5a9b30902f8ecb421951c738cb",
       "source_commits": [
         "69b97209ed8952ed5463a82132a6d033f32b329b",
-        "be09766e9f69e70d923072d5895596b476f86228"
+        "be09766e9f69e70d923072d5895596b476f86228",
+        "c96525f0a643bc7f88df1d68f5ab55f7e2280218"
       ],
-      "rebased_commit": "be09766e9f69e70d923072d5895596b476f86228"
+      "rebased_commit": "c96525f0a643bc7f88df1d68f5ab55f7e2280218"
     },
     {
       "kind": "local",
@@ -2851,12 +2856,13 @@
       "reason": "Run the small mixer products (GDP decay/beta, DSA index key) inside the concurrent QKV region instead of serially after it",
       "file": "0026.11-mixer-small-overlap.patch",
       "sha256": "2f3f4c3229f055bb9f7319bcf79741f2b706baf334f7eeef9235acdd8a2f4c43",
-      "tree": "c28debc8087ab6d4f168e8a975204057f7ebdaf1",
+      "tree": "2bd793a28893a8ebeb44ca53ba8ab63aa5b8257c",
       "source_commits": [
         "44b2cc71ad19a8fd0ff8264f9e0c1a7761fefd42",
-        "042ee9a81a74cef1cebb0aed524d7015a2cb697c"
+        "042ee9a81a74cef1cebb0aed524d7015a2cb697c",
+        "2e6cc1a1d9ff3b74d226d72801bfea130a1283a1"
       ],
-      "rebased_commit": "042ee9a81a74cef1cebb0aed524d7015a2cb697c"
+      "rebased_commit": "2e6cc1a1d9ff3b74d226d72801bfea130a1283a1"
     },
     {
       "kind": "local",
@@ -2864,11 +2870,11 @@
       "reason": "Session-batch the GDP conv4 and scan state update: per-channel conv4 dispatches plus one simd scan dispatch per block cover all uniform-width sessions instead of the per-session loop, with per-session buffers as declared kernel parameters",
       "file": "0026.12-gdp-session-batch.patch",
       "sha256": "e50290acaa70a83acbb7177c3457937962754a2043693ad81df2841ab90ef427",
-      "tree": "1fd3bbc474cae8d8bb7609b211923e55925e931f",
+      "tree": "ad488de9bbe3082b745ec5e3a0cd10bd16deb100",
       "source_commits": [
         "605a2cabff86c4ba1b8a4df8850995089193d690"
       ],
-      "rebased_commit": "3b6e2b9b86eaa1960e70d326edf0208ae9623881"
+      "rebased_commit": "ae2b71ba0074baaf128e0bd38db8df7d0a583cba"
     },
     {
       "kind": "local",
@@ -2876,11 +2882,11 @@
       "reason": "Opt into the existing 1024-thread exact DSA selector on one- and two-token sparse decode steps below the split-selection threshold; retain the default schedule for other workloads",
       "file": "0026.13-dsa-wide-decode.patch",
       "sha256": "ecc6eea027a42b0611dc00f9f9ece3b9c985a190f929fae46a231aecb99804ca",
-      "tree": "e2cde778dc911e41c7b7b2b1c224e182a70f9269",
+      "tree": "2a2fbd80ebce791ea59f0ec49876b663de1f9f72",
       "source_commits": [
         "a9b940e6c336a0e519873649368a65264d78ba81"
       ],
-      "rebased_commit": "c0d4f78b393b679256761c9e6420e98f116cde5d"
+      "rebased_commit": "5cf6da9ecf9048f3bbc331e34f1ee5898f68efd4"
     },
     {
       "kind": "local",
@@ -2888,11 +2894,11 @@
       "reason": "Extend the opt-in wide DSA selector over the split radix path for 16K to under 32K keys, with capability fallback and real Nano parity at the split boundary",
       "file": "0026.14-dsa-wide-before-split.patch",
       "sha256": "0a9305b81b463615a3592c26525d185169408d587f2726d08523744c58be3706",
-      "tree": "1368f5980016f725d09b11058eb9dd0a75804362",
+      "tree": "d4cae1186c0bdb808592519be20c7248a8b690be",
       "source_commits": [
         "2e80de71f334d9526dd131b1ed1a237c2ccd1844"
       ],
-      "rebased_commit": "e5b921c03a920f4cef469500aacde761feb6b75d"
+      "rebased_commit": "87a936915c2a300730fc685ee6b55fb9bfb4e9c0"
     },
     {
       "kind": "local",
@@ -2900,11 +2906,11 @@
       "reason": "Opt into concurrent resident M5 Q8 prefill Q/K/V projections; retain serial weight unpack and verify exact Nano cold and continuation logits",
       "file": "0026.15-prefill-qkv-overlap.patch",
       "sha256": "27be6851a221b438cfb1df8e2ee0ceb98673b63e37b4600287a968caa23e7e49",
-      "tree": "66cd876aa0407d929a1b7b437b1f8f233d27e1da",
+      "tree": "10968b8a998e9927c458842c6b0e3504e5197727",
       "source_commits": [
         "51df0e8088bb56cf5d3eb5e597ff780824722e44"
       ],
-      "rebased_commit": "d0768fe37b4d97950689cf4c1f2e990b20c5bbd2"
+      "rebased_commit": "dba2a198cc685dc8f8a96dfb3f1b8c4e5675b906"
     },
     {
       "kind": "local",
@@ -2912,11 +2918,11 @@
       "reason": "Add -fno-finite-math-only to Darwin engine objects for sampler parity with test_sampling.o",
       "file": "0026.16-darwin-sampler-finite-math.patch",
       "sha256": "30872e7aa06ba06b7f053954078fd74d8f8862f01efd40b4b11b0e6af24ddeb9",
-      "tree": "7378e613a22481c002e655d6c5bbd2fc902b6cd3",
+      "tree": "3fca352b938b9e887c2225d1dc89841e3ebd7de6",
       "source_commits": [
         "8036c4ae0a26d2138c7f808d6b11be82f0ebdfee"
       ],
-      "rebased_commit": "aeb87d5c944cff44c1a836a7e86e42b373992ff4"
+      "rebased_commit": "1bfd56686b578b248c898beb1c8fb3653f36d5e7"
     },
     {
       "kind": "local",
@@ -2924,11 +2930,11 @@
       "reason": "Fix Metal compiler warnings in GDP wrapper (unused variable, missing return)",
       "file": "0026.17-m5-gdp-wrapper-warning-fixes.patch",
       "sha256": "0608dd1c7c131e5639370065510605647d1c9916d3939796dfb6b3576e61e8d7",
-      "tree": "ea2332cf916d9ce2c4e90573a103f0f7fc0d5f7d",
+      "tree": "9eeddce35478556b5240066de0d1a57dd12aaaf8",
       "source_commits": [
         "40cd434d3967d863dc9cd2f26b8c65d4974cec4e"
       ],
-      "rebased_commit": "06debd4c3845db3476eb50feb0122ecf950c3f20"
+      "rebased_commit": "d7dbb7f9b49e4d9d38e82564143f5d29f7bd1ad8"
     },
     {
       "kind": "local",
@@ -2937,23 +2943,24 @@
       "file": "0026.18-ignore-temp-working-files.patch",
       "source_commits": [
         "8051e8f8db79a352535b20b4121e5e4caf536b63",
-        "6316d3326e9bb1fb25a8a326727c4dad67f684ea"
+        "6316d3326e9bb1fb25a8a326727c4dad67f684ea",
+        "c969fd578d43816b36081b915fad93a151e15fc2"
       ],
       "sha256": "385557e9a2e5ccda4395ae4532c1488ab23c8f660b4c09974bb509b7bc811393",
-      "tree": "ba7a04cde8fd1f2d240db32d6468bd9a86d535ed",
-      "rebased_commit": "6316d3326e9bb1fb25a8a326727c4dad67f684ea"
+      "tree": "ce9e185b47842d652bac8fcee315183129c8ff5d",
+      "rebased_commit": "c969fd578d43816b36081b915fad93a151e15fc2"
     },
     {
       "kind": "local",
       "role": "fix",
       "reason": "Measure PP progress over elapsed intervals, clear stale live dashboard rates and remove combined throughput",
       "file": "0026.19-dashboard-interval-rates.patch",
-      "sha256": "22ba34d631aa3a11840d63ff6b47efcf3bdd93120e89f235cd7091b1a9e4662b",
-      "tree": "05b295657e1023a5a92f9ae5106aa5b3b5259515",
+      "sha256": "31cad4469c85a83eff5c870a38cfed18ff01d356f9c4d7f4e31d3cab2ecff61a",
+      "tree": "5395afcbe38dc70f0e552b3ede5a611067ace280",
       "source_commits": [
         "9f61e244e73a1cbde2c84c8bd64282cca3685f77"
       ],
-      "rebased_commit": "9f61e244e73a1cbde2c84c8bd64282cca3685f77"
+      "rebased_commit": "3eaa97c16330a231f8fc6f366f4ec0c7de133b77"
     },
     {
       "kind": "local",
@@ -2961,23 +2968,23 @@
       "reason": "Build current route-job descriptors for each Nano short expert projection and regress stale jobs",
       "file": "0026.20-mistral-short-expert-jobs.patch",
       "sha256": "be3ebd8752a512eff1730226a46a2346bcf00e1928675b2859831257dbc715ac",
-      "tree": "3e0ac12d82190e4ad43abd346c0c50980e1851c8",
+      "tree": "8dad4b02339be6a71727b6023188c86087139903",
       "source_commits": [
         "0b5c06b43aaa4021a0779da8198057b86c457b8a"
       ],
-      "rebased_commit": "0b5c06b43aaa4021a0779da8198057b86c457b8a"
+      "rebased_commit": "8e3112735b77de5ed7986451085d9bfac9f48d02"
     },
     {
       "kind": "local",
       "role": "fix",
       "reason": "Keep the latest measured per-slot PP rate visible and compute averages at measured progress boundaries",
       "file": "0026.21-dashboard-prefill-current-rate.patch",
-      "sha256": "e2eff452ec73a035d99ba744e38973e02ecb4370a32d0f394c15d6ebf0d1d553",
-      "tree": "dcc9f3fb6b89db515570f9bf3f4a84edead16bad",
+      "sha256": "2325159cc68855643b940861e99955c79a92aa120bc9c4bc8e00448ae18f8ca0",
+      "tree": "6f6882675190eba2585433b1bd65c7765d903b43",
       "source_commits": [
         "fbab9c7ea6590f10be8d3ade33d6d3bd3d20de2a"
       ],
-      "rebased_commit": "fbab9c7ea6590f10be8d3ade33d6d3bd3d20de2a"
+      "rebased_commit": "a5af8f1fdb95f0552d1e29beed7600d2366502cd"
     }
   ],
   "tracked_heads": {
@@ -3305,6 +3312,11 @@
       "commit": "fbab9c7ea6590f10be8d3ade33d6d3bd3d20de2a",
       "subject": "Keep the latest measured per-slot PP rate visible and compute averages at measured progress boundaries",
       "step": "0026.21-dashboard-prefill-current-rate.patch"
+    },
+    {
+      "commit": "81bf053360959388af2f70f08e1be2e52d210c5b",
+      "subject": "Retain strict lifetime prefill admission during round-robin rotation and honor it in native Mistral batches",
+      "step": "0015-rotate-prefill-turns.patch"
     }
   ],
   "rebased_from": "archive/20270101/series.json",

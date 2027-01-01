@@ -252,7 +252,7 @@ index 756dfd5b5d8d732df90e2db8b8a5a141e8cd71f4..a44fc24d609a86254fc61f0bd6de9b26
                  "%s: kv cache stored tokens=%d trimmed=%d reason=%s key=%s size=%.2f MiB save=%.1f ms",
                  kv_log_name(kc),
 diff --git a/ds4_server.c b/ds4_server.c
-index 47b607a118e29f5ecd971d05b0d64ee0caaeaa44..b5f1f1e41d37b49e0e4b76e2e04f4309c8e36284 100644
+index 103da81ed24f3df4b333e69af8c1e3f10ca247cd..0a1d1e7629ba287f6f6dc3c63f65d3b4e2f313b4 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
 @@ -955,6 +955,9 @@ static void request_free(request *r) {
@@ -312,7 +312,7 @@ index 47b607a118e29f5ecd971d05b0d64ee0caaeaa44..b5f1f1e41d37b49e0e4b76e2e04f4309
      bool prompt_tail_cache; /* Qualified Metal prompt checkpoint policy. */
      bool model_stopping;
      server_scheduler scheduler;
-@@ -14613,6 +14633,278 @@ static int server_prefill_quantum(server *s) {
+@@ -14626,6 +14646,282 @@ static int server_prefill_quantum(server *s) {
      return server_prefill_quantum_for(s, generation_active);
  }
  
@@ -329,16 +329,20 @@ index 47b607a118e29f5ecd971d05b0d64ee0caaeaa44..b5f1f1e41d37b49e0e4b76e2e04f4309
 +static int server_mistral_prefill_collect_locked(server *s, server_slot *leader,
 +        server_slot **members, int limit, int *cursor) {
 +    int n = 0;
++    int room = server_concurrent_limit(s->max_prefill_sessions, s->slot_count) -
++               s->admitted_prefills;
 +    bool skipped_scalar = false;
 +    *cursor = leader->id;
 +    for (int i = 0; i < s->slot_count && n < limit; i++) {
 +        server_slot *slot = &s->slots[(leader->id + i) % s->slot_count];
-+        if (!slot->prefill_waiting || slot_job_cancelled(slot)) continue;
++        if (!slot->prefill_waiting || slot_job_cancelled(slot) ||
++            (!slot->prefill_admitted && room <= 0)) continue;
 +        if (!slot->prefill_work) {
 +            skipped_scalar = true;
 +            continue;
 +        }
 +        members[n++] = slot;
++        if (!slot->prefill_admitted) room--;
 +        if (!skipped_scalar) *cursor = slot->id;
 +    }
 +    return n;
@@ -591,7 +595,7 @@ index 47b607a118e29f5ecd971d05b0d64ee0caaeaa44..b5f1f1e41d37b49e0e4b76e2e04f4309
  /* Synchronize one resident slot without monopolizing the model executor.  A
   * non-matching prompt is first rebuilt to one quantum; a matching checkpoint
   * advances from its current frontier. Absolute positions remain session-local,
-@@ -14632,11 +14924,31 @@ static int server_session_sync(server *s, server_slot *slot,
+@@ -14645,11 +14941,31 @@ static int server_session_sync(server *s, server_slot *slot,
      int common = ds4_session_common_prefix(slot->session, prompt);
      int done = common == live && prompt->len >= live ? live : 0;
      bool called = false;
@@ -624,7 +628,7 @@ index 47b607a118e29f5ecd971d05b0d64ee0caaeaa44..b5f1f1e41d37b49e0e4b76e2e04f4309
          int remaining = prompt->len - done;
          int target = done + (quantum < remaining ? quantum : remaining);
          if (target <= 0) target = prompt->len;
-@@ -14980,7 +15292,7 @@ static bool prefill_display_due(int current, int last_display_logged) {
+@@ -14993,7 +15309,7 @@ static bool prefill_display_due(int current, int last_display_logged) {
      return current - last_display_logged >= SERVER_PREFILL_DISPLAY_INTERVAL;
  }
  
@@ -633,7 +637,7 @@ index 47b607a118e29f5ecd971d05b0d64ee0caaeaa44..b5f1f1e41d37b49e0e4b76e2e04f4309
      server_prefill_progress *p = ud;
      if (!p || !event || job_cancelled(p->request_job)) return;
      const bool is_chunk = strcmp(event, "prefill_chunk") == 0;
-@@ -15069,6 +15381,22 @@ static void server_progress_cb(void *ud, const char *event, int current, int tot
+@@ -15082,6 +15398,22 @@ static void server_progress_cb(void *ud, const char *event, int current, int tot
      }
  }
  
@@ -656,7 +660,7 @@ index 47b607a118e29f5ecd971d05b0d64ee0caaeaa44..b5f1f1e41d37b49e0e4b76e2e04f4309
  static void send_prefill_failure_response(server *s, const job *j,
                                            const server_prefill_progress *progress,
                                            const char *ctx, const char *flags,
-@@ -15644,6 +15972,7 @@ static bool should_canonicalize_tool_checkpoint(const server *s, const tool_call
+@@ -15657,6 +15989,7 @@ static bool should_canonicalize_tool_checkpoint(const server *s, const tool_call
  static void server_generation_enter(server *s, server_slot *slot) {
      if (!s || !s->batched_mode) return;
      pthread_mutex_lock(&s->model_mu);
@@ -664,7 +668,7 @@ index 47b607a118e29f5ecd971d05b0d64ee0caaeaa44..b5f1f1e41d37b49e0e4b76e2e04f4309
      s->active_generations++;
      /* Reserve the next model turn immediately. A different prefill may have
       * acquired the executor after this request's final prefill quantum but
-@@ -16010,6 +16339,7 @@ static void *decode_worker_main(void *arg) {
+@@ -16023,6 +16356,7 @@ static void *decode_worker_main(void *arg) {
          int plain_count;
          const int count = server_take_decode_batch_locked(s, members, limit, &chunk, &plain_count);
          if (count == 0) continue;
@@ -672,7 +676,7 @@ index 47b607a118e29f5ecd971d05b0d64ee0caaeaa44..b5f1f1e41d37b49e0e4b76e2e04f4309
          server_prefill_pause_end_locked(s);
          for (int i = 0; i < count; i++) {
              items[i].session = members[i]->session;
-@@ -17361,15 +17691,11 @@ decode_again:
+@@ -17374,15 +17708,11 @@ decode_again:
                  break;
              }
          }
@@ -693,7 +697,7 @@ index 47b607a118e29f5ecd971d05b0d64ee0caaeaa44..b5f1f1e41d37b49e0e4b76e2e04f4309
              int pos = block_start + kept;
              const double rewind_t0 = now_sec();
              trace_event(s, trace_id, "speculative boundary rewind: from=%d to=%d",
-@@ -17386,8 +17712,8 @@ decode_again:
+@@ -17399,8 +17729,8 @@ decode_again:
          if (stop_decode) {
              /* Speculative decode commits a whole block, so a stop token can
               * leave accepted-but-unreported draft tokens past the boundary.
@@ -704,7 +708,7 @@ index 47b607a118e29f5ecd971d05b0d64ee0caaeaa44..b5f1f1e41d37b49e0e4b76e2e04f4309
               * tool-result continuation append after a token the client never
               * saw.  DeepSeek has no frontier, so this invalidates its
               * checkpoint and the next matching request rebuilds this prefix
-@@ -17399,15 +17725,25 @@ decode_again:
+@@ -17412,15 +17742,25 @@ decode_again:
               * the history is replayed rather than rejected with a 409. */
              if (kept < ntok && !text_stop && !job_cancelled(j) &&
                  strcmp(finish, "error")) {
@@ -738,7 +742,7 @@ index 47b607a118e29f5ecd971d05b0d64ee0caaeaa44..b5f1f1e41d37b49e0e4b76e2e04f4309
                  }
              }
              break;
-@@ -19765,6 +20101,18 @@ int main(int argc, char **argv) {
+@@ -19778,6 +20118,18 @@ int main(int argc, char **argv) {
                         ds4_engine_is_qwen4(engine) && ds4_engine_mtp_draft_tokens(engine) > 1;
      s.mistral5_batch_mtp = ds4_engine_is_mistral5(engine) &&
                             ds4_engine_mtp_draft_tokens(engine) > 1;
@@ -757,7 +761,7 @@ index 47b607a118e29f5ecd971d05b0d64ee0caaeaa44..b5f1f1e41d37b49e0e4b76e2e04f4309
      s.mixed_prefill_quantum = cfg.mixed_prefill_quantum;
      s.active_decode_prefill_quantum = active_decode_prefill_quantum;
      s.prefill_decode_grace_ms = prefill_decode_grace_ms;
-@@ -20039,6 +20387,113 @@ static void test_batched_prefill_round_robin(void) {
+@@ -20052,6 +20404,133 @@ static void test_batched_prefill_round_robin(void) {
      TEST_ASSERT(server_next_prefill_slot_locked(&s) == -1);
  }
  
@@ -807,6 +811,26 @@ index 47b607a118e29f5ecd971d05b0d64ee0caaeaa44..b5f1f1e41d37b49e0e4b76e2e04f4309
 +    s.decode_grace_until = 2.0;
 +    TEST_ASSERT(!server_prefill_can_enter_locked(&s, &slots[4], 1.0));
 +    TEST_ASSERT(server_prefill_can_enter_locked(&s, &slots[4], 2.0));
++    /* A temporarily unready admitted prompt still holds its seat. The
++     * native collector cannot admit two peers when only one seat is free. */
++    s.max_prefill_sessions = 2;
++    s.admitted_prefills = 1;
++    slots[0].prefill_admitted = true;
++    slots[0].prefill_waiting = false;
++    slots[3].prefill_waiting = slots[1].prefill_waiting = true;
++    TEST_ASSERT(server_mistral_prefill_collect_locked(&s, &slots[3], members, 2, &cursor) == 1);
++    TEST_ASSERT(members[0] == &slots[3]);
++    slots[0].prefill_waiting = true;
++    TEST_ASSERT(server_mistral_prefill_collect_locked(&s, &slots[3], members, 2, &cursor) == 2);
++    TEST_ASSERT(members[0] == &slots[3] && members[1] == &slots[0]);
++    slots[3].prefill_admitted = true;
++    s.admitted_prefills = 2;
++    slots[0].prefill_waiting = false;
++    TEST_ASSERT(server_mistral_prefill_collect_locked(&s, &slots[3], members, 2, &cursor) == 1);
++    TEST_ASSERT(members[0] == &slots[3]);
++    server_prefill_release_locked(&s, &slots[0]);
++    TEST_ASSERT(server_mistral_prefill_collect_locked(&s, &slots[3], members, 2, &cursor) == 2);
++    TEST_ASSERT(members[0] == &slots[3] && members[1] == &slots[1]);
 +    s.scheduler = SERVER_SCHEDULER_DEFAULT;
 +    TEST_ASSERT(!server_mistral_prefill_group_allowed_locked(&s));
 +}
@@ -871,7 +895,7 @@ index 47b607a118e29f5ecd971d05b0d64ee0caaeaa44..b5f1f1e41d37b49e0e4b76e2e04f4309
  static void test_prefill_turn_sharing(void) {
      server_slot slots[4] = {0};
      server s = {.slots = slots, .slot_count = 4, .last_prefill_slot = 3,
-@@ -23775,38 +24230,6 @@ static void test_mistral5_tool_round_trip(void) {
+@@ -23837,38 +24316,6 @@ static void test_mistral5_tool_round_trip(void) {
      free(marked.mistral.calls.v);
  }
  
@@ -910,7 +934,7 @@ index 47b607a118e29f5ecd971d05b0d64ee0caaeaa44..b5f1f1e41d37b49e0e4b76e2e04f4309
  static void test_mistral5_chat_tool_visible_checkpoint(void) {
      server s = {0};
      pthread_mutex_init(&s.tool_mu, NULL);
-@@ -23828,7 +24251,7 @@ static void test_mistral5_chat_tool_visible_checkpoint(void) {
+@@ -23890,7 +24337,7 @@ static void test_mistral5_chat_tool_visible_checkpoint(void) {
                      "[TOOL_RESULTS]42[/TOOL_RESULTS][THINK]";
      slot_reuse hit = slot_probe_reuse_locked(&s, &slot, &r);
      TEST_ASSERT(hit.kind == REUSE_THINKING_VISIBLE);
@@ -919,7 +943,7 @@ index 47b607a118e29f5ecd971d05b0d64ee0caaeaa44..b5f1f1e41d37b49e0e4b76e2e04f4309
      TEST_ASSERT(!strcmp(r.prompt_text + hit.suffix_off,
                          "[TOOL_RESULTS]42[/TOOL_RESULTS][THINK]"));
  
-@@ -24460,6 +24883,35 @@ static void test_live_kv_keeps_replayed_turn_end_token(void) {
+@@ -24522,6 +24969,35 @@ static void test_live_kv_keeps_replayed_turn_end_token(void) {
      TEST_ASSERT(live_kv_renders_end_token(SERVER_MODEL_SYNTAX_DEEPSEEK));
      TEST_ASSERT(live_kv_renders_end_token(SERVER_MODEL_SYNTAX_DEEPSEEK41));
      TEST_ASSERT(!live_kv_renders_end_token(SERVER_MODEL_SYNTAX_GLM));
@@ -955,7 +979,7 @@ index 47b607a118e29f5ecd971d05b0d64ee0caaeaa44..b5f1f1e41d37b49e0e4b76e2e04f4309
  }
  
  static void test_qwen_checkpoint_suffix_matches_render(void) {
-@@ -32093,6 +32545,9 @@ static void ds4_server_unit_tests_run(void) {
+@@ -32155,6 +32631,9 @@ static void ds4_server_unit_tests_run(void) {
      test_responses_tool_image_output();
      test_server_image_embedding_cache();
      test_batched_prefill_round_robin();
@@ -965,7 +989,7 @@ index 47b607a118e29f5ecd971d05b0d64ee0caaeaa44..b5f1f1e41d37b49e0e4b76e2e04f4309
      test_prefill_turn_sharing();
      test_mixed_prefill_quantum_option();
      test_multimodal_prefill_resume_frontier();
-@@ -32150,7 +32605,6 @@ static void ds4_server_unit_tests_run(void) {
+@@ -32215,7 +32694,6 @@ static void ds4_server_unit_tests_run(void) {
      test_render_chat_prompt_text_renders_tools_before_system();
      test_render_glm_chat_prompt_text();
      test_mistral5_tool_round_trip();

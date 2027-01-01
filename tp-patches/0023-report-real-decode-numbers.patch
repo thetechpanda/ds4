@@ -1,5 +1,5 @@
 diff --git a/docs/SERVER.md b/docs/SERVER.md
-index ccbae0443fc7d3e2077402e95c3dc0a06b4ac3d1..d9f5833714979f230af1339d84003763abb45655 100644
+index f059f2f97c3cdef9b9708bcc351106b19304d001..3a690e2f54d2904e16d84484903eee060c9b56dc 100644
 --- a/docs/SERVER.md
 +++ b/docs/SERVER.md
 @@ -159,8 +159,14 @@ when no prefill is ready, and the next ready slice keeps its priority.
@@ -19,7 +19,7 @@ index ccbae0443fc7d3e2077402e95c3dc0a06b4ac3d1..d9f5833714979f230af1339d84003763
  
  With `--batched-session`, `DS4_CONCURRENT_TG` defaults to four sessions
  per decode batch. When the cap is below the resident slot count,
-@@ -204,7 +210,8 @@ Batched server logs use `req=N` for the request and `slot=N` for its
+@@ -205,7 +211,8 @@ Batched server logs use `req=N` for the request and `slot=N` for its
  resident session. The request ID also identifies the request in `--trace`.
  Queue messages show whether it is waiting for a slot or a prefill turn.
  Set `DS4_SERVER_BATCH_LOG=1` for a once-per-second decode summary with
@@ -30,7 +30,7 @@ index ccbae0443fc7d3e2077402e95c3dc0a06b4ac3d1..d9f5833714979f230af1339d84003763
  batches are logged immediately.
  
 diff --git a/ds4_server.c b/ds4_server.c
-index c485aabf8395f5532912cf833ef15c93aab9f9ae..bf110ed2984848052b57467b9c19d5673a0e8264 100644
+index 9203d9aa84e35111ed72282d6397501ceed93139..b51799028172510cf765cb26ed91bdcabb05c10c 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
 @@ -14018,6 +14018,10 @@ typedef struct {
@@ -63,7 +63,7 @@ index c485aabf8395f5532912cf833ef15c93aab9f9ae..bf110ed2984848052b57467b9c19d567
  }
  
  static void log_decode_progress(server *s, req_kind kind, int prompt_tokens, int completion,
-@@ -14384,9 +14387,12 @@ static void server_prefill_pause_end_locked(server *s) {
+@@ -14390,9 +14393,12 @@ static void server_prefill_pause_end_locked(server *s) {
      s->prefill_yield_logged = false;
  }
  
@@ -78,7 +78,7 @@ index c485aabf8395f5532912cf833ef15c93aab9f9ae..bf110ed2984848052b57467b9c19d567
      s->prefill_yield_logged = true;
      buf requests = {0};
      for (int i = 0; i < s->slot_count; i++) {
-@@ -14395,10 +14401,10 @@ static void server_log_prefill_yield_locked(server *s) {
+@@ -14401,10 +14407,10 @@ static void server_log_prefill_yield_locked(server *s) {
              buf_printf(&requests, "%s%llu", requests.len ? "," : "",
                         (unsigned long long)slot->running->id);
      }
@@ -91,7 +91,7 @@ index c485aabf8395f5532912cf833ef15c93aab9f9ae..bf110ed2984848052b57467b9c19d567
  }
  
  static void server_prefill_release_locked(server *s, server_slot *slot) {
-@@ -14507,10 +14513,13 @@ static bool server_prefill_enter(server *s, server_slot *slot, int *quantum) {
+@@ -14520,10 +14526,13 @@ static bool server_prefill_enter(server *s, server_slot *slot, int *quantum) {
          s->admitted_prefills++;
      }
      if (server_uses_prefill_phases(s)) s->prefill_phase_active = true;
@@ -106,7 +106,7 @@ index c485aabf8395f5532912cf833ef15c93aab9f9ae..bf110ed2984848052b57467b9c19d567
      pthread_mutex_lock(&s->inference_mu);
      return true;
  }
-@@ -14929,6 +14938,15 @@ static void log_tool_calls_summary(const char *ctx, const tool_calls *calls,
+@@ -14942,6 +14951,15 @@ static void log_tool_calls_summary(const char *ctx, const tool_calls *calls,
  
  #include "dashboard/metrics.inc"
  
@@ -122,7 +122,7 @@ index c485aabf8395f5532912cf833ef15c93aab9f9ae..bf110ed2984848052b57467b9c19d567
  static void server_progress_cb(void *ud, const char *event, int current, int total) {
      server_prefill_progress *p = ud;
      if (!p || !event || job_cancelled(p->request_job)) return;
-@@ -14943,14 +14961,7 @@ static void server_progress_cb(void *ud, const char *event, int current, int tot
+@@ -14956,14 +14974,7 @@ static void server_progress_cb(void *ud, const char *event, int current, int tot
          dashboard_prefill(p->srv, p->slot, position - p->cached_tokens,
                            p->prompt_tokens - p->cached_tokens, p->t0, now, false);
      }
@@ -137,7 +137,7 @@ index c485aabf8395f5532912cf833ef15c93aab9f9ae..bf110ed2984848052b57467b9c19d567
      int display_start = p->cached_tokens;
      if (display_start < 0 || display_start > p->prompt_tokens) display_start = 0;
      int display_total = p->prompt_tokens - display_start;
-@@ -14963,6 +14974,43 @@ static void server_progress_cb(void *ud, const char *event, int current, int tot
+@@ -14976,6 +14987,43 @@ static void server_progress_cb(void *ud, const char *event, int current, int tot
      if (display_current > display_total) display_current = display_total;
      double pct = display_total > 0 ? 100.0 * (double)display_current / (double)display_total : 100.0;
      double avg_tps = elapsed > 0.0 ? (double)display_current / elapsed : 0.0;
@@ -181,7 +181,7 @@ index c485aabf8395f5532912cf833ef15c93aab9f9ae..bf110ed2984848052b57467b9c19d567
      int interval_tokens = p->seen ? current - p->last_current : 0;
      if (interval_tokens < 0) interval_tokens = 0;
      double interval_s = p->seen ? now - p->last_t : 0.0;
-@@ -14970,10 +15018,6 @@ static void server_progress_cb(void *ud, const char *event, int current, int tot
+@@ -14983,10 +15031,6 @@ static void server_progress_cb(void *ud, const char *event, int current, int tot
      p->last_current = current;
      p->last_t = now;
      p->seen = true;
@@ -192,7 +192,7 @@ index c485aabf8395f5532912cf833ef15c93aab9f9ae..bf110ed2984848052b57467b9c19d567
      server_log(DS4_LOG_PREFILL,
                 "ds4-server: %s ctx=%s%s%s %s chunk %d/%d (%.1f%%) chunk=%.2f t/s avg=%.2f t/s %.3fs",
                 p->kind == REQ_CHAT ? "chat" : "completion",
-@@ -15786,36 +15830,98 @@ typedef struct {
+@@ -15799,36 +15843,98 @@ typedef struct {
      double elapsed_ms;
      int batches;
      int max_size;
@@ -306,7 +306,7 @@ index c485aabf8395f5532912cf833ef15c93aab9f9ae..bf110ed2984848052b57467b9c19d567
  }
  
  static void *decode_worker_main(void *arg) {
-@@ -15834,7 +15940,7 @@ static void *decode_worker_main(void *arg) {
+@@ -15847,7 +15953,7 @@ static void *decode_worker_main(void *arg) {
      pthread_mutex_lock(&s->model_mu);
      for (;;) {
          while (s->decode_pending == 0 && !s->model_stopping) {
@@ -315,7 +315,7 @@ index c485aabf8395f5532912cf833ef15c93aab9f9ae..bf110ed2984848052b57467b9c19d567
          }
          if (s->decode_pending == 0 && s->model_stopping) break;
  
-@@ -15855,9 +15961,14 @@ static void *decode_worker_main(void *arg) {
+@@ -15868,9 +15974,14 @@ static void *decode_worker_main(void *arg) {
          }
  
          while (server_decode_blocked_locked(s, s->scheduler == SERVER_SCHEDULER_EXCLUSIVE ? now_sec() : 0)) {
@@ -333,7 +333,7 @@ index c485aabf8395f5532912cf833ef15c93aab9f9ae..bf110ed2984848052b57467b9c19d567
          if (s->model_stopping && s->decode_pending == 0) break;
  
          int plain_count;
-@@ -15931,7 +16042,10 @@ static void *decode_worker_main(void *arg) {
+@@ -15944,7 +16055,10 @@ static void *decode_worker_main(void *arg) {
                             failed_requests.ptr ? failed_requests.ptr : "", elapsed_ms,
                             batch_err[0] ? batch_err : "batched decode failed");
              buf_free(&failed_requests);
@@ -345,7 +345,7 @@ index c485aabf8395f5532912cf833ef15c93aab9f9ae..bf110ed2984848052b57467b9c19d567
          }
  
          pthread_mutex_lock(&s->model_mu);
-@@ -21390,26 +21504,35 @@ static void test_scheduler_prefill_phases(server_scheduler mode, int exclusive_w
+@@ -21452,26 +21566,35 @@ static void test_scheduler_prefill_phases(server_scheduler mode, int exclusive_w
              TEST_ASSERT(!s.model_busy);
              TEST_ASSERT(server_decode_blocked_locked(&s, now_sec()) ==
                          (mode == SERVER_SCHEDULER_POLITE));
@@ -386,7 +386,7 @@ index c485aabf8395f5532912cf833ef15c93aab9f9ae..bf110ed2984848052b57467b9c19d567
          }
      } else {
          pthread_mutex_unlock(&s.model_mu);
-@@ -21469,16 +21592,27 @@ static void test_exclusive_prefill_wait_expires(void) {
+@@ -21531,16 +21654,27 @@ static void test_exclusive_prefill_wait_expires(void) {
  
  static void test_polite_yield_when_decode_arrives_during_prefill(void) {
      server s = {.scheduler = SERVER_SCHEDULER_POLITE, .prefill_phase_active = true};
@@ -416,7 +416,7 @@ index c485aabf8395f5532912cf833ef15c93aab9f9ae..bf110ed2984848052b57467b9c19d567
  static void test_decode_report_flushes_once_per_window(void) {
      server_decode_report report = {
          .deadline = 2.0, .elapsed_ms = 42, .batches = 2, .max_size = 2,
-@@ -21486,13 +21620,47 @@ static void test_decode_report_flushes_once_per_window(void) {
+@@ -21548,13 +21682,47 @@ static void test_decode_report_flushes_once_per_window(void) {
      id_list_push_unique(&report.requests, "2");
      id_list_push_unique(&report.requests, "2");
      id_list_push_unique(&report.requests, "3");
@@ -467,7 +467,7 @@ index c485aabf8395f5532912cf833ef15c93aab9f9ae..bf110ed2984848052b57467b9c19d567
  }
  
  static void test_multimodal_disk_cache_prefix(void) {
-@@ -27780,6 +27948,23 @@ static void test_cancelled_progress_callback_is_inert(void) {
+@@ -27842,6 +28010,23 @@ static void test_cancelled_progress_callback_is_inert(void) {
      test_cancel_job_destroy(&j);
  }
  
@@ -491,7 +491,7 @@ index c485aabf8395f5532912cf833ef15c93aab9f9ae..bf110ed2984848052b57467b9c19d567
  static void test_cancel_server_init(server *s) {
      memset(s, 0, sizeof(*s));
      pthread_mutex_init(&s->mu, NULL);
-@@ -32008,6 +32193,7 @@ static void ds4_server_unit_tests_run(void) {
+@@ -32073,6 +32258,7 @@ static void ds4_server_unit_tests_run(void) {
      test_client_disconnect_probe();
      test_vision_prefill_keepalive();
      test_cancelled_progress_callback_is_inert();

@@ -795,10 +795,10 @@ index 0000000000000000000000000000000000000000..8992e450157bcd25458402e3f5cc6a47
 +        goto done;
 +    }
 diff --git a/docs/SERVER.md b/docs/SERVER.md
-index 1404e6cacf9ae7b303393775e0a8a25cf0eeea21..d3cb3c31c6702d62609e97f46936cc786de226cf 100644
+index f2615f5dc790e32dd09f95b096bda481453442d9..3aba343d84a6205c4a067cf16e7d0971d74a8598 100644
 --- a/docs/SERVER.md
 +++ b/docs/SERVER.md
-@@ -280,6 +280,16 @@ Quantization variants may share compatible prefixes. Add
+@@ -281,6 +281,16 @@ Quantization variants may share compatible prefixes. Add
  Cache files contain prompt text and model state: treat the directory as
  private. It is disposable; stop the server before clearing it.
  
@@ -906,7 +906,7 @@ index 7b23729c799171b4711e6a20c9f55694d41fe9c4..ad1ca5f57de9617906c084cec691e7ab
      void *log_ud;
      void (*log)(void *ud, ds4_kvstore_log_type type, const char *msg);
 diff --git a/ds4_server.c b/ds4_server.c
-index 1ca0303bb603582061d2226e8af5825f00290ffb..4ca5becbbff04957c7ab13f0e8f3ca1c1d5808d3 100644
+index 5e0d8ef57598b4d7a84ba4ecb2be9dc96ae6cb51..5e92f172f06913a722b8e62b34d89274e64ad2d0 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
 @@ -10999,7 +10999,10 @@ typedef struct {
@@ -940,7 +940,7 @@ index 1ca0303bb603582061d2226e8af5825f00290ffb..4ca5becbbff04957c7ab13f0e8f3ca1c
      int fd;
      request req;
      uint64_t id;
-@@ -14795,6 +14804,8 @@ static void log_tool_calls_summary(const char *ctx, const tool_calls *calls,
+@@ -14808,6 +14817,8 @@ static void log_tool_calls_summary(const char *ctx, const tool_calls *calls,
      buf_free(&names);
  }
  
@@ -949,7 +949,7 @@ index 1ca0303bb603582061d2226e8af5825f00290ffb..4ca5becbbff04957c7ab13f0e8f3ca1c
  static void server_progress_cb(void *ud, const char *event, int current, int total) {
      server_prefill_progress *p = ud;
      if (!p || !event || job_cancelled(p->request_job)) return;
-@@ -14804,6 +14815,11 @@ static void server_progress_cb(void *ud, const char *event, int current, int tot
+@@ -14817,6 +14828,11 @@ static void server_progress_cb(void *ud, const char *event, int current, int tot
  
      double now = now_sec();
      server_prefill_keepalive(p, now);
@@ -961,7 +961,7 @@ index 1ca0303bb603582061d2226e8af5825f00290ffb..4ca5becbbff04957c7ab13f0e8f3ca1c
      if (is_display) return;
      double elapsed = now - p->t0;
      if (p->seen && current == p->last_current) {
-@@ -16340,6 +16356,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+@@ -16353,6 +16369,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
                 ctx_span,
                 req_flags[0] ? " " : "",
                 req_flags);
@@ -969,7 +969,7 @@ index 1ca0303bb603582061d2226e8af5825f00290ffb..4ca5becbbff04957c7ab13f0e8f3ca1c
      ds4_session_set_progress(slot->session, server_progress_cb, &progress);
      ds4_session_set_display_progress(slot->session, server_progress_cb, &progress);
  
-@@ -16484,6 +16501,8 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+@@ -16497,6 +16514,8 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
          ds4_tokens_free(&effective_prompt);
          return;
      }
@@ -978,7 +978,7 @@ index 1ca0303bb603582061d2226e8af5825f00290ffb..4ca5becbbff04957c7ab13f0e8f3ca1c
      /* Once a non-live request wins, old protocol live bindings are stale. Keep
       * a binding only when this request explicitly continued from it. */
      if (!responses_live_continuation) responses_live_clear(s, slot);
-@@ -16618,6 +16637,7 @@ decode_again:
+@@ -16631,6 +16650,7 @@ decode_again:
      int stop_token = -1;
      bool turn_end_committed = false;
      trace_event(s, trace_id, "prefill done; decode_max=%d ctx_room=%d", max_tokens, room);
@@ -986,7 +986,7 @@ index 1ca0303bb603582061d2226e8af5825f00290ffb..4ca5becbbff04957c7ab13f0e8f3ca1c
      const double decode_t0 = server_decode_now(s);
      double last_decode_log_t = decode_t0;
      int last_decode_log_completion = 0;
-@@ -16793,6 +16813,7 @@ decode_again:
+@@ -16806,6 +16826,7 @@ decode_again:
              char *piece = ds4_token_text(s->engine, token, &piece_len);
              ds4_session_note_output(slot->session, token);
              completion++;
@@ -994,7 +994,7 @@ index 1ca0303bb603582061d2226e8af5825f00290ffb..4ca5becbbff04957c7ab13f0e8f3ca1c
              kept++;
  
              trace_piece(s, trace_id, piece, piece_len);
-@@ -17781,6 +17802,9 @@ static void generate_job(server *s, server_slot *slot, job *j) {
+@@ -17794,6 +17815,9 @@ static void generate_job(server *s, server_slot *slot, job *j) {
      }
      pthread_mutex_lock(&s->model_mu);
      slot->running = j;
@@ -1004,7 +1004,7 @@ index 1ca0303bb603582061d2226e8af5825f00290ffb..4ca5becbbff04957c7ab13f0e8f3ca1c
      pthread_mutex_unlock(&s->model_mu);
  
      if (j->req.kind == REQ_EMBEDDING) {
-@@ -17791,7 +17815,9 @@ static void generate_job(server *s, server_slot *slot, job *j) {
+@@ -17804,7 +17828,9 @@ static void generate_job(server *s, server_slot *slot, job *j) {
          ds4_session_set_cancel(slot->session, NULL, NULL);
      }
  
@@ -1014,7 +1014,7 @@ index 1ca0303bb603582061d2226e8af5825f00290ffb..4ca5becbbff04957c7ab13f0e8f3ca1c
      server_prefill_release_locked(s, slot);
      slot->decode_chunk_member = false;
      if (slot->running == j) slot->running = NULL;
-@@ -17960,6 +17986,7 @@ static bool enqueue(server *s, job *j) {
+@@ -17973,6 +17999,7 @@ static bool enqueue(server *s, job *j) {
          return false;
      }
      j->id = ++s->request_seq;
@@ -1022,7 +1022,7 @@ index 1ca0303bb603582061d2226e8af5825f00290ffb..4ca5becbbff04957c7ab13f0e8f3ca1c
      if (s->tail) s->tail->next = j; else s->head = j;
      s->tail = j;
      if (s->batched_mode) {
-@@ -18373,6 +18400,7 @@ static void *client_main(void *arg) {
+@@ -18386,6 +18413,7 @@ static void *client_main(void *arg) {
          goto done;
      }
  
@@ -1030,7 +1030,7 @@ index 1ca0303bb603582061d2226e8af5825f00290ffb..4ca5becbbff04957c7ab13f0e8f3ca1c
      if (!strcmp(hr.method, "OPTIONS")) {
          http_response(fd, s->enable_cors, 204, NULL, "");
          http_request_free(&hr);
-@@ -30576,6 +30604,141 @@ static void test_embedding_mode_suffix(void) {
+@@ -30638,6 +30666,141 @@ static void test_embedding_mode_suffix(void) {
      TEST_ASSERT(!strcmp(suffix, "spark_spec4_vision"));
  }
  
@@ -1172,7 +1172,7 @@ index 1ca0303bb603582061d2226e8af5825f00290ffb..4ca5becbbff04957c7ab13f0e8f3ca1c
  static void ds4_server_unit_tests_run(void) {
      test_embedding_input_limit();
      test_embedding_request_parse();
-@@ -30823,6 +30986,7 @@ static void ds4_server_unit_tests_run(void) {
+@@ -30888,6 +31051,7 @@ static void ds4_server_unit_tests_run(void) {
      test_kv_cache_eviction_protects_checkpoint_about_to_load();
      test_kv_cache_eviction_protects_after_earlier_victims();
      test_kv_cache_eviction_keeps_protected_checkpoint_when_full();

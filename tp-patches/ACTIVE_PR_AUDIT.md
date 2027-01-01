@@ -2831,3 +2831,41 @@ generation, completed slots and fully cached prompts. The server build,
 server suite and embedded JavaScript syntax check passed.
 Independent offline maintenance reproduced all 105 pinned source trees
 and Edge history; the model-free server and Qwen memory suites passed.
+
+Follow-up, 1 January 2027: prolonged concurrent prefill exposed a remaining
+aggregate PP Now sampling defect. The live measurements and remediation
+criteria are recorded in [the open dashboard bug report](BUG_REPORT_DASHBOARD_PP_NOW.md).
+
+### Engine-wide strict prefill concurrency — 1 January 2027
+
+The running Nano server configured `DS4_CONCURRENT_PP=1`, yet 12 unfinished
+prompts rotated through 2,048-token turns. Measured aggregate progress over a
+60-second window was 1,365.3 tok/s, about 114 tok/s per request. The previous
+archived Edge had the same rotation code. `0010-add-server-scheduler.patch`
+originally held admissions until generation or request exit;
+`0015-rotate-prefill-turns.patch` removed the admission check and its direct
+regression. It also changed the documented meaning of the cap.
+
+Restore the original lifetime gate in 0015, honor it when grouping turns in
+0016 and waiting in 0017, and ensure native Mistral selection in 0026.01
+reserves only available seats, including when an admitted member is between
+turns. `DS4_PP_CHUNK_STEPS` now rotates within the admitted cohort; its value
+does not open a seat in a full cohort. The normal release at generation entry,
+cancellation or job exit remains the boundary. The queued phase is visible
+in the dashboard via the existing 0026.21 patch, distinct from an admitted
+prefill. The 0026.08 test that changes the cap now releases the other seats
+first.
+
+The original 85 commits following 0014 were replayed with their original
+subjects and author metadata. All affected hashes and source tree pins were
+rerolled in the existing 105-step recipe. The model-free server suite passed
+in the isolated source checkout, including the restored one-prompt tests in
+all three scheduler modes, capped four-prompt rotation, native batch selection
+with an occupied but temporarily unready seat, and queued dashboard phase.
+No model inference or live server restart was performed for this correction.
+The separate aggregate dashboard PP Now sampling bug remains documented above.
+Independent `maintain.py --offline` reproduced all 105 steps and matched
+Edge source history above the pinned `18495dccf94a` base. The server and Qwen
+memory suites passed, as did a full build from the fresh replay checkout and
+the embedded dashboard JavaScript syntax check. The pre-correction chain and
+recipe are retained at local tag `edge/archive-20270101-pp-admission`.

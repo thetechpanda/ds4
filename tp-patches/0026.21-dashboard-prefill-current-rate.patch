@@ -1,5 +1,5 @@
 diff --git a/dashboard/README.md b/dashboard/README.md
-index 2e780afe78747469c0b19184663c0e89b497470f..702b9531f08c30a5dcda3be20274e97cffe1847b 100644
+index 2e780afe78747469c0b19184663c0e89b497470f..c537e8e4faa5643a6b2b6b066cf2be52e3f6b693 100644
 --- a/dashboard/README.md
 +++ b/dashboard/README.md
 @@ -22,7 +22,10 @@ is distributed over the measured interval of each reported chunk, and TG
@@ -14,6 +14,16 @@ index 2e780afe78747469c0b19184663c0e89b497470f..702b9531f08c30a5dcda3be20274e97c
  TG Now uses token deltas between browser polls and shows zero during a
  generation pause. Cells briefly change color when their measurements change.
  TTFT is measured from server queue admission to the first generated token.
+@@ -30,7 +33,8 @@ It includes queue time and excludes delivery over the network. Idle slots and
+ metrics awaiting their first measurement show a dash.
+ 
+ The Request column shows prefill progress as a percentage of uncached prompt
+-tokens while the slot is prefilling.
++tokens while the slot is prefilling. A request queued for prefill admission
++shows "Waiting for prefill" until its slot is admitted.
+ 
+ Completed Sessions retains the 64 most recent finished requests with prefill
+ or generation measurements in server memory. PP and TG minima and maxima are
 diff --git a/dashboard/performance.inc b/dashboard/performance.inc
 index 4d3126d39b19029a0f171a59c836d01179660482..a3c60692f5c7f11ff272d85d9ded0aed22adde16 100644
 --- a/dashboard/performance.inc
@@ -37,7 +47,7 @@ index 4d3126d39b19029a0f171a59c836d01179660482..a3c60692f5c7f11ff272d85d9ded0aed
  "    const generated = sameRequest ? slot.tg_tokens - entry.sample.tg_tokens : 0;\n"
  "    const tgNow = sameRequest && slot.phase === 'Generating' && elapsed > 0 && elapsed < 5\n"
 diff --git a/dashboard/routes.inc b/dashboard/routes.inc
-index 48e84fa0de3d44b0a174fe0dd9a23d1545139352..b52726bced8b7b4086755ca646531e12cb3656a3 100644
+index 48e84fa0de3d44b0a174fe0dd9a23d1545139352..61d67cf878852c4b0138f2dc62ef54c743fbdc76 100644
 --- a/dashboard/routes.inc
 +++ b/dashboard/routes.inc
 @@ -40,7 +40,7 @@
@@ -49,8 +59,20 @@ index 48e84fa0de3d44b0a174fe0dd9a23d1545139352..b52726bced8b7b4086755ca646531e12
              pp_total += m->pp_total;
              tg_total += m->tg_total;
              buf_printf(&slots, "%s{\"slot\":%d,\"request\":",
-@@ -56,8 +56,10 @@
-             const bool prefilling = j && m->pp_start > 0 && !m->pp_end && m->pp_target > 0;
+@@ -49,15 +49,21 @@
+             else buf_puts(&slots, "null");
+             buf_printf(&slots, ",\"pp_tokens\":%d,\"tg_tokens\":%d",
+                        j ? m->pp_tokens : 0, j ? m->tg_tokens : 0);
++            const bool waiting_prefill = s->batched_mode && !m->pp_end &&
++                                         slot->prefill_waiting && !slot->prefill_admitted;
+             const char *phase = !j ? "Idle" : j->req.kind == REQ_EMBEDDING ? "Embedding" :
+                                 m->tg_tokens ? "Generating" : m->pp_end ? "Starting generation" :
++                                waiting_prefill ? "Waiting for prefill" :
+                                 m->pp_start ? "Prefill" : "Preparing";
+             buf_printf(&slots, ",\"phase\":\"%s\"", phase);
+-            const bool prefilling = j && m->pp_start > 0 && !m->pp_end && m->pp_target > 0;
++            const bool prefilling = j && m->pp_start > 0 && !m->pp_end &&
++                                    m->pp_target > 0 && !waiting_prefill;
              const double progress = prefilling ? 100.0 * m->pp_tokens / m->pp_target : 0;
              dashboard_number(&slots, "pp_progress_pct", progress, prefilling);
 -            dashboard_number(&slots, "pp_now_tps", m->pp_now,
@@ -63,10 +85,10 @@ index 48e84fa0de3d44b0a174fe0dd9a23d1545139352..b52726bced8b7b4086755ca646531e12
                               j && m->pp_tokens > 0);
              dashboard_number(&slots, "tg_tps", m->tg_elapsed > 0 ? m->tg_tokens / m->tg_elapsed : 0,
 diff --git a/ds4_server.c b/ds4_server.c
-index 4c005975ce1743ab49564d3a925f6222ab83daab..06a44db7a2d0478d4c7c33630752ef952382477c 100644
+index 688d9734e3f86a97c2f2de083d7ef8d6c2dc6dd2..defc894a7b952bbfa9e9c15dc6f86d5ffa9cf5f2 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -32393,20 +32393,54 @@ static void test_dashboard_prefill_now_fields(void) {
+@@ -32482,18 +32482,77 @@ static void test_dashboard_prefill_now_fields(void) {
      char *out = test_dashboard_stats_response(&s);
      TEST_ASSERT(out != NULL);
      if (out) {
@@ -79,19 +101,17 @@ index 4c005975ce1743ab49564d3a925f6222ab83daab..06a44db7a2d0478d4c7c33630752ef95
 -    /* Waiting for a new progress callback must expire a previous sample. */
 +    /* A long in-flight chunk must not hide the last measurement or dilute
 +     * the average with time whose token progress is not yet known. */
-     slot.dashboard = (dashboard_slot_metrics){0};
--    dashboard_prefill(&s, &slot, 500, 1000, now - 2.5, now - 1.1, false);
++    slot.dashboard = (dashboard_slot_metrics){0};
 +    dashboard_prefill(&s, &slot, 500, 1500, now - 4.0, now - 3.0, false);
 +    dashboard_prefill(&s, &slot, 1000, 1500, now - 4.0, now - 2.5, false);
-     out = test_dashboard_stats_response(&s);
-     TEST_ASSERT(out != NULL);
-     if (out) {
--        TEST_ASSERT(strstr(out, "\"pp_now_tps\":null") != NULL);
++    out = test_dashboard_stats_response(&s);
++    TEST_ASSERT(out != NULL);
++    if (out) {
 +        TEST_ASSERT(strstr(out, "\"pp_now_tps\":1000.000") != NULL);
 +        TEST_ASSERT(strstr(out, "\"pp_tps\":666.667") != NULL);
-         TEST_ASSERT(strstr(out, "\"phase\":\"Prefill\"") != NULL);
-         free(out);
-     }
++        TEST_ASSERT(strstr(out, "\"phase\":\"Prefill\"") != NULL);
++        free(out);
++    }
 +    dashboard_prefill(&s, &slot, 1500, 1500, now - 4.0, now - 2.0, false);
 +    dashboard_prefill(&s, &slot, 1500, 1500, now - 4.0, now - 1.0, true);
 +    slot.dashboard.tg_tokens = 1;
@@ -111,6 +131,32 @@ index 4c005975ce1743ab49564d3a925f6222ab83daab..06a44db7a2d0478d4c7c33630752ef95
 +        TEST_ASSERT(strstr(out, "\"pp_tps\":null") != NULL);
 +        free(out);
 +    }
++    /* Queued prompts are distinguishable from admitted prefill work. */
++    slot.running = &j;
+     slot.dashboard = (dashboard_slot_metrics){0};
+-    dashboard_prefill(&s, &slot, 500, 1000, now - 2.5, now - 1.1, false);
++    s.batched_mode = true;
++    slot.prefill_waiting = true;
++    dashboard_prefill(&s, &slot, 0, 1000, now, now, false);
+     out = test_dashboard_stats_response(&s);
+     TEST_ASSERT(out != NULL);
+     if (out) {
++        TEST_ASSERT(strstr(out, "\"phase\":\"Waiting for prefill\"") != NULL);
++        TEST_ASSERT(strstr(out, "\"pp_progress_pct\":null") != NULL);
+         TEST_ASSERT(strstr(out, "\"pp_now_tps\":null") != NULL);
++        free(out);
++    }
++    slot.prefill_waiting = false;
++    slot.prefill_admitted = true;
++    out = test_dashboard_stats_response(&s);
++    TEST_ASSERT(out != NULL);
++    if (out) {
+         TEST_ASSERT(strstr(out, "\"phase\":\"Prefill\"") != NULL);
++        TEST_ASSERT(strstr(out, "\"pp_progress_pct\":0.000") != NULL);
++        free(out);
++    }
++    slot.prefill_admitted = false;
++    s.batched_mode = false;
 +    /* A reused slot with a fully cached prompt has no current PP rate. */
 +    slot.running = &j;
 +    slot.dashboard = (dashboard_slot_metrics){0};
@@ -120,8 +166,6 @@ index 4c005975ce1743ab49564d3a925f6222ab83daab..06a44db7a2d0478d4c7c33630752ef95
 +    if (out) {
 +        TEST_ASSERT(strstr(out, "\"pp_now_tps\":null") != NULL);
 +        TEST_ASSERT(strstr(out, "\"pp_tps\":null") != NULL);
-+        free(out);
-+    }
+         free(out);
+     }
      pthread_mutex_destroy(&s.kv_mu);
-     pthread_cond_destroy(&s.clients_cv);
-     test_cancel_server_destroy(&s);

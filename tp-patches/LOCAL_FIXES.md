@@ -56,3 +56,4 @@ other patches; the final replay tree remains the audited source of truth.
 | `9f61e244e73a` | Measure PP progress over elapsed intervals, clear stale live dashboard rates and remove combined throughput | `0026.19-dashboard-interval-rates.patch` |
 | `0b5c06b43aaa` | Build current route-job descriptors for each Nano short expert projection, including Q2_K down after MXFP4 route-pair up | `0026.20-mistral-short-expert-jobs.patch` |
 | `fbab9c7ea659` | Keep the latest measured per-slot PP rate visible and compute averages at measured progress boundaries | `0026.21-dashboard-prefill-current-rate.patch` |
+| `81bf05336095` | Retain strict lifetime prefill admission across scheduler turns and native Mistral batches | `0015-rotate-prefill-turns.patch`, `0016-prefill-chunk-defaults.patch`, `0026.01-edge-integration.patch` |

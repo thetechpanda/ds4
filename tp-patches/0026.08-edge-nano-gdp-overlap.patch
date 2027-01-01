@@ -258,10 +258,10 @@ index af74e32ccede9ee373e4a67b8c9d8b9e1f91bd4f..4c2e8573808f938e760bd9dfb4ae861c
          graphs[i]->pos += widths[i];
          if (graphs[i]->mtp_h) graphs[i]->mtp_h_rows = prefill ? 1u : widths[i];
 diff --git a/ds4_server.c b/ds4_server.c
-index fef39177cc23f907761dfb08c2397983f2e6e4e7..4cb25d72ddb682395feea22b651a098c8bf8cd14 100644
+index 389cb085ec1ef9c02dafc4a7df48d63c60f1b06f..ce781a248fb005ef4c8fce5060e039ca3cf41ea5 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -14730,10 +14730,10 @@ static int server_mistral_prefill_batch_budget(int scheduler_budget, int slot_ca
+@@ -14747,10 +14747,10 @@ static int server_mistral_prefill_batch_budget(int scheduler_budget, int slot_ca
   * and batching keeps co-resident sessions lockstep so their first decode is a
   * shared batched step rather than a per-worker scalar step that lets one
   * session run ahead and desynchronize the MTP decode trajectory. */
@@ -275,7 +275,7 @@ index fef39177cc23f907761dfb08c2397983f2e6e4e7..4cb25d72ddb682395feea22b651a098c
  }
  
  /* One bounded turn. Return UNSUPPORTED before registering when scalar sync
-@@ -14741,11 +14741,12 @@ static bool server_mistral_prefill_initial_candidate(const server *s,
+@@ -14758,11 +14758,12 @@ static bool server_mistral_prefill_initial_candidate(const server *s,
   * waiting or wait for the elected executor to finish its selected work. */
  static int server_mistral_prefill_turn(server *s, server_slot *slot,
          const ds4_tokens *prompt, int frontier, char *err, size_t errlen) {
@@ -291,7 +291,7 @@ index fef39177cc23f907761dfb08c2397983f2e6e4e7..4cb25d72ddb682395feea22b651a098c
      const int cap = ds4_session_prefill_cap(slot->session);
      if (cap < 2) return DS4_PREFILL_BATCH_UNSUPPORTED;
      if (limit > cap) limit = cap;
-@@ -14900,8 +14901,10 @@ static int server_mistral_prefill_turn(server *s, server_slot *slot,
+@@ -14917,8 +14918,10 @@ static int server_mistral_prefill_turn(server *s, server_slot *slot,
  /* The original suffix size, rather than the final remainder of a long
   * prefill, decides whether native packing is useful. Keep long prompts on
   * the measured scalar path even with an enlarged graph prefill capacity. */
@@ -304,7 +304,7 @@ index fef39177cc23f907761dfb08c2397983f2e6e4e7..4cb25d72ddb682395feea22b651a098c
  }
  
  static int server_mistral_prefill_scalar_quantum(const server *s, int scheduler_quantum) {
-@@ -14929,11 +14932,9 @@ static int server_session_sync(server *s, server_slot *slot,
+@@ -14946,11 +14949,9 @@ static int server_session_sync(server *s, server_slot *slot,
      int common = ds4_session_common_prefix(slot->session, prompt);
      int done = common == live && prompt->len >= live ? live : 0;
      bool called = false;
@@ -319,7 +319,7 @@ index fef39177cc23f907761dfb08c2397983f2e6e4e7..4cb25d72ddb682395feea22b651a098c
  
      while (!g_stop_requested && !slot_job_cancelled(slot) &&
             (!called || done < prompt->len)) {
-@@ -20477,19 +20478,27 @@ static void test_mistral_native_prefill_plan(void) {
+@@ -20514,19 +20515,27 @@ static void test_mistral_native_prefill_plan(void) {
  }
  
  static void test_mistral_native_prefill_hybrid(void) {
@@ -359,11 +359,14 @@ index fef39177cc23f907761dfb08c2397983f2e6e4e7..4cb25d72ddb682395feea22b651a098c
      TEST_ASSERT(server_mistral_prefill_scalar_quantum(&s, 4096) == 2048);
      TEST_ASSERT(server_mistral_prefill_scalar_quantum(&s, 1024) == 1024);
      s.mistral5_native_prefill_scalar_quantum = 1536;
-@@ -20529,6 +20538,9 @@ static void test_prefill_turn_sharing(void) {
+@@ -20566,6 +20575,12 @@ static void test_prefill_turn_sharing(void) {
      }
      slots[2].prefill_waiting = slots[3].prefill_waiting = false;
      TEST_ASSERT(server_share_prefill_quantum_locked(&s, 4096) == 512);
++    /* Finish the other admissions before testing a one-prompt cap. */
++    for (int i = 1; i < s.slot_count; i++) server_prefill_release_locked(&s, &slots[i]);
 +    s.max_prefill_sessions = 1;
++    TEST_ASSERT(s.admitted_prefills == 1);
 +    TEST_ASSERT(server_share_prefill_quantum_locked(&s, 4096) == 4096);
 +    s.max_prefill_sessions = 0;
      s.qwen_prefill_chunk = 128;
