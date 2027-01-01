@@ -19,7 +19,7 @@ is `00aab2eb829d9e0ff0aa7f7e98f57f55be6cb278`.
 | [#186](https://github.com/antirez/ds4/pull/186) | open | not-applied | `1709dd5fda5d` | Measure checkpoint compression and retain direct write path before import. |
 | [#814](https://github.com/antirez/ds4/pull/814) | open | not-applied | `a80811efd64a` | Later cold-anchor priority. |
 | [#1373](https://github.com/antirez/ds4/pull/1373) | open | not-applied | `a6afd26d689f` | Later stale-entry pruning. |
-| [#1499](https://github.com/antirez/ds4/pull/1499) | open | not-applied | `ea88d9408d3e` | Deferred: live-only and single-resident-model constraints. |
+| [#1499](https://github.com/antirez/ds4/pull/1499) | open | merge-local | `ea88d9408d3e` | Opt-in single-session Mistral live checkpoints, step 0026.30. |
 
 The model-free server suite and supplementary KV fixture passed in the isolated
 macOS checkout; the fixture verifies that a rejected longer rendered candidate
@@ -52,12 +52,28 @@ Current open heads [#1534](https://github.com/antirez/ds4/pull/1534)
 is `f1e905f27a5b3e0bdd5e84642e9d4e2a32c10350`.
 
 [#1531](https://github.com/antirez/ds4/pull/1531) is open at
-`01b7cb085024`. It batches the final Mistral vocabulary projection and is
-stacked on #1505. The author reports a faster all-layer batch path in #1533,
-so this is deferred pending comparison with Edge's existing native session
-batch and the newer proposal. [#1530](https://github.com/antirez/ds4/pull/1530)
+`01b7cb085024` and remains not-applied. Its final Mistral vocabulary projection
+batch is stacked on #1505, but Edge dispatches Mistral sessions directly to
+`ds4_sessions_eval_mistral_batch`, whose `m5_graph_batch` already batches the
+output projection. Cherry-picking #1531's generic batch branch would add
+unreachable code. [#1530](https://github.com/antirez/ds4/pull/1530)
 is a broader lazy model lifecycle change and is outside the resident-server
 performance/cache import.
+
+## 1 January 2027 — Mistral live checkpoint PR #1499
+
+Main `18495dccf94a`, #1499 `ea88d9408d3e`, and #1531 `01b7cb085024`
+were rechecked against remote refs. The #1499 net patch is step 0026.30,
+adapted to Edge's absolute prefill chunk boundaries, SSD paired prefill, and
+fixed Q8 width handling. The feature remains opt-in and requires a single
+resident Metal Mistral session without disk KV, batching or distributed mode.
+The model-backed `--mistral5-live-checkpoints` test passed on Apple M5 Max,
+Nano 95B Q8_0/MXFP4: first and latest saved prefixes and edited prompt logits
+matched cold prefill exactly. The root Edge binary repeated that pass after
+promotion. The pinned 114-step replay matched source tree
+`e7e67cfc142c`, the clean macOS CI gate passed, a full default build passed,
+and `maintain.py --offline` matched Edge history and passed its server and
+Qwen memory checks. This is correctness evidence, not a speed result.
 
 ## 1 January 2027 — upstream refresh
 

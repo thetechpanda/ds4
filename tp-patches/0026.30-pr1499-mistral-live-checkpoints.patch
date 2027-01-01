@@ -1,0 +1,424 @@
+diff --git a/docs/SERVER.md b/docs/SERVER.md
+index 0592973b..17d5c93e 100644
+--- a/docs/SERVER.md
++++ b/docs/SERVER.md
+@@ -288,6 +288,13 @@ Changing an image or dropping it from the retained history limits reuse to
+ checkpoints before that change. Existing text-only checkpoints still work.
+ Keep the same model and vision projector when reusing an image cache.
+ 
++For Mistral 5 on Metal, `--mistral5-live-checkpoints` lets edited OpenAI
++Chat and Completions prompts reuse the first or last full prefill chunk.
++The server keeps both points in memory while their token prefixes remain
++live. Flash uses about 64 MiB per point. The option is off by default.
++It requires one resident session without disk KV, SSD streaming, batching
++or distributed inference. Image requests cannot reuse these checkpoints.
++
+ TP cache loading rebuilds the saved token prefix on both ranks. It is not an
+ instantaneous restoration of both GPUs. Pipeline loading redistributes the
+ saved layer state over its route. TP and pipeline sessions support text-only
+diff --git a/ds4.c b/ds4.c
+index c6da94f2..306102fb 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -65770,6 +65770,11 @@ static void mistral5_ref_snap_save(mistral5_ref_state *st);
+ static void mistral5_ref_snap_restore(mistral5_ref_state *st);
+ 
+ #ifdef DS4_HAS_MISTRAL5_GPU
++typedef struct {
++    uint32_t pos;
++    uint8_t *data;
++} m5_prompt_checkpoint;
++
+ typedef struct {
+     uint32_t ctx_cap;
+     uint32_t cap_tokens;
+@@ -65778,6 +65783,9 @@ typedef struct {
+     bool cache_f16;
+     uint32_t kv_rows;  /* Allocated attention rows, bounded by ctx_cap. */
+     uint32_t mtp_kv_rows;  /* Predictor attention has a separate cursor. */
++    bool keep_prompt;
++    uint32_t aligned_end;
++    m5_prompt_checkpoint first_chunk, last_chunk;
+     /* Persistent per-block caches */
+     ds4_gpu_tensor *kv_k[DS4_MAX_LAYER];
+     ds4_gpu_tensor *kv_v[DS4_MAX_LAYER];
+@@ -68854,6 +68862,12 @@ static int qwen4_session_load_payload(ds4_session *s, FILE *fp, const uint32_t *
+ 
+ #define DS4_MISTRAL5_PAYLOAD_TAG 0x4d355331u /* "M5S1" */
+ 
++#ifdef DS4_HAS_MISTRAL5_GPU
++static void m5_forget_prompt(ds4_m5_gpu_graph *g) {
++    g->aligned_end = g->first_chunk.pos = g->last_chunk.pos = 0;
++}
++#endif
++
+ static uint64_t mistral5_payload_tensor_bytes(uint32_t rows) {
+     const uint64_t kv_dim = (uint64_t)DS4_N_HEAD_KV * DS4_N_HEAD_DIM;
+     const uint64_t qk_dim = (uint64_t)g_ds4_m5.gdp_qk_head * g_ds4_m5.gdp_qk_head_dim;
+@@ -69101,6 +69115,7 @@ static int mistral5_session_load_payload(ds4_session *s, FILE *fp, const uint32_
+     }
+     uint8_t *buf = gpu_ok ? xmalloc(DS4_SESSION_IO_CHUNK) : NULL;
+     ds4_m5_gpu_graph *g = &s->m5_graph;
++    m5_forget_prompt(g);
+ #endif
+     mistral5_ref_state *st = &s->m5_state;
+     const uint64_t qk_dim = (uint64_t)g_ds4_m5.gdp_qk_head * g_ds4_m5.gdp_qk_head_dim;
+@@ -76107,6 +76122,8 @@ static bool m5_mixer_input(ds4_m5_gpu_graph *g, const ds4_model *m,
+ 
+ static void m5_graph_free(ds4_m5_gpu_graph *g) {
+     if (!g) return;
++    free(g->first_chunk.data);
++    free(g->last_chunk.data);
+     ds4_gpu_decode_graphs_invalidate();
+     if (g->ssd_streaming && getenv("DS4_M5_PROFILE")) {
+         fprintf(stderr, "ds4: m5 ssd profile: hits=%llu misses=%llu (hit_rate=%.1f%%) wait_ms=%.1f io_ms=%.1f "
+@@ -76864,6 +76881,7 @@ static bool m5_ssd_prepare_layer_from_host(ds4_m5_gpu_graph *g, const ds4_layer_
+ 
+ static void m5_graph_reset(ds4_m5_gpu_graph *g) {
+     if (!g) return;
++    m5_forget_prompt(g);
+     const uint64_t qk_dim = (uint64_t)g_ds4_m5.gdp_qk_head * g_ds4_m5.gdp_qk_head_dim;
+     const uint64_t v_dim = (uint64_t)g_ds4_m5.gdp_v_head * g_ds4_m5.gdp_v_head_dim;
+     const uint64_t nh = g_ds4_m5.gdp_num_householder;
+@@ -87186,6 +87204,10 @@ int ds4_session_sync(ds4_session *s, const ds4_tokens *prompt, char *err, size_t
+     int rc = s && s->engine && s->engine->tp.active && prompt && prompt->len > 0 ?
+         ds4_session_sync_lockstep(s, prompt, err, errlen) :
+         ds4_session_sync_internal(s, prompt, err, errlen);
++#ifdef DS4_HAS_MISTRAL5_GPU
++    if (s && s->m5_graph.keep_prompt && (rc || s->sync_image_count))
++        m5_forget_prompt(&s->m5_graph);
++#endif
+ #ifndef DS4_NO_GPU
+     if (rc == 0) glm_debug_dump_prefill_logits(s->logits);
+     if (rc == 0) {
+@@ -87351,6 +87373,83 @@ int ds4_session_sync_multimodal(
+     return rc;
+ }
+ 
++bool ds4_session_enable_mistral5_checkpoints(ds4_session *s) {
++#ifdef DS4_HAS_MISTRAL5_GPU
++    if (!s || !s->m5_graph_ready || s->engine->backend != DS4_BACKEND_METAL ||
++        s->engine->tp.active || s->distributed || s->m5_graph.ssd_streaming) return false;
++    s->m5_graph.keep_prompt = true;
++    return true;
++#else
++    (void)s;
++    return false;
++#endif
++}
++
++int ds4_session_mistral5_checkpoint(const ds4_session *s, int common) {
++#ifdef DS4_HAS_MISTRAL5_GPU
++    if (!s || !s->m5_graph.keep_prompt || !s->checkpoint_valid || common <= 0 ||
++        ds4_session_has_vision_state(s)) return 0;
++    const ds4_m5_gpu_graph *g = &s->m5_graph;
++    if (g->pos != (uint32_t)s->checkpoint.len) return 0;
++    if (g->last_chunk.pos && g->last_chunk.pos <= (uint32_t)common) return (int)g->last_chunk.pos;
++    if (g->first_chunk.pos <= (uint32_t)common) return (int)g->first_chunk.pos;
++#else
++    (void)s; (void)common;
++#endif
++    return 0;
++}
++
++#ifdef DS4_HAS_MISTRAL5_GPU
++/* KV and index rows stay in place. Resolve recurrent buffers again after
++ * verification, which can swap the live and saved tensors. */
++static size_t m5_prompt_state(ds4_session *s, uint8_t *data, bool restore) {
++    ds4_m5_gpu_graph *g = &s->m5_graph;
++    size_t off = (size_t)DS4_N_VOCAB * sizeof(float);
++    if (data) {
++        if (restore) memcpy(s->logits, data, off);
++        else memcpy(data, s->logits, off);
++    }
++    if (g->mtp_h) {
++        size_t bytes = (size_t)DS4_N_EMBD * sizeof(float);
++        if (data && !(restore ? ds4_gpu_tensor_write(g->mtp_h, 0, data + off, bytes) :
++                               ds4_gpu_tensor_read(g->mtp_h, 0, data + off, bytes))) return 0;
++        off += bytes;
++    }
++    for (uint32_t i = 0; i < g_ds4_m5.n_blocks; i++) {
++        if (!ds4_m5_is_gdp(i)) continue;
++        ds4_gpu_tensor *state[] = {g->gdp_state[i], g->gdp_q_hist[i], g->gdp_k_hist[i], g->gdp_v_hist[i]};
++        for (size_t j = 0; j < sizeof(state) / sizeof(state[0]); j++) {
++            size_t bytes = ds4_gpu_tensor_bytes(state[j]);
++            if (data && !(restore ? ds4_gpu_tensor_write(state[j], 0, data + off, bytes) :
++                                   ds4_gpu_tensor_read(state[j], 0, data + off, bytes))) return 0;
++            off += bytes;
++        }
++    }
++    return off;
++}
++
++static void m5_save_prompt(ds4_session *s) {
++    ds4_m5_gpu_graph *g = &s->m5_graph;
++    m5_prompt_checkpoint *cp = g->pos == g->cap_tokens ? &g->first_chunk : &g->last_chunk;
++    if (!cp->data) cp->data = malloc(m5_prompt_state(s, NULL, false));
++    cp->pos = cp->data && m5_prompt_state(s, cp->data, false) ? g->pos : 0;
++}
++
++static bool m5_restore_prompt(ds4_session *s, int pos) {
++    ds4_m5_gpu_graph *g = &s->m5_graph;
++    if (pos <= 0 || ds4_session_mistral5_checkpoint(s, pos) != pos) return false;
++    m5_prompt_checkpoint *cp = (uint32_t)pos == g->first_chunk.pos ? &g->first_chunk : &g->last_chunk;
++    if (!m5_prompt_state(s, cp->data, true)) return false;
++    if (g->last_chunk.pos > cp->pos) g->last_chunk.pos = 0;
++    g->aligned_end = g->pos = cp->pos;
++    g->mtp_pos = 0;
++    g->mtp_h_rows = g->mtp_h ? 1u : 0u;
++    s->m5_rewind_end = 0;
++    s->m5_argmax_valid = false;
++    return true;
++}
++#endif
++
+ static int ds4_session_sync_internal(ds4_session *s, const ds4_tokens *prompt, char *err, size_t errlen) {
+     ds4_session_dspark_rollback_invalidate(s);
+     if (!s || !prompt) {
+@@ -87673,7 +87772,12 @@ static int ds4_session_sync_internal(ds4_session *s, const ds4_tokens *prompt, c
+             }
+             const bool last = (i + (int)step == prompt->len);
+             const bool checkpoint = !s->sync_image_count && (s->progress || s->cancel);
+-            const bool head = last || checkpoint;
++            ds4_m5_gpu_graph *g = &s->m5_graph;
++            /* Snapshots require the same absolute full-chunk frontiers as a cold prefill. */
++            const bool aligned = g->keep_prompt && !s->sync_image_count &&
++                                 g->aligned_end == (uint32_t)i && step == cap;
++            const bool save = aligned && (i == 0 || rem - step < cap);
++            const bool head = last || checkpoint || save;
+             s->m5_argmax_valid = false;
+ #ifdef __APPLE__
+             if (!e->tp.active && !e->ssd_streaming && !s->sync_image_count &&
+@@ -87696,6 +87800,8 @@ static int ds4_session_sync_internal(ds4_session *s, const ds4_tokens *prompt, c
+             for (uint32_t j = 0; j < step; j++) token_vec_push(&s->checkpoint, prompt->v[i + (int)j]);
+             i += (int)step;
+             s->checkpoint_valid = head && !s->sync_image_count;
++            if (aligned) g->aligned_end = g->pos;
++            if (save) m5_save_prompt(s);
+             if (s->progress) s->progress(s->progress_ud, "prefill_chunk", i, prompt->len);
+         }
+         s->m5_graph.vis_spans = NULL;
+@@ -99114,6 +99220,12 @@ void ds4_session_rewind(ds4_session *s, int pos) {
+     }
+     bool state_ok = false;
+ #ifndef DS4_NO_GPU
++#ifdef DS4_HAS_MISTRAL5_GPU
++    if (s->m5_graph.keep_prompt) {
++        state_ok = m5_restore_prompt(s, pos);
++        if (!state_ok) m5_forget_prompt(&s->m5_graph);
++    }
++#endif
+ #ifdef DS4_HAS_QWEN4_GPU
+     if (s->checkpoint_valid && ds4_session_is_qwen4(s)) {
+         /* a verify snapshot can restore the verified block's start (the
+diff --git a/ds4.h b/ds4.h
+index 5ceb3674..6fe56c49 100644
+--- a/ds4.h
++++ b/ds4.h
+@@ -713,6 +713,10 @@ void ds4_session_invalidate(ds4_session *s);
+  * means the caller must use ordinary rewind/sync before continuing; a failed
+  * restore may have invalidated the checkpoint. */
+ bool ds4_session_rewind_speculative(ds4_session *s, int pos);
++/* Resident Metal only. Keep the first and latest complete text prefill chunks.
++ * Pass the common token count to the query and rewind to its nonzero result. */
++bool ds4_session_enable_mistral5_checkpoints(ds4_session *s);
++int ds4_session_mistral5_checkpoint(const ds4_session *s, int common);
+ /* Keep the token prefix, restoring recurrent state where possible. This may
+  * copy GPU state and replay a bounded speculative suffix on both TP ranks.
+  * Otherwise the checkpoint becomes invalid: sync the retained prefix before eval.
+diff --git a/ds4_help.c b/ds4_help.c
+index f3efb620..7b7de562 100644
+--- a/ds4_help.c
++++ b/ds4_help.c
+@@ -390,7 +390,8 @@ static void print_server_thinking(FILE *fp, const help_colors *c) {
+ }
+ 
+ static void print_kv_cache(FILE *fp, const help_colors *c) {
+-    title(fp, c, "Disk KV Cache");
++    title(fp, c, "KV Cache");
++    opt(fp, c, "--mistral5-live-checkpoints", "Reuse edited text prompts in one resident Metal session without disk KV. Up to 128 MiB extra on Flash.");
+     opt(fp, c, "--kv-disk-dir DIR", "Enable disk KV checkpoints in DIR.");
+     opt(fp, c, "--kv-disk-space-mb N", "Disk budget. Default when enabled: 4096");
+     opt(fp, c, "--kv-cache-min-tokens N", "Do not save/load checkpoints shorter than N. Default: 512");
+diff --git a/ds4_server.c b/ds4_server.c
+index de698610..f2caaf50 100644
+--- a/ds4_server.c
++++ b/ds4_server.c
+@@ -13612,6 +13612,13 @@ static slot_reuse slot_probe_live_locked(server *s, server_slot *slot,
+         }
+     }
+ 
++    if (!req->image_count && req->api == API_OPENAI) {
++        const int pos = ds4_session_mistral5_checkpoint(slot->session, common);
++        if (pos > 0) {
++            pr.kind = REUSE_MEMORY_REWIND;
++            pr.reuse_tokens = pos;
++        }
++    }
+     return pr;
+ }
+ 
+@@ -16730,11 +16737,15 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+             cache_source = "memory-rewind";
+             cache_diag.rewind_to = reuse.reuse_tokens;
+             server_log(DS4_LOG_KVCACHE,
++                       ds4_engine_is_mistral5(s->engine) ?
++                       "ds4-server: rewound Mistral 5 live prefix from %d to %d" :
+                        "ds4-server: rewound GLM live prefix from %d to %d; final prompt token will be reevaluated",
+                        old_pos, reuse.reuse_tokens);
+         } else {
+             cached = 0;
+             server_log(DS4_LOG_KVCACHE,
++                       ds4_engine_is_mistral5(s->engine) ?
++                       "ds4-server: Mistral 5 live prefix rewind from %d to %d requires rebuild" :
+                        "ds4-server: GLM live prefix rewind from %d to %d requires rebuild",
+                        old_pos, reuse.reuse_tokens);
+         }
+@@ -19479,6 +19490,7 @@ typedef struct {
+     const char *trace_path;
+     const char *kv_disk_dir;
+     uint64_t kv_disk_space_mb;
++    bool mistral5_live_checkpoints;
+     kv_cache_options kv_cache;
+     bool kv_cache_reject_different_quant;
+     bool disable_exact_dsml_tool_replay;
+@@ -19760,6 +19772,8 @@ static server_config parse_options(int argc, char **argv) {
+         } else if (!strcmp(arg, "--mixed-prefill-quantum")) {
+             c.mixed_prefill_quantum =
+                 parse_int_arg(need_arg(&i, argc, argv, arg), arg);
++        } else if (!strcmp(arg, "--mistral5-live-checkpoints")) {
++            c.mistral5_live_checkpoints = true;
+         } else if (!strcmp(arg, "--kv-disk-dir")) {
+             c.kv_disk_dir = need_arg(&i, argc, argv, arg);
+         } else if (!strcmp(arg, "--kv-disk-space-mb")) {
+@@ -19910,6 +19924,14 @@ static server_config parse_options(int argc, char **argv) {
+         server_log(DS4_LOG_DEFAULT, "ds4-server: %s", tp_err);
+         exit(2);
+     }
++    if (c.mistral5_live_checkpoints &&
++        (c.kv_disk_dir || c.batched_sessions || c.engine.ssd_streaming ||
++         c.engine.backend != DS4_BACKEND_METAL || c.engine.tp.role != DS4_TP_NONE ||
++         c.engine.distributed.role != DS4_DISTRIBUTED_NONE)) {
++        server_log(DS4_LOG_DEFAULT,
++                   "ds4-server: --mistral5-live-checkpoints requires one resident Metal session without disk KV or distributed inference");
++        exit(2);
++    }
+     if (c.engine.tp.role == DS4_TP_WORKER) {
+         server_log(DS4_LOG_DEFAULT,
+                    "ds4-server: --role worker is a serving mode; start tensor-parallel workers with ./ds4");
+@@ -20213,6 +20235,11 @@ int main(int argc, char **argv) {
+         }
+     }
+ 
++    if (cfg.mistral5_live_checkpoints && !ds4_session_enable_mistral5_checkpoints(s.slots[0].session)) {
++        server_log(DS4_LOG_DEFAULT, "ds4-server: --mistral5-live-checkpoints requires a resident Mistral 5 Metal model");
++        server_close_resources(&s);
++        return 1;
++    }
+     if (cfg.kv_disk_dir) {
+         kv_cache_open(&s.kv, cfg.kv_disk_dir, cfg.kv_disk_space_mb,
+                       cfg.kv_cache_reject_different_quant, cfg.kv_cache);
+diff --git a/tests/ds4_test.c b/tests/ds4_test.c
+index 5fd9edd0..98fb3805 100644
+--- a/tests/ds4_test.c
++++ b/tests/ds4_test.c
+@@ -179,6 +179,69 @@ static void test_prompt_prefix_qwen_turn_close(void) {
+     ds4_tokens_free(&tokens);
+ }
+ 
++static void test_mistral5_live_checkpoints(void) {
++    if (test_model_backend() != DS4_BACKEND_METAL) return;
++    ds4_engine_options opt = {
++        .model_path = test_model_path(), .backend = DS4_BACKEND_METAL,
++        .prefill_chunk = 32, .glm_mtp = test_env_bool("DS4_TEST_GLM_MTP"),
++    };
++    ds4_engine *e = NULL;
++    TEST_ASSERT(ds4_engine_open(&e, &opt) == 0);
++    if (!e) return;
++    if (!ds4_engine_is_mistral5(e)) {
++        puts("mistral5-live-checkpoints: Mistral 5 model required, skipped");
++        ds4_engine_close(e);
++        return;
++    }
++    ds4_session *live = NULL, *cold = NULL;
++    char err[192] = {0};
++    ds4_tokens p = {0};
++    ds4_chat_begin(e, &p);
++    while (p.len < 100) ds4_tokenize_text(e, " red green blue", &p);
++    p.len = 100;
++    TEST_ASSERT(ds4_session_create(&live, e, 256) == 0);
++    TEST_ASSERT(ds4_session_create(&cold, e, 256) == 0);
++    if (!live || !cold) goto done;
++    TEST_ASSERT(ds4_session_enable_mistral5_checkpoints(live));
++    TEST_ASSERT(ds4_session_sync(live, &p, err, sizeof(err)) == 0);
++    TEST_ASSERT(ds4_session_mistral5_checkpoint(live, 31) == 0);
++    TEST_ASSERT(ds4_session_mistral5_checkpoint(live, 95) == 32);
++    TEST_ASSERT(ds4_session_mistral5_checkpoint(live, 96) == 96);
++
++    const int vocab = ds4_engine_vocab_size(e);
++    float *got = xmalloc((size_t)vocab * sizeof(float));
++    float *want = xmalloc((size_t)vocab * sizeof(float));
++    for (int pos = 96; pos >= 32; pos -= 64) {
++        ds4_session_rewind(live, pos);
++        TEST_ASSERT(ds4_session_checkpoint_valid(live) && ds4_session_pos(live) == pos);
++        TEST_ASSERT(ds4_session_mistral5_checkpoint(live, 100) == pos);
++        ds4_tokens prefix = p;
++        prefix.len = pos;
++        ds4_session_invalidate(cold);
++        TEST_ASSERT(ds4_session_sync(cold, &prefix, err, sizeof(err)) == 0);
++        TEST_ASSERT(ds4_session_mistral5_checkpoint(cold, pos) == 0);
++        TEST_ASSERT(ds4_session_copy_logits(live, got, vocab) == vocab);
++        TEST_ASSERT(ds4_session_copy_logits(cold, want, vocab) == vocab);
++        TEST_ASSERT(!memcmp(got, want, (size_t)vocab * sizeof(float)));
++        p.v[pos] = p.v[0];
++        TEST_ASSERT(ds4_session_sync(live, &p, err, sizeof(err)) == 0);
++        ds4_session_invalidate(cold);
++        TEST_ASSERT(ds4_session_sync(cold, &p, err, sizeof(err)) == 0);
++        TEST_ASSERT(ds4_session_copy_logits(live, got, vocab) == vocab);
++        TEST_ASSERT(ds4_session_copy_logits(cold, want, vocab) == vocab);
++        TEST_ASSERT(!memcmp(got, want, (size_t)vocab * sizeof(float)));
++    }
++    free(got);
++    free(want);
++    ds4_session_invalidate(live);
++    TEST_ASSERT(ds4_session_mistral5_checkpoint(live, 100) == 0);
++done:
++    ds4_tokens_free(&p);
++    ds4_session_free(live);
++    ds4_session_free(cold);
++    ds4_engine_close(e);
++}
++
+ /* Qwen3.8 rewind: one token back restores the verify snapshot, anything else
+  * resets the recurrent state and replays the kept tokens on the next eval;
+  * both must land on the logits a fresh session produces for the same tokens. */
+@@ -8708,11 +8771,14 @@ typedef struct {
+ } ds4_test_entry;
+ 
+ static const ds4_test_entry test_entries[] = {
++    /* Server fixtures need the default model shape before an engine selects another family. */
++    {"--server", "server", "server parser/rendering/cache unit tests", test_server_unit_group},
+ #ifndef DS4_NO_GPU
+     {"--qwen4-prefill-checkpoints", "qwen4-prefill-checkpoints", "Qwen chunk checkpoints restore matching logits and state", test_qwen_prefill_checkpoints},
+     {"--qwen4-restore-reuse", "qwen4-restore-reuse", "Qwen restore discards old verifier state and rejects truncated payloads", test_qwen_restore_reused_session},
+     {"--session-snapshot", "session-snapshot", "session snapshot and recurrent-state round trip", test_session_snapshot_roundtrip},
+     {"--session-rewind", "session-rewind", "Qwen3.8 rewind by snapshot restore and by replay", test_session_rewind_replay},
++    {"--mistral5-live-checkpoints", "mistral5-live-checkpoints", "compare edited Mistral 5 prompts with cold Metal prefill", test_mistral5_live_checkpoints},
+     {"--prompt-prefix-qwen", "prompt-prefix-qwen", "Qwen prefix import closes each turn once", test_prompt_prefix_qwen_turn_close},
+     {"--session-rewind-resample", "session-rewind-resample", "exact-sampling tool-boundary resample rewind restores the block-start state", test_session_rewind_resample_boundary},
+     {"--long-context", "long-context", "long-context story fact-recall regression", test_long_story_fact_recall},
+diff --git a/tests/test_qwen_tool_disk_key.c b/tests/test_qwen_tool_disk_key.c
+index ede9f0ed..7a760e2c 100644
+--- a/tests/test_qwen_tool_disk_key.c
++++ b/tests/test_qwen_tool_disk_key.c
+@@ -121,6 +121,10 @@ const ds4_tokens *ds4_session_tokens(ds4_session *s) { return &s->tokens; }
+ int ds4_session_pos(ds4_session *s) { return s->tokens.len; }
+ int ds4_session_ctx(ds4_session *s) { (void)s; return 8192; }
+ bool ds4_session_checkpoint_valid(const ds4_session *s) { return s->tokens.len > 0; }
++int ds4_session_mistral5_checkpoint(const ds4_session *s, int common) {
++    (void)s; (void)common;
++    return 0; /* This fixture has no Mistral graph. */
++}
+ bool ds4_session_has_vision_state(const ds4_session *s) { (void)s; return false; }
+ bool ds4_session_vision_prefix_matches(const ds4_session *s,
+                                       const ds4_vision_span *images, size_t n) {

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "base": "18495dccf94a1f15c5e3442437dcfc01f1649859",
-  "target_tree": "f1e905f27a5b3e0bdd5e84642e9d4e2a32c10350",
+  "target_tree": "e7e67cfc142c2e4c9a8657ec5e492649b73abb57",
   "steps": [
     {
       "kind": "local",
@@ -3106,6 +3106,25 @@
       ],
       "scope": "Skip JSON strings without allocating and copy safe runs in bulk; exact upstream head applied cleanly to current Edge",
       "rebased_commit": "1c94da7277f6fb79e3212ae174a6a481602f190e"
+    },
+    {
+      "kind": "local",
+      "role": "feature",
+      "reason": "Keep Mistral 5 live prefill checkpoints for edited prompts",
+      "file": "0026.30-pr1499-mistral-live-checkpoints.patch",
+      "sha256": "199aa0762787fbe10fc2e70ef3422bb49367cb7b0e50d9184bff1c52c1be8fb2",
+      "tree": "e7e67cfc142c2e4c9a8657ec5e492649b73abb57",
+      "pr": 1499,
+      "head_at_audit": "ea88d9408d3e4cbfde1b774c953f527adf458fcf",
+      "source_commits": [
+        "1b99da634f53c9f597550cb3e673ba7e5f55006f",
+        "e4cdda33009297a327c82c8646872ff520f3e5a6",
+        "2075deeaceacec0e609247a2859416f8c7c72383",
+        "3e2e8d2058eb6bcc0688985c0fe6bdb5e0b91052",
+        "ea88d9408d3e4cbfde1b774c953f527adf458fcf"
+      ],
+      "scope": "Opt-in resident Mistral 5 first/last prefill checkpoints; adapted to existing absolute-boundary and fixed-Q8 prefill paths",
+      "rebased_commit": "bb4a84ceee0ac97ab83734a95efaf486c01a5d8f"
     }
   ],
   "tracked_heads": {
@@ -3189,7 +3208,9 @@
     "814": "a80811efd64a138d7b62a30b99517ca93ddfd376",
     "1373": "a6afd26d689f7c6a6b1ce44307eef97ade09e0cb",
     "1534": "bb1b99fd615ad75e77d9637343b55ba87c28512a",
-    "1522": "9dc323490fc1eff963994c6353056b1f03cd8e36"
+    "1522": "9dc323490fc1eff963994c6353056b1f03cd8e36",
+    "1499": "ea88d9408d3e4cbfde1b774c953f527adf458fcf",
+    "1531": "01b7cb0850249c601d493126d2d29bde2dadceca"
   },
   "local_fixes": [
     {
@@ -4144,6 +4165,21 @@
       "observed_head": "9dc323490fc1eff963994c6353056b1f03cd8e36",
       "step": "0026.29-pr1522-json-skip-allocations.patch",
       "head_review": "Skip JSON strings without allocating and copy safe runs in bulk; exact upstream head applied cleanly to current Edge"
+    },
+    "1499": {
+      "github_state": "open",
+      "integration": "merge-local",
+      "historical_source_head": "ea88d9408d3e4cbfde1b774c953f527adf458fcf",
+      "observed_head": "ea88d9408d3e4cbfde1b774c953f527adf458fcf",
+      "step": "0026.30-pr1499-mistral-live-checkpoints.patch",
+      "head_review": "Opt-in Mistral live checkpoints; resolved prefill conflict with Edge absolute chunk boundaries and fixed-Q8 path"
+    },
+    "1531": {
+      "github_state": "open",
+      "integration": "not-applied",
+      "historical_source_head": "01b7cb0850249c601d493126d2d29bde2dadceca",
+      "observed_head": "01b7cb0850249c601d493126d2d29bde2dadceca",
+      "head_review": "Head-only output projection batch is redundant on Edge: Mistral dispatch uses existing all-layer native batch including output head"
     }
   }
 }
