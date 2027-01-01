@@ -1,0 +1,70 @@
+diff --git a/ds4.c b/ds4.c
+index d7a48d6807cba2c289570983a9538d1fcbe22270..c6da94f2948833dc569feeaf9cb1f04cf736bbe8 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -68878,6 +68878,15 @@ static uint64_t mistral5_payload_tensor_bytes(uint32_t rows) {
+     return total;
+ }
+ 
++uint64_t ds4_engine_checkpoint_fixed_overhead_bytes(ds4_engine *engine) {
++    if (!engine || !ds4_model_is_mistral5()) return 0;
++    /* The zero-row payload contains logits and recurrent GDP state; attention
++     * rows vary with checkpoint length and remain in the scoring denominator. */
++    return (uint64_t)DS4_SESSION_PAYLOAD_U32_FIELDS * sizeof(uint32_t) +
++           (uint64_t)DS4_N_VOCAB * sizeof(float) +
++           mistral5_payload_tensor_bytes(0);
++}
++
+ /* Greedy decode keeps only the winning token on the host. Its logits remain
+  * on the GPU: row 0 after a single token or rejection, row 1 after acceptance. */
+ static bool m5_ensure_logits(ds4_session *s) {
+diff --git a/ds4.h b/ds4.h
+index 895217245733dfc661c2e9f82bc254d7585d4443..5ceb36744ff6f208dc9bb8d456f61ed28ded25f3 100644
+--- a/ds4.h
++++ b/ds4.h
+@@ -339,6 +339,7 @@ bool ds4_engine_is_glm_dsa(ds4_engine *e);
+ bool ds4_engine_is_glm53(ds4_engine *e);
+ bool ds4_engine_is_qwen4(ds4_engine *e);
+ bool ds4_engine_is_qwen4_35b(ds4_engine *e);
++uint64_t ds4_engine_checkpoint_fixed_overhead_bytes(ds4_engine *engine);
+ bool ds4_engine_is_mistral5(ds4_engine *e);
+ const char *ds4_engine_mistral5_model_id(ds4_engine *e);
+ /* Qwen3.8 reasoning-effort system instruction for a think mode (NULL when none) */
+diff --git a/ds4_kvstore.c b/ds4_kvstore.c
+index 75fea5bb2da8df0c93d9a308cb304acd48de25ea..4f3025410cd5e409e2b3801519ae90483cd25f0d 100644
+--- a/ds4_kvstore.c
++++ b/ds4_kvstore.c
+@@ -567,6 +567,9 @@ static double kv_cache_eviction_score(const ds4_kvstore *kc,
+                                      const ds4_tokens *live, uint64_t now,
+                                      const ds4_kvstore_eviction_context *incoming) {
+     double score = ds4_kvstore_entry_eviction_score(e, live, now, incoming);
++    if (kc->fixed_overhead_bytes && e->file_size > kc->fixed_overhead_bytes)
++        score *= (double)e->file_size /
++                 (double)(e->file_size - kc->fixed_overhead_bytes);
+     if (kv_cache_recent_prefix_waypoint(kc, e, incoming)) {
+         /* The base score discounts superseded continued checkpoints. Undo
+          * that discount for the nearest four, then favor their recency. */
+diff --git a/ds4_kvstore.h b/ds4_kvstore.h
+index a9c7a0ece498d78f4d1406447f9299c380a9f941..b7add799fda663bca70bb3b3e32dfc11beec312d 100644
+--- a/ds4_kvstore.h
++++ b/ds4_kvstore.h
+@@ -86,6 +86,7 @@ typedef struct {
+     bool enabled;
+     char *dir;
+     uint64_t budget_bytes;
++    uint64_t fixed_overhead_bytes;
+     bool reject_different_quant;
+     ds4_kvstore_options opt;
+     int continued_last_store_tokens;
+diff --git a/ds4_server.c b/ds4_server.c
+index 15da788d41489533f4ff7ddca9cd28cc5994550f..4717675a3a1cd59ebc058f34d3efb6e6cab54d06 100644
+--- a/ds4_server.c
++++ b/ds4_server.c
+@@ -20214,6 +20214,7 @@ int main(int argc, char **argv) {
+     if (cfg.kv_disk_dir) {
+         kv_cache_open(&s.kv, cfg.kv_disk_dir, cfg.kv_disk_space_mb,
+                       cfg.kv_cache_reject_different_quant, cfg.kv_cache);
++        s.kv.fixed_overhead_bytes = ds4_engine_checkpoint_fixed_overhead_bytes(engine);
+     }
+     if (s.disable_exact_dsml_tool_replay) {
+         server_log(DS4_LOG_DEFAULT,

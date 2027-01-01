@@ -1,7 +1,7 @@
 {
   "version": 1,
   "base": "18495dccf94a1f15c5e3442437dcfc01f1649859",
-  "target_tree": "00aab2eb829d9e0ff0aa7f7e98f57f55be6cb278",
+  "target_tree": "a820aeb78fc8759be5bfe11ab39b408a3eb78391",
   "steps": [
     {
       "kind": "local",
@@ -3016,6 +3016,51 @@
       ],
       "scope": "Cold-prefix and final synchronization paths preserve valid checkpoints on interruption. Model-free disk retention regression passes; live Mistral cancellation pending.",
       "rebased_commit": "3894c848330451ff888613a79d0828bc0b13f941"
+    },
+    {
+      "kind": "local",
+      "role": "feature",
+      "reason": "Age unused checkpoint value with the existing hit half-life",
+      "file": "0026.24-pr986-age-unused-checkpoints.patch",
+      "sha256": "32cfe92bc00832d3ca39fd624b3e35e49e40e906c9e14e63c3132991d2f36af5",
+      "tree": "65bde42f9d9ac87d66adac52aa15da41531c3c73",
+      "pr": 986,
+      "head_at_audit": "ba4b40eeac9ab1e6274b977317e561fdc8b041a4",
+      "source_commits": [
+        "ba4b40eeac9ab1e6274b977317e561fdc8b041a4"
+      ],
+      "scope": "Age unused checkpoint value with the existing hit half-life; model inference and benchmark validation pending",
+      "rebased_commit": "0afb91f2858fc142fe1e35bd5bd8c4815f887d9c"
+    },
+    {
+      "kind": "local",
+      "role": "feature",
+      "reason": "Account for the fixed recurrent state in Mistral checkpoint eviction density",
+      "file": "0026.25-pr711-mistral-fixed-overhead.patch",
+      "sha256": "01cab44aafa8c3e10e7b7ce2ce257eeb593229f340e0763bf66a77249830530c",
+      "tree": "7511d893a52446613952c1f18f7e3154d0013801",
+      "pr": 711,
+      "head_at_audit": "a2def2637af087e0fe3d7b8ee56147bf2547d602",
+      "source_commits": [
+        "a2def2637af087e0fe3d7b8ee56147bf2547d602"
+      ],
+      "scope": "Account for the fixed recurrent state in Mistral checkpoint eviction density; model inference and benchmark validation pending",
+      "rebased_commit": "92f90b37ee7ce6dc48ef1dd702e5d31cd82c0f6d"
+    },
+    {
+      "kind": "local",
+      "role": "feature",
+      "reason": "Prioritize cold checkpoints over live eviction dumps",
+      "file": "0026.26-pr814-cold-anchor-priority.patch",
+      "sha256": "e957c772dcdaba5a80df55e44ebb6bc6d15668a8ffeba1d3f0fbde742cbbcdaf",
+      "tree": "a820aeb78fc8759be5bfe11ab39b408a3eb78391",
+      "pr": 814,
+      "head_at_audit": "a80811efd64a138d7b62a30b99517ca93ddfd376",
+      "source_commits": [
+        "a80811efd64a138d7b62a30b99517ca93ddfd376"
+      ],
+      "scope": "Prioritize cold checkpoints over live eviction dumps; model inference and benchmark validation pending",
+      "rebased_commit": "d66bc8f5e89fa40a3b3bd5fa4bcab0a7dd81160f"
     }
   ],
   "tracked_heads": {
@@ -3093,7 +3138,10 @@
     "1437": "0b674f4d81de6cfc13d2ec7a86c395ce987db66a",
     "1431": "396d8fb2b9d84fe61fb66532d5a05c5dec96cb3b",
     "1281": "296a5123d45b7a17a34a2d9eadd6c9cfcf4c58a2",
-    "1410": "2aee0245c84c729040bfd58178c98bbd98804150"
+    "1410": "2aee0245c84c729040bfd58178c98bbd98804150",
+    "986": "ba4b40eeac9ab1e6274b977317e561fdc8b041a4",
+    "711": "a2def2637af087e0fe3d7b8ee56147bf2547d602",
+    "814": "a80811efd64a138d7b62a30b99517ca93ddfd376"
   },
   "local_fixes": [
     {
@@ -4000,6 +4048,30 @@
       "observed_head": "2aee0245c84c729040bfd58178c98bbd98804150",
       "step": "0026.23-pr1410-preserve-cancelled-checkpoints.patch",
       "head_review": "Cold-prefix and final synchronization paths preserve valid checkpoints on interruption. Model-free disk retention regression passes; live Mistral cancellation pending."
+    },
+    "986": {
+      "github_state": "open",
+      "integration": "merge-local",
+      "historical_source_head": "ba4b40eeac9ab1e6274b977317e561fdc8b041a4",
+      "observed_head": "ba4b40eeac9ab1e6274b977317e561fdc8b041a4",
+      "step": "0026.24-pr986-age-unused-checkpoints.patch",
+      "head_review": "Age unused checkpoint value with the existing hit half-life; adapted for the current Edge cache layout"
+    },
+    "711": {
+      "github_state": "open",
+      "integration": "merge-local",
+      "historical_source_head": "a2def2637af087e0fe3d7b8ee56147bf2547d602",
+      "observed_head": "a2def2637af087e0fe3d7b8ee56147bf2547d602",
+      "step": "0026.25-pr711-mistral-fixed-overhead.patch",
+      "head_review": "Account for the fixed recurrent state in Mistral checkpoint eviction density; adapted for the current Edge cache layout"
+    },
+    "814": {
+      "github_state": "open",
+      "integration": "merge-local",
+      "historical_source_head": "a80811efd64a138d7b62a30b99517ca93ddfd376",
+      "observed_head": "a80811efd64a138d7b62a30b99517ca93ddfd376",
+      "step": "0026.26-pr814-cold-anchor-priority.patch",
+      "head_review": "Prioritize cold checkpoints over live eviction dumps; adapted for the current Edge cache layout"
     }
   }
 }

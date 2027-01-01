@@ -1,0 +1,15 @@
+diff --git a/ds4_kvstore.c b/ds4_kvstore.c
+index 4f3025410cd5e409e2b3801519ae90483cd25f0d..44bf1b3621e3d4e5b53f5e4c1d79a3a4f4877dcc 100644
+--- a/ds4_kvstore.c
++++ b/ds4_kvstore.c
+@@ -617,9 +617,7 @@ static int kv_cache_best_text_prefix(const ds4_kvstore *kc,
+ }
+ 
+ static bool kv_cache_reason_is_anchor(uint8_t reason) {
+-    return reason == DS4_KVSTORE_REASON_COLD ||
+-           reason == DS4_KVSTORE_REASON_EVICT ||
+-           reason == DS4_KVSTORE_REASON_SHUTDOWN;
++    return reason == DS4_KVSTORE_REASON_COLD;
+ }
+ 
+ double ds4_kvstore_entry_eviction_score(

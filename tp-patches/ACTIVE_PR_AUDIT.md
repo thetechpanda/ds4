@@ -5,8 +5,8 @@
 Upstream `main` remains `18495dccf94a1f15c5e3442437dcfc01f1649859`.
 The first cache batch starts from Edge `57b0aa5447834747cdde6f6532e0e76d8ad97431`.
 The GitHub API confirmed all nine PRs below remain open; the three first-batch
-head pins agree with the live upstream refs. The new candidate retains the
-existing 105 steps and adds two individually labeled PR steps. The source tree
+head pins agree with the live upstream refs. The first candidate retained the
+existing 105 steps and added two individually labeled PR steps. The source tree
 is `00aab2eb829d9e0ff0aa7f7e98f57f55be6cb278`.
 
 | PR | GitHub | Candidate integration | Observed head | Scope |
@@ -31,6 +31,18 @@ Mistral throughput measurements. The next acceptance check is a matched Nano
 cache reuse and cancellation run with the 12-slot, 262K context, 32K continued
 checkpoint settings. No live model benchmark has been run for this candidate. Trial build and full 107-step maintained replay completed, matching all 75 tracked head pins and the source history. The replay-built server tests, Qwen memory fixture, supplementary KV fixture and default full build all passed.
 
+
+
+### Continued import while the server is active
+
+The isolated recipe now has 110 steps. PR #986 (`ba4b40eeac9a`), PR #711
+(`a2def2637af0`) and PR #814 (`a80811efd64a`) each have an individual step.
+#711 uses the zero-row Mistral payload to account for fixed logits and GDP
+state. This Mistral adaptation has not been compiled or benchmarked. The
+110-step patch application completed against the pinned main. No test was run
+for these later imports, at the user's request. PR #186 compression and #1373
+stale entry pruning remain pending. The running server remains on the earlier
+Edge binary.
 
 ## 1 January 2027 — upstream refresh
 
