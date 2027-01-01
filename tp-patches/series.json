@@ -1,7 +1,7 @@
 {
   "version": 1,
   "base": "18495dccf94a1f15c5e3442437dcfc01f1649859",
-  "target_tree": "a820aeb78fc8759be5bfe11ab39b408a3eb78391",
+  "target_tree": "0b6f998d86517757184ad3bed5db37e4c1ab554b",
   "steps": [
     {
       "kind": "local",
@@ -3061,6 +3061,21 @@
       ],
       "scope": "Prioritize cold checkpoints over live eviction dumps; model inference and benchmark validation pending",
       "rebased_commit": "d66bc8f5e89fa40a3b3bd5fa4bcab0a7dd81160f"
+    },
+    {
+      "kind": "local",
+      "role": "feature",
+      "reason": "Prune untouched EVICT checkpoints during cache refresh",
+      "file": "0026.27-pr1373-prune-stale-evicts.patch",
+      "sha256": "49163cdeab380cd01990e610e43d1a3fbe6ee059225430227a53b45d6a8c1cf8",
+      "tree": "0b6f998d86517757184ad3bed5db37e4c1ab554b",
+      "pr": 1373,
+      "head_at_audit": "a6afd26d689f7c6a6b1ce44307eef97ade09e0cb",
+      "source_commits": [
+        "a0268aec"
+      ],
+      "scope": "Adapt stale EVICT pruning to current shared cache refresh; opt-in age threshold",
+      "rebased_commit": "fe62e396145be66bfa1aa729df39ea69d328488a"
     }
   ],
   "tracked_heads": {
@@ -3141,7 +3156,8 @@
     "1410": "2aee0245c84c729040bfd58178c98bbd98804150",
     "986": "ba4b40eeac9ab1e6274b977317e561fdc8b041a4",
     "711": "a2def2637af087e0fe3d7b8ee56147bf2547d602",
-    "814": "a80811efd64a138d7b62a30b99517ca93ddfd376"
+    "814": "a80811efd64a138d7b62a30b99517ca93ddfd376",
+    "1373": "a6afd26d689f7c6a6b1ce44307eef97ade09e0cb"
   },
   "local_fixes": [
     {
@@ -4072,6 +4088,14 @@
       "observed_head": "a80811efd64a138d7b62a30b99517ca93ddfd376",
       "step": "0026.26-pr814-cold-anchor-priority.patch",
       "head_review": "Prioritize cold checkpoints over live eviction dumps; adapted for the current Edge cache layout"
+    },
+    "1373": {
+      "github_state": "open",
+      "integration": "merge-local",
+      "historical_source_head": "a6afd26d689f7c6a6b1ce44307eef97ade09e0cb",
+      "observed_head": "a6afd26d689f7c6a6b1ce44307eef97ade09e0cb",
+      "step": "0026.27-pr1373-prune-stale-evicts.patch",
+      "head_review": "Adapted prune logic to shared cache refresh"
     }
   }
 }

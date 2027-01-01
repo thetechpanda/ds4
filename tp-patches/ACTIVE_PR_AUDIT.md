@@ -35,13 +35,12 @@ checkpoint settings. No live model benchmark has been run for this candidate. Tr
 
 ### Continued import while the server is active
 
-The isolated recipe now has 110 steps. PR #986 (`ba4b40eeac9a`), PR #711
-(`a2def2637af0`) and PR #814 (`a80811efd64a`) each have an individual step.
+The isolated recipe now has 111 steps. PR #986 (`ba4b40eeac9a`), PR #711
+(`a2def2637af0`) and PR #814 (`a80811efd64a`) and PR #1373 (`a6afd26d689f`) each have an individual step.
 #711 uses the zero-row Mistral payload to account for fixed logits and GDP
 state. This Mistral adaptation has not been compiled or benchmarked. The
 110-step patch application completed against the pinned main. No test was run
-for these later imports, at the user's request. PR #186 compression and #1373
-stale entry pruning remain pending. The running server remains on the earlier
+for these later imports, at the user's request. PR #186 compression remains pending. The running server remains on the earlier
 Edge binary.
 
 ## 1 January 2027 — upstream refresh

@@ -8,7 +8,7 @@ See [AGENTS.md](AGENTS.md) for PR-status, review-document, and patch-maintenance
 rules. For ongoing Nano performance work, follow the [Mistral performance execution plan](MISTRAL_PERFORMANCE_PLAN.md).
 
 This directory rebuilds the experimental code tree from upstream `main` at
-`18495dcc` (full SHA and tree pins in `series.json`). The 110-step recipe starts with
+`18495dcc` (full SHA and tree pins in `series.json`). The 111-step recipe starts with
 `0000-mistral.patch`. The first step applies directly to that base with
 `git apply --index` and produces the standalone Mistral layer of the rebased recipe; the
 remaining Edge steps produce the audited Edge source tree. The historical
@@ -43,7 +43,7 @@ Failed rendered-token validation tries the remaining eligible candidates before
 counting a hit. Step 0026.23 imports PR #1410, retaining healthy disk checkpoints
 when prompt synchronization is interrupted. The model-free cache and server
 fixtures cover these paths; matched Mistral cache measurements are pending.
-Steps 0026.24–0026.26 add checkpoint age weighting, Mistral fixed payload accounting and cold anchor priority. These steps have only passed patch application and await compilation and live Mistral validation.
+Steps 0026.24–0026.27 add checkpoint age weighting, Mistral fixed payload accounting, cold anchor priority and stale EVICT pruning. These steps have only passed patch application and await compilation and live Mistral validation.
 The packaging commits maintain this directory.
 See the [upstream submission plan](MISTRAL_UPSTREAM.md).
 
