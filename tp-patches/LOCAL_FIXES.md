@@ -53,3 +53,4 @@ other patches; the final replay tree remains the audited source of truth.
 | `f2001b8c33ee` | Pack independent short resident Mistral prefill prompts before first decode turn | `0058-mistral-native-initial-burst-prefill.patch` |
 | `125e562dcde4` | Overlap independent padded Q8 QKV projections in resident M5 batches | `0064-mistral-batch-qkv-overlap.patch` |
 | `79f8cfcafbf1` | Guard 64-row Mistral expert kernel staging with trellis-aware m5_stage8 for TQ2/TQ2_5 calibrated blocks | `0033-pr1435-mistral-prefill-kernels.patch` |
+| `9f61e244e73a` | Measure PP progress over elapsed intervals, clear stale live dashboard rates and remove combined throughput | `0026.19-dashboard-interval-rates.patch` |

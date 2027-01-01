@@ -1,0 +1,6 @@
+model,concurrency,ctx,status,prefill_tps,last_ttft_s,decode_agg_tps,decode_stream_tps,decode_wall_tps,step_ms_mean,step_ms_p50,step_ms_p95,step_ms_max,mixed_step_ms_p50,mixed_step_ms_p95,mixed_decode_tps,mixed_prefill_tps,estimate_gib,predicted_gib,footprint_gib
+Mistral 5 Nano,1,1024,ok,1454.93,0.704,68.33,68.33,68.14,14.635,14.624,15.019,15.438,0.000,0.000,0.00,0.00,0.43,0.47,0.47
+Mistral 5 Nano,2,1024,ok,1478.82,1.385,120.23,60.12,119.70,16.634,16.633,16.972,17.042,0.000,0.000,0.00,0.00,0.85,0.51,0.51
+Mistral 5 Nano,4,1024,ok,1487.04,2.754,174.01,43.50,172.84,22.987,22.977,23.327,23.536,0.000,0.000,0.00,0.00,1.70,0.61,0.61
+Mistral 5 Nano,8,1024,ok,1452.51,5.640,231.92,28.99,229.81,34.494,34.112,37.535,38.344,0.000,0.000,0.00,0.00,3.40,0.79,0.79
+Mistral 5 Nano,12,1024,ok,1409.64,8.717,225.78,18.81,223.74,53.150,53.120,53.803,54.577,0.000,0.000,0.00,0.00,5.11,0.98,0.98

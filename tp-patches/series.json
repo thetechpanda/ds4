@@ -1,7 +1,7 @@
 {
   "version": 1,
   "base": "18495dccf94a1f15c5e3442437dcfc01f1649859",
-  "target_tree": "ba7a04cde8fd1f2d240db32d6468bd9a86d535ed",
+  "target_tree": "05b295657e1023a5a92f9ae5106aa5b3b5259515",
   "steps": [
     {
       "kind": "local",
@@ -2942,6 +2942,18 @@
       "sha256": "385557e9a2e5ccda4395ae4532c1488ab23c8f660b4c09974bb509b7bc811393",
       "tree": "ba7a04cde8fd1f2d240db32d6468bd9a86d535ed",
       "rebased_commit": "6316d3326e9bb1fb25a8a326727c4dad67f684ea"
+    },
+    {
+      "kind": "local",
+      "role": "fix",
+      "reason": "Measure PP progress over elapsed intervals, clear stale live dashboard rates and remove combined throughput",
+      "file": "0026.19-dashboard-interval-rates.patch",
+      "sha256": "22ba34d631aa3a11840d63ff6b47efcf3bdd93120e89f235cd7091b1a9e4662b",
+      "tree": "05b295657e1023a5a92f9ae5106aa5b3b5259515",
+      "source_commits": [
+        "9f61e244e73a1cbde2c84c8bd64282cca3685f77"
+      ],
+      "rebased_commit": "9f61e244e73a1cbde2c84c8bd64282cca3685f77"
     }
   ],
   "tracked_heads": {
@@ -3254,6 +3266,11 @@
       "commit": "79f8cfcafbf139de85a8d70da07fcacb29b7eda6",
       "step": "0033-pr1435-mistral-prefill-kernels.patch",
       "subject": "Accelerate Mistral Metal prefill kernels"
+    },
+    {
+      "commit": "9f61e244e73a1cbde2c84c8bd64282cca3685f77",
+      "subject": "Measure PP progress over elapsed intervals, clear stale live dashboard rates and remove combined throughput",
+      "step": "0026.19-dashboard-interval-rates.patch"
     }
   ],
   "rebased_from": "archive/20270101/series.json",

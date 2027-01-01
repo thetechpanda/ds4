@@ -2686,3 +2686,61 @@ harness directory under `/private/var/folders/.../edge-main-perf/`.
 Logs: `/private/tmp/ds4-tp-refresh.rhhPOM/maintain.log`, `maintain-final.log`, `ci.log`, `cpu-build.log`,
 `metal-final.log`, `ci-final.log`, `parity.log`, `parity-ssd-rerun.log`, `agent-api.log`,
 `final-incremental.log` in the same directory.
+
+## 1 January 2027 — concurrent Mistral Nano scheduling diagnostic
+
+Measured the promoted Edge source `d204182d` on Apple M5 Max 128 GiB,
+resident Nano Q8_0/MXFP4, Metal. The engine-level harness used 1024-token
+context prompts and 128 measured greedy decode steps, no MTP. Output during
+continuous decode without HTTP or overlapping prefill follows the batch width.
+
+| Sessions | Aggregate TG tok/s | Per-session TG tok/s | Initial PP tok/s |
+| ---: | ---: | ---: | ---: |
+| 1 | 68.33 | 68.33 | 1454.93 |
+| 2 | 120.23 | 60.12 | 1478.82 |
+| 4 | 174.01 | 43.50 | 1487.04 |
+| 8 | 231.92 | 28.99 | 1452.51 |
+| 12 | 225.78 | 18.81 | 1409.64 |
+
+The serving comparison used four resident sessions and four concurrent
+requests, 16 requests per cell, 1024 input / 256 output tokens, ctx 4096,
+prefill chunk 4096, TG4/PP4, MTP off, greedy no-think with EOS ignored,
+eight threads, warm weights, new disk caches and client seed 42. One cell
+per setting. The polite setting uses `DS4_SCHEDULER=polite`,
+`DS4_ACTIVE_DECODE_PREFILL_QUANTUM=4096` and `DS4_PREFILL_DECODE_GRACE_MS=0`.
+PP rates below are per-request wall-clock prompt rates from the server log.
+TG final is the median of each request's final decode-wall average.
+
+| Scheduler | Done | PP median (min–max) tok/s | TG final median tok/s | Aggregate output tok/s | TTFT p50 ms | TPOT p50 ms | ITL p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| default128 | 16/16 | 605.4 (334.5–1313.3) | 27.1 | 84.90 | 2220.5 | 37.22 | 195.2 |
+| mixed1024 | 16/16 | 987.6 (498.5–1146.1) | 29.7 | 96.14 | 2038.2 | 33.58 | 71.9 |
+| mixed4096 | 16/16 | 1109.7 (504.3–1264.1) | 28.5 | 97.04 | 1850.8 | 36.38 | 38.0 |
+| polite4096 | 16/16 | 1125.3 (561.5–1386.4) | 29.6 | 98.49 | 2810.6 | 30.31 | 28.5 |
+
+`--mixed-prefill-quantum 1024` improves median PP by 63.1% and aggregate
+output by 13.2% relative to the 128-token default in this short mixed workload.
+The 4096-token default-scheduler variant further improves PP, while polite
+4096 achieves the highest aggregate output here at a higher median TTFT.
+These are one run per variant; long-context and workload-dependent effects
+remain unmeasured. The server defaults are unchanged by the dashboard fix.
+At eight and twelve fully decoding sessions the measured per-stream rate
+falls as aggregate inference approaches its observed saturation.
+
+### Engine-wide dashboard correctness
+
+Step 0026.19 distributes measured PP chunk progress across its observed elapsed
+interval in the trailing server window, reports idle PP/TG as zero, clears
+stale per-slot rates and removes the combined Total throughput line. This
+prevents a chunk that finishes with a large token count from appearing as
+one second of throughput. In a real Nano request with 1988 prompt tokens,
+the backend reported 1428.42 PP tok/s over 1.392 seconds, and the sampled
+max dashboard PP Now was 1391 tok/s. Nineteen generating samples cleared
+PP Now, and idle server PP and TG both returned to zero. The model-free
+server suite and JavaScript syntax and stale-zero rendering checks passed.
+The independent `maintain.py --offline` run reproduced all 103 steps and
+verified source history, PR pins, server tests and Qwen memory tests.
+
+Raw engine CSV, serving JSON and dashboard samples are in
+[concurrency diagnostic results](validation-20270101/concurrency-diagnostic/).
+Full logs are retained at `/private/tmp/ds4-concurrency-20270101.KwQBD4`.
