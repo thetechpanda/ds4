@@ -8,7 +8,7 @@ See [AGENTS.md](AGENTS.md) for PR-status, review-document, and patch-maintenance
 rules. For ongoing Nano performance work, follow the [Mistral performance execution plan](MISTRAL_PERFORMANCE_PLAN.md).
 
 This directory rebuilds the experimental code tree from upstream `main` at
-`18495dcc` (full SHA and tree pins in `series.json`). The 105-step recipe starts with
+`18495dcc` (full SHA and tree pins in `series.json`). The 107-step recipe starts with
 `0000-mistral.patch`. The first step applies directly to that base with
 `git apply --index` and produces the standalone Mistral layer of the rebased recipe; the
 remaining Edge steps produce the audited Edge source tree. The historical
@@ -37,6 +37,12 @@ overlapping resident Q8 prompt projections on M5.
 Step 0026.18 retains the previous Edge temporary-file ignore rules. Step
 0026.19 corrects live dashboard PP/TG measurement and removes the combined
 throughput row.
+Step 0026.22 imports PR #1281 and corrects the earlier #1059 rendered-key
+lookup. A materially deeper disk checkpoint can replace a short resident prefix.
+Failed rendered-token validation tries the remaining eligible candidates before
+counting a hit. Step 0026.23 imports PR #1410, retaining healthy disk checkpoints
+when prompt synchronization is interrupted. The model-free cache and server
+fixtures cover these paths; matched Mistral cache measurements are pending.
 The packaging commits maintain this directory.
 See the [upstream submission plan](MISTRAL_UPSTREAM.md).
 

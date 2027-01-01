@@ -1,5 +1,37 @@
 # PR status inventory
 
+## 1 January 2027 — KV cache import candidate
+
+Upstream `main` remains `18495dccf94a1f15c5e3442437dcfc01f1649859`.
+The first cache batch starts from Edge `57b0aa5447834747cdde6f6532e0e76d8ad97431`.
+The GitHub API confirmed all nine PRs below remain open; the three first-batch
+head pins agree with the live upstream refs. The new candidate retains the
+existing 105 steps and adds two individually labeled PR steps. The source tree
+is `00aab2eb829d9e0ff0aa7f7e98f57f55be6cb278`.
+
+| PR | GitHub | Candidate integration | Observed head | Scope |
+| --- | --- | --- | --- | --- |
+| [#1281](https://github.com/antirez/ds4/pull/1281) | open | merge-local | `296a5123d45b` | Prefer a materially deeper disk checkpoint to a short resident prefix; persist a large discarded rewind frontier. |
+| [#1059](https://github.com/antirez/ds4/pull/1059) | open | merge-local | `0e4d448b1fd2` | Existing PR retained; fallback correction shares the #1281 step because both depend on the same candidate selection. |
+| [#1410](https://github.com/antirez/ds4/pull/1410) | open | merge-local | `2aee0245c84c` | Preserve disk checkpoints on interruption of staged or final prompt sync. |
+| [#986](https://github.com/antirez/ds4/pull/986) | open | not-applied | `ba4b40eeac9a` | Next batch, unused checkpoint aging. |
+| [#711](https://github.com/antirez/ds4/pull/711) | open | not-applied | `a2def2637af0` | Next batch, fixed-overhead eviction density; model-specific payload accounting needed. |
+| [#186](https://github.com/antirez/ds4/pull/186) | open | not-applied | `1709dd5fda5d` | Measure checkpoint compression and retain direct write path before import. |
+| [#814](https://github.com/antirez/ds4/pull/814) | open | not-applied | `a80811efd64a` | Later cold-anchor priority. |
+| [#1373](https://github.com/antirez/ds4/pull/1373) | open | not-applied | `a6afd26d689f` | Later stale-entry pruning. |
+| [#1499](https://github.com/antirez/ds4/pull/1499) | open | not-applied | `ea88d9408d3e` | Deferred: live-only and single-resident-model constraints. |
+
+The model-free server suite and supplementary KV fixture passed in the isolated
+macOS checkout; the fixture verifies that a rejected longer rendered candidate
+leaves its file and hit counter intact, can fall back to a raw key or a shorter
+exact rendered key, and respects the existing minimum useful depth. The server
+fixture verifies cancellation retains the checkpoint while genuine failure
+still discards it. These are correctness checks with mock payloads, not
+Mistral throughput measurements. The next acceptance check is a matched Nano
+cache reuse and cancellation run with the 12-slot, 262K context, 32K continued
+checkpoint settings. No live model benchmark has been run for this candidate. Trial build and full 107-step maintained replay completed, matching all 75 tracked head pins and the source history. The replay-built server tests, Qwen memory fixture, supplementary KV fixture and default full build all passed.
+
+
 ## 1 January 2027 — upstream refresh
 
 Fetched `antirez/ds4` main at `18495dccf94a1f15c5e3442437dcfc01f1649859` and all 73 tracked pull-request heads.

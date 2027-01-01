@@ -1,7 +1,7 @@
 {
   "version": 1,
   "base": "18495dccf94a1f15c5e3442437dcfc01f1649859",
-  "target_tree": "6f6882675190eba2585433b1bd65c7765d903b43",
+  "target_tree": "00aab2eb829d9e0ff0aa7f7e98f57f55be6cb278",
   "steps": [
     {
       "kind": "local",
@@ -2985,6 +2985,37 @@
         "fbab9c7ea6590f10be8d3ade33d6d3bd3d20de2a"
       ],
       "rebased_commit": "a5af8f1fdb95f0552d1e29beed7600d2366502cd"
+    },
+    {
+      "kind": "local",
+      "role": "fix",
+      "reason": "Prefer materially deeper disk reuse, persist large rewind frontiers, and correct #1059 candidate fallback before hit accounting",
+      "file": "0026.22-pr1281-deeper-disk-cache.patch",
+      "sha256": "af0e27a1f76193a818c3a19837447d2222945e60b2ae900e3241e07436e537ff",
+      "tree": "8277bf2bf13b2ac48a9688d28ba0395495b7577d",
+      "pr": 1281,
+      "head_at_audit": "296a5123d45b7a17a34a2d9eadd6c9cfcf4c58a2",
+      "source_commits": [
+        "e9be61104958e551375a223a2418db33182fb065",
+        "296a5123d45b7a17a34a2d9eadd6c9cfcf4c58a2"
+      ],
+      "scope": "Existing raw and rendered key semantics retained; exact-token rejections fall through to shorter rendered and raw candidates. Scheduled session transfers preserve concurrency admission. Mock cache fallback, accounting and server thresholds pass; Mistral live validation pending.",
+      "rebased_commit": "822ce8263bfde0535418e015b3da7d13295e8adb"
+    },
+    {
+      "kind": "local",
+      "role": "fix",
+      "reason": "Keep restored disk checkpoints when prefill is interrupted",
+      "file": "0026.23-pr1410-preserve-cancelled-checkpoints.patch",
+      "sha256": "4bfeb4e536540c5f262055f833452e44afe5b2bc3003d7df9e85c27b2570f350",
+      "tree": "00aab2eb829d9e0ff0aa7f7e98f57f55be6cb278",
+      "pr": 1410,
+      "head_at_audit": "2aee0245c84c729040bfd58178c98bbd98804150",
+      "source_commits": [
+        "2aee0245c84c729040bfd58178c98bbd98804150"
+      ],
+      "scope": "Cold-prefix and final synchronization paths preserve valid checkpoints on interruption. Model-free disk retention regression passes; live Mistral cancellation pending.",
+      "rebased_commit": "3894c848330451ff888613a79d0828bc0b13f941"
     }
   ],
   "tracked_heads": {
@@ -3060,7 +3091,9 @@
     "1452": "688d7c17fd0c3157047407b2d7a7db5108d3054f",
     "1472": "8ca3aaa70d0a7cf9f368e2df7d6d4d31d692d6a5",
     "1437": "0b674f4d81de6cfc13d2ec7a86c395ce987db66a",
-    "1431": "396d8fb2b9d84fe61fb66532d5a05c5dec96cb3b"
+    "1431": "396d8fb2b9d84fe61fb66532d5a05c5dec96cb3b",
+    "1281": "296a5123d45b7a17a34a2d9eadd6c9cfcf4c58a2",
+    "1410": "2aee0245c84c729040bfd58178c98bbd98804150"
   },
   "local_fixes": [
     {
@@ -3317,6 +3350,11 @@
       "commit": "81bf053360959388af2f70f08e1be2e52d210c5b",
       "subject": "Retain strict lifetime prefill admission during round-robin rotation and honor it in native Mistral batches",
       "step": "0015-rotate-prefill-turns.patch"
+    },
+    {
+      "commit": "822ce8263bfde0535418e015b3da7d13295e8adb",
+      "subject": "Retry eligible raw and rendered disk checkpoints after exact-token validation rejects a rendered candidate; record hits only on success",
+      "step": "0026.22-pr1281-deeper-disk-cache.patch"
     }
   ],
   "rebased_from": "archive/20270101/series.json",
@@ -3479,7 +3517,7 @@
       "historical_source_head": "0e4d448b1fd258b100a4ae2d9e9a1b6f108bb968",
       "observed_head": "0e4d448b1fd258b100a4ae2d9e9a1b6f108bb968",
       "step": "0001.10-pr1059-rendered-token-disk-lookup.patch",
-      "head_review": "Retained adaptation previously audited as merge-local; reconstructed net changes preserve the verified Edge tree."
+      "head_review": "Retained adaptation previously audited as merge-local; reconstructed net changes preserve the verified Edge tree. Candidate validation and fallback corrected in 0026.22-pr1281-deeper-disk-cache.patch alongside deeper-disk selection; original PR head unchanged."
     },
     "1060": {
       "github_state": "open",
@@ -3946,6 +3984,22 @@
       "step": "0000-mistral.patch",
       "head_review": "Typed CPU/Metal-linked server parser fixtures pass. Real Nano four requests per binary matched visible content, reasoning/usage/finish; model sampled atomic markers inside reasoning, did not reproduce literal BPE case. Scope only server parser, other PR changes are deferred.",
       "head_review_20270101": "Retained local sampled-offset parser, folded in marked nested-header rejection and regression. Upstream-style compaction/deferred-image literal-span changes need separate review under the Edge renderer; they are not imported."
+    },
+    "1281": {
+      "github_state": "open",
+      "integration": "merge-local",
+      "historical_source_head": "296a5123d45b7a17a34a2d9eadd6c9cfcf4c58a2",
+      "observed_head": "296a5123d45b7a17a34a2d9eadd6c9cfcf4c58a2",
+      "step": "0026.22-pr1281-deeper-disk-cache.patch",
+      "head_review": "Existing raw and rendered key semantics retained; exact-token rejections fall through to shorter rendered and raw candidates. Scheduled session transfers preserve concurrency admission. Mock cache fallback, accounting and server thresholds pass; Mistral live validation pending."
+    },
+    "1410": {
+      "github_state": "open",
+      "integration": "merge-local",
+      "historical_source_head": "2aee0245c84c729040bfd58178c98bbd98804150",
+      "observed_head": "2aee0245c84c729040bfd58178c98bbd98804150",
+      "step": "0026.23-pr1410-preserve-cancelled-checkpoints.patch",
+      "head_review": "Cold-prefix and final synchronization paths preserve valid checkpoints on interruption. Model-free disk retention regression passes; live Mistral cancellation pending."
     }
   }
 }
