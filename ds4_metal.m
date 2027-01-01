@@ -56204,10 +56204,11 @@ static int m5_expert_mm(
     if ((tokens == 2u || (tokens >= 8u && tokens < 64u)) && !pool && top_k == 10u && ne == 512u &&
         ((up && type == 39u && cols == 768u && rows == 4096u) ||
          (!up && type == 10u && cols == 4096u && rows == 768u)) && ds4_gpu_m5_nano_tuning()) {
-        // A job holds at most two routes to the same expert. Reuse the
-        // descriptors in the down projection, after the 512 expert counts.
+        // A job holds at most two routes to the same expert. Build the
+        // descriptors for each short projection: the other projection may
+        // have used the route-pair kernel without producing them.
         if (ds4_gpu_tensor_bytes(counts) < (ne + 1u + pairs) * sizeof(int32_t)) return 0;
-        if (up && !m5_dispatch(M5_K_SHORT_JOBS, &args, sizeof(args), &b[1], 2,
+        if (!m5_dispatch(M5_K_SHORT_JOBS, &args, sizeof(args), &b[1], 2,
                                MTLSizeMake(1, 1, 1), MTLSizeMake(32, 1, 1))) return 0;
         return m5_dispatch(up ? M5_K_SHORT_UP : M5_K_SHORT_DOWN, &args, sizeof(args), b, 6,
                            MTLSizeMake(rows / 8u, pairs, 1), MTLSizeMake(128, 1, 1));

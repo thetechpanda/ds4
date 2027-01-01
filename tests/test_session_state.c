@@ -420,6 +420,7 @@ static void test_m5_greedy_scores(void) {
     s->sample_probs = xcalloc(1, bytes);
     s->m5_graph_ready = true;
     s->m5_graph.logits = ds4_gpu_tensor_alloc(2 * bytes);
+    s->m5_graph.logit_rows_cap = 2;
     float *scores = xcalloc(2, bytes);
     scores[11] = 100;
     scores[DS4_N_VOCAB + 12] = 100;
@@ -1218,6 +1219,69 @@ static void test_m5_prefill_expert_direct(void) {
     }
 }
 
+/* The MXFP4 route-pair up projection does not produce short-job descriptors.
+ * Q2_K down must build them from the current expert lists, even when scratch
+ * contains no jobs from a preceding up projection. */
+static void test_m5_short_q2_down_jobs(void) {
+    enum { T = 12, K = 10, NE = 512, NW = 16, LD = 768, FE = 4096 };
+    assert(ds4_gpu_init());
+    if (!ds4_gpu_m5_nano_tuning()) {
+        ds4_gpu_cleanup();
+        return;
+    }
+    const size_t blocks = (size_t)NW * LD * (FE / QK_K);
+    const size_t bytes = blocks * sizeof(block_q2_K);
+    block_q2_K *model = mmap(NULL, bytes, PROT_READ | PROT_WRITE,
+                            MAP_PRIVATE | MAP_ANON, -1, 0);
+    assert(model != MAP_FAILED);
+    for (size_t i = 0; i < blocks; i++) {
+        const size_t expert = i / (LD * (FE / QK_K));
+        memset(model[i].scales, 1, sizeof(model[i].scales));
+        memset(model[i].qs, 0x55, sizeof(model[i].qs));
+        model[i].d = f32_to_f16((float)(expert + 1) / FE);
+        model[i].dmin = 0;
+    }
+    assert(ds4_gpu_set_model_map(model, bytes));
+    ds4_gpu_tensor *ids = ds4_gpu_tensor_alloc(T * K * sizeof(int32_t));
+    ds4_gpu_tensor *lists = ds4_gpu_tensor_alloc(NE * T * sizeof(int32_t));
+    ds4_gpu_tensor *counts = ds4_gpu_tensor_alloc((NE + 1 + T * K) * sizeof(int32_t));
+    ds4_gpu_tensor *x = m5_alloc_f32(T * K * FE);
+    ds4_gpu_tensor *out = m5_alloc_f32(T * K * LD);
+    assert(ids && lists && counts && x && out);
+    int32_t route_ids[T * K];
+    float *values = ds4_gpu_tensor_contents(x);
+    assert(values);
+    for (int route = 0; route < T * K; route++)
+        for (int c = 0; c < FE; c++) values[route * FE + c] = (float)(route + 1);
+    for (int pass = 0; pass < 2; pass++) {
+        for (int t = 0; t < T; t++)
+            for (int k = 0; k < K; k++) route_ids[t * K + k] = (t + k + pass * 3) % NW;
+        assert(ds4_gpu_tensor_write(ids, 0, route_ids, sizeof(route_ids)));
+        if (pass == 0) {
+            int32_t empty[NE + 1 + T * K] = {0};
+            assert(ds4_gpu_tensor_write(counts, 0, empty, sizeof(empty)));
+        }
+        assert(ds4_gpu_tensor_fill_f32(out, -1, T * K * LD));
+        assert(ds4_gpu_begin_commands());
+        assert(ds4_gpu_qwen4_moe_build_lists_tensor(lists, counts, ids, T, K, NE, T));
+        assert(ds4_gpu_m5_expert_mm_tensor(out, x, lists, counts, ids, NULL,
+                    model, bytes, 0, DS4_TENSOR_Q2_K, NW, NE, T, K, FE, LD, false, 0));
+        assert(ds4_gpu_end_commands());
+        const float *got = ds4_gpu_tensor_contents(out);
+        assert(got);
+        for (int route = 0; route < T * K; route++)
+            for (int row = 0; row < LD; row++)
+                assert(got[route * LD + row] == (float)((route + 1) * (route_ids[route] + 1)));
+    }
+    ds4_gpu_tensor_free(out);
+    ds4_gpu_tensor_free(x);
+    ds4_gpu_tensor_free(counts);
+    ds4_gpu_tensor_free(lists);
+    ds4_gpu_tensor_free(ids);
+    ds4_gpu_cleanup();
+    munmap(model, bytes);
+}
+
 static void test_glm_mixed_ssd_prefill(void) {
     const char *flag = "DS4_METAL_DISABLE_GLM_MIXED_PREFILL";
     const char *previous = getenv(flag);
@@ -1782,7 +1846,17 @@ static void test_text_only_continuation_after_rewind(void) {
     ds4_session_free(s);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+#if defined(__APPLE__) && !defined(DS4_NO_GPU)
+    if (argc == 2 && strcmp(argv[1], "--m5-short-q2-down-jobs") == 0) {
+        test_m5_short_q2_down_jobs();
+        puts("Mistral short Q2_K down jobs: ok");
+        return 0;
+    }
+#else
+    (void)argc;
+    (void)argv;
+#endif
     test_mistral5_sampling();
     test_m5_mixer_aux_layout();
     test_qwen4_sampling();
@@ -1812,6 +1886,7 @@ int main(void) {
 #ifdef __APPLE__
     test_m5_sparse_up();
     test_m5_prefill_expert_direct();
+    test_m5_short_q2_down_jobs();
     test_glm_mixed_ssd_prefill();
 #endif
     test_glm_spec_rollback();
