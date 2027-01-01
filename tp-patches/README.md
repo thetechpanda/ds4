@@ -8,7 +8,7 @@ See [AGENTS.md](AGENTS.md) for PR-status, review-document, and patch-maintenance
 rules. For ongoing Nano performance work, follow the [Mistral performance execution plan](MISTRAL_PERFORMANCE_PLAN.md).
 
 This directory rebuilds the experimental code tree from upstream `main` at
-`18495dcc` (full SHA and tree pins in `series.json`). The 104-step recipe starts with
+`18495dcc` (full SHA and tree pins in `series.json`). The 105-step recipe starts with
 `0000-mistral.patch`. The first step applies directly to that base with
 `git apply --index` and produces the standalone Mistral layer of the rebased recipe; the
 remaining Edge steps produce the audited Edge source tree. The historical

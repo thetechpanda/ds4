@@ -1,7 +1,7 @@
 {
   "version": 1,
   "base": "18495dccf94a1f15c5e3442437dcfc01f1649859",
-  "target_tree": "3e0ac12d82190e4ad43abd346c0c50980e1851c8",
+  "target_tree": "dcc9f3fb6b89db515570f9bf3f4a84edead16bad",
   "steps": [
     {
       "kind": "local",
@@ -2966,6 +2966,18 @@
         "0b5c06b43aaa4021a0779da8198057b86c457b8a"
       ],
       "rebased_commit": "0b5c06b43aaa4021a0779da8198057b86c457b8a"
+    },
+    {
+      "kind": "local",
+      "role": "fix",
+      "reason": "Keep the latest measured per-slot PP rate visible and compute averages at measured progress boundaries",
+      "file": "0026.21-dashboard-prefill-current-rate.patch",
+      "sha256": "e2eff452ec73a035d99ba744e38973e02ecb4370a32d0f394c15d6ebf0d1d553",
+      "tree": "dcc9f3fb6b89db515570f9bf3f4a84edead16bad",
+      "source_commits": [
+        "fbab9c7ea6590f10be8d3ade33d6d3bd3d20de2a"
+      ],
+      "rebased_commit": "fbab9c7ea6590f10be8d3ade33d6d3bd3d20de2a"
     }
   ],
   "tracked_heads": {
@@ -3288,6 +3300,11 @@
       "commit": "0b5c06b43aaa4021a0779da8198057b86c457b8a",
       "subject": "Build current route-job descriptors for each Nano short expert projection and regress stale jobs",
       "step": "0026.20-mistral-short-expert-jobs.patch"
+    },
+    {
+      "commit": "fbab9c7ea6590f10be8d3ade33d6d3bd3d20de2a",
+      "subject": "Keep the latest measured per-slot PP rate visible and compute averages at measured progress boundaries",
+      "step": "0026.21-dashboard-prefill-current-rate.patch"
     }
   ],
   "rebased_from": "archive/20270101/series.json",

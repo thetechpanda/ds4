@@ -55,3 +55,4 @@ other patches; the final replay tree remains the audited source of truth.
 | `79f8cfcafbf1` | Guard 64-row Mistral expert kernel staging with trellis-aware m5_stage8 for TQ2/TQ2_5 calibrated blocks | `0033-pr1435-mistral-prefill-kernels.patch` |
 | `9f61e244e73a` | Measure PP progress over elapsed intervals, clear stale live dashboard rates and remove combined throughput | `0026.19-dashboard-interval-rates.patch` |
 | `0b5c06b43aaa` | Build current route-job descriptors for each Nano short expert projection, including Q2_K down after MXFP4 route-pair up | `0026.20-mistral-short-expert-jobs.patch` |
+| `fbab9c7ea659` | Keep the latest measured per-slot PP rate visible and compute averages at measured progress boundaries | `0026.21-dashboard-prefill-current-rate.patch` |

@@ -2813,3 +2813,21 @@ Raw summary JSON and engine CSV are in
 [concurrency diagnostic results](validation-20270101/concurrency-diagnostic/).
 Full logs and benchmark scripts are retained at
 `/private/tmp/ds4-ceiling-20270101.hNT4vk`.
+
+### Engine-wide per-slot PP current-rate visibility
+
+Step 0026.21 fixes the one-second expiry introduced by 0026.19. A short
+prefill may finish before the first browser poll and a longer chunk can
+take several seconds between reports. The live slot table now retains the
+latest measured progress interval for the active request, including the
+last interval during generation. The phase and tooltip identify the last
+measurement. The per-slot average uses total uncached prompt tokens and
+elapsed time at the latest measured progress boundary or final completion.
+The aggregate trailing-one-second rate still represents the rolling server
+window and reaches zero during idle time. Idle and fully cached slots show
+no PP rate. Model-free server regressions cover a single-chunk completion,
+long gaps between callbacks, distinct instantaneous and average rates,
+generation, completed slots and fully cached prompts. The server build,
+server suite and embedded JavaScript syntax check passed.
+Independent offline maintenance reproduced all 105 pinned source trees
+and Edge history; the model-free server and Qwen memory suites passed.

@@ -1,0 +1,127 @@
+diff --git a/dashboard/README.md b/dashboard/README.md
+index 2e780afe78747469c0b19184663c0e89b497470f..702b9531f08c30a5dcda3be20274e97cffe1847b 100644
+--- a/dashboard/README.md
++++ b/dashboard/README.md
+@@ -22,7 +22,10 @@ is distributed over the measured interval of each reported chunk, and TG
+ counts actual generated tokens. PP and TG are displayed separately.
+ Window averages appear after the page has sampled for the full window.
+ Per-slot PP and TG averages cover the current request. PP Now shows the
+-latest prefill progress rate while it is recent and the slot is prefilling.
++latest measured prefill progress rate, updated at each progress callback and
++held until the request ends so short prompts and long prefill chunks are
++visible between browser polls. PP Avg divides the measured uncached tokens by
++the elapsed prefill time at the latest progress callback, or at completion.
+ TG Now uses token deltas between browser polls and shows zero during a
+ generation pause. Cells briefly change color when their measurements change.
+ TTFT is measured from server queue admission to the first generated token.
+diff --git a/dashboard/performance.inc b/dashboard/performance.inc
+index 4d3126d39b19029a0f171a59c836d01179660482..a3c60692f5c7f11ff272d85d9ded0aed22adde16 100644
+--- a/dashboard/performance.inc
++++ b/dashboard/performance.inc
+@@ -60,7 +60,7 @@
+ "<section class=\"panel metrics-table\" aria-labelledby=\"slot-heading\">\n"
+ "<h2 id=\"slot-heading\">Live sessions · PP/TG tokens/s</h2>\n"
+ "<table>\n"
+-"<thead><tr><th scope=\"col\">Slot</th><th scope=\"col\">Request</th><th scope=\"col\">PP now</th><th scope=\"col\">PP avg</th><th scope=\"col\">TG now</th><th scope=\"col\">TG avg</th><th scope=\"col\">TTFT ms</th></tr></thead>\n"
++"<thead><tr><th scope=\"col\">Slot</th><th scope=\"col\">Request</th><th scope=\"col\" title=\"Latest measured prefill progress rate for this request\">PP now</th><th scope=\"col\" title=\"Total uncached prompt tokens divided by measured prefill time\">PP avg</th><th scope=\"col\">TG now</th><th scope=\"col\">TG avg</th><th scope=\"col\">TTFT ms</th></tr></thead>\n"
+ "<tbody id=\"slots\"></tbody>\n"
+ "</table>\n"
+ "</section>\n"
+@@ -225,6 +225,8 @@
+ "      entry.percent.textContent = rate(slot.pp_progress_pct) + '%';\n"
+ "    }\n"
+ "    updateSlotCell(cells[2], slot.pp_now_tps);\n"
++"    cells[2].title = Number.isFinite(slot.pp_now_tps)\n"
++"      ? (slot.phase === 'Prefill' ? 'Latest measured prefill rate' : 'Last measured prefill rate for this request') : '';\n"
+ "    updateSlotCell(cells[3], slot.pp_tps);\n"
+ "    const generated = sameRequest ? slot.tg_tokens - entry.sample.tg_tokens : 0;\n"
+ "    const tgNow = sameRequest && slot.phase === 'Generating' && elapsed > 0 && elapsed < 5\n"
+diff --git a/dashboard/routes.inc b/dashboard/routes.inc
+index 48e84fa0de3d44b0a174fe0dd9a23d1545139352..b52726bced8b7b4086755ca646531e12cb3656a3 100644
+--- a/dashboard/routes.inc
++++ b/dashboard/routes.inc
+@@ -40,7 +40,7 @@
+             const server_slot *slot = &s->slots[i];
+             const dashboard_slot_metrics *m = &slot->dashboard;
+             const job *j = slot->running;
+-            const double pp_time = (m->pp_end ? m->pp_end : sampled_at) - m->pp_start;
++            const double pp_time = (m->pp_end ? m->pp_end : m->pp_last) - m->pp_start;
+             pp_total += m->pp_total;
+             tg_total += m->tg_total;
+             buf_printf(&slots, "%s{\"slot\":%d,\"request\":",
+@@ -56,8 +56,10 @@
+             const bool prefilling = j && m->pp_start > 0 && !m->pp_end && m->pp_target > 0;
+             const double progress = prefilling ? 100.0 * m->pp_tokens / m->pp_target : 0;
+             dashboard_number(&slots, "pp_progress_pct", progress, prefilling);
+-            dashboard_number(&slots, "pp_now_tps", m->pp_now,
+-                             prefilling && m->pp_now > 0 && sampled_at - m->pp_last < 1.0);
++            /* Progress callbacks can be several seconds apart, or finish
++             * the entire prompt between polls. Keep the latest measured
++             * interval visible for the current request. */
++            dashboard_number(&slots, "pp_now_tps", m->pp_now, j && m->pp_now > 0);
+             dashboard_number(&slots, "pp_tps", pp_time > 0 ? m->pp_tokens / pp_time : 0,
+                              j && m->pp_tokens > 0);
+             dashboard_number(&slots, "tg_tps", m->tg_elapsed > 0 ? m->tg_tokens / m->tg_elapsed : 0,
+diff --git a/ds4_server.c b/ds4_server.c
+index 4c005975ce1743ab49564d3a925f6222ab83daab..06a44db7a2d0478d4c7c33630752ef952382477c 100644
+--- a/ds4_server.c
++++ b/ds4_server.c
+@@ -32393,20 +32393,54 @@ static void test_dashboard_prefill_now_fields(void) {
+     char *out = test_dashboard_stats_response(&s);
+     TEST_ASSERT(out != NULL);
+     if (out) {
+-        TEST_ASSERT(strstr(out, "\"pp_now_tps\":null") != NULL);
++        /* A single-chunk prompt must still have a measurement after prefill. */
++        TEST_ASSERT(strstr(out, "\"pp_now_tps\":666.667") != NULL);
+         TEST_ASSERT(strstr(out, "\"pp_tps\":666.667") != NULL);
+         free(out);
+     }
+-    /* Waiting for a new progress callback must expire a previous sample. */
++    /* A long in-flight chunk must not hide the last measurement or dilute
++     * the average with time whose token progress is not yet known. */
+     slot.dashboard = (dashboard_slot_metrics){0};
+-    dashboard_prefill(&s, &slot, 500, 1000, now - 2.5, now - 1.1, false);
++    dashboard_prefill(&s, &slot, 500, 1500, now - 4.0, now - 3.0, false);
++    dashboard_prefill(&s, &slot, 1000, 1500, now - 4.0, now - 2.5, false);
+     out = test_dashboard_stats_response(&s);
+     TEST_ASSERT(out != NULL);
+     if (out) {
+-        TEST_ASSERT(strstr(out, "\"pp_now_tps\":null") != NULL);
++        TEST_ASSERT(strstr(out, "\"pp_now_tps\":1000.000") != NULL);
++        TEST_ASSERT(strstr(out, "\"pp_tps\":666.667") != NULL);
+         TEST_ASSERT(strstr(out, "\"phase\":\"Prefill\"") != NULL);
+         free(out);
+     }
++    dashboard_prefill(&s, &slot, 1500, 1500, now - 4.0, now - 2.0, false);
++    dashboard_prefill(&s, &slot, 1500, 1500, now - 4.0, now - 1.0, true);
++    slot.dashboard.tg_tokens = 1;
++    out = test_dashboard_stats_response(&s);
++    TEST_ASSERT(out != NULL);
++    if (out) {
++        TEST_ASSERT(strstr(out, "\"pp_now_tps\":1000.000") != NULL);
++        TEST_ASSERT(strstr(out, "\"pp_tps\":500.000") != NULL);
++        TEST_ASSERT(strstr(out, "\"phase\":\"Generating\"") != NULL);
++        free(out);
++    }
++    slot.running = NULL;
++    out = test_dashboard_stats_response(&s);
++    TEST_ASSERT(out != NULL);
++    if (out) {
++        TEST_ASSERT(strstr(out, "\"pp_now_tps\":null") != NULL);
++        TEST_ASSERT(strstr(out, "\"pp_tps\":null") != NULL);
++        free(out);
++    }
++    /* A reused slot with a fully cached prompt has no current PP rate. */
++    slot.running = &j;
++    slot.dashboard = (dashboard_slot_metrics){0};
++    dashboard_prefill(&s, &slot, 0, 0, now - 1.0, now, true);
++    out = test_dashboard_stats_response(&s);
++    TEST_ASSERT(out != NULL);
++    if (out) {
++        TEST_ASSERT(strstr(out, "\"pp_now_tps\":null") != NULL);
++        TEST_ASSERT(strstr(out, "\"pp_tps\":null") != NULL);
++        free(out);
++    }
+     pthread_mutex_destroy(&s.kv_mu);
+     pthread_cond_destroy(&s.clients_cv);
+     test_cancel_server_destroy(&s);
