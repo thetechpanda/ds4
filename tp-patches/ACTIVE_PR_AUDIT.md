@@ -903,6 +903,43 @@ generation. [Correctness and missing coverage](validation-20261223/README.md)
 remain separate. The [#1457](https://github.com/antirez/ds4/pull/1457)
 partial-local revision remains pinned at 96566febaa4e.
 
+### Mistral 5 Nano (1 January 2027 cache import)
+
+Matched 12-session check on Apple M5 Max, 128 GiB, Metal, resident
+NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4. Control was archived Edge
+`57b0aa54` (105 steps); candidate was the 113-step source tree
+`f1e905f27a5b3e0bdd5e84642e9d4e2a32c10350`. Each binary ran alone with
+262144 context, MTP, PP admission 1, 4096 prefill chunks, 32768 continued
+checkpoint interval, and its own empty 4096 MiB disk cache. Twelve distinct
+~2650-token prompts ran concurrently, followed by the same twelve histories
+with an appended instruction. Each request generated 24 tokens. The visible
+control used `think:false` and temperature 0.
+
+| Wave | Control wall seconds | Candidate wall seconds | Cached tokens each | Errors |
+| --- | ---: | ---: | ---: | ---: |
+| Thinking cold | 27.454 | 27.644 | 0 | 0 |
+| Thinking follow-up | 12.379 | 11.938 | 24576 | 0 |
+| Visible cold | 33.248 | 29.974 | 0 | 0 |
+| Visible follow-up | 11.630 | 11.738 | 24576 | 0 |
+
+All 24 visible responses and usage records matched exactly between control
+and candidate. The two run orders were fixed control then candidate. They
+confirm correctness and disk reuse; the timing differences are single-run
+observations, not a reproducible throughput gain. Model-free server tests,
+Qwen memory, and the clean macOS CI gate passed in the isolated 113-step replay.
+The first sandbox CI attempt lacked TCP bind permission; its full rerun with
+socket access passed. Benchmark logs and result JSON are under
+`/private/tmp/ds4-benchmark-edge-before-cache-20270101/`,
+`/private/tmp/ds4-benchmark-edge-113-step-20270101/` and their `-visible-`
+variants. [#1281](https://github.com/antirez/ds4/pull/1281),
+[#1410](https://github.com/antirez/ds4/pull/1410),
+[#986](https://github.com/antirez/ds4/pull/986),
+[#711](https://github.com/antirez/ds4/pull/711),
+[#814](https://github.com/antirez/ds4/pull/814), and
+[#1373](https://github.com/antirez/ds4/pull/1373) are the cache PRs in this
+candidate. The rendered-key fallback corrects the earlier
+[#1059](https://github.com/antirez/ds4/pull/1059) integration.
+
 ### Mistral 5 Nano (1 January 2027)
 
 Measured on Apple M5 Max, 128 GiB, Metal, resident
