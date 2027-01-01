@@ -1,7 +1,7 @@
 {
   "version": 1,
   "base": "18495dccf94a1f15c5e3442437dcfc01f1649859",
-  "target_tree": "05b295657e1023a5a92f9ae5106aa5b3b5259515",
+  "target_tree": "3e0ac12d82190e4ad43abd346c0c50980e1851c8",
   "steps": [
     {
       "kind": "local",
@@ -2954,6 +2954,18 @@
         "9f61e244e73a1cbde2c84c8bd64282cca3685f77"
       ],
       "rebased_commit": "9f61e244e73a1cbde2c84c8bd64282cca3685f77"
+    },
+    {
+      "kind": "local",
+      "role": "fix",
+      "reason": "Build current route-job descriptors for each Nano short expert projection and regress stale jobs",
+      "file": "0026.20-mistral-short-expert-jobs.patch",
+      "sha256": "be3ebd8752a512eff1730226a46a2346bcf00e1928675b2859831257dbc715ac",
+      "tree": "3e0ac12d82190e4ad43abd346c0c50980e1851c8",
+      "source_commits": [
+        "0b5c06b43aaa4021a0779da8198057b86c457b8a"
+      ],
+      "rebased_commit": "0b5c06b43aaa4021a0779da8198057b86c457b8a"
     }
   ],
   "tracked_heads": {
@@ -3271,6 +3283,11 @@
       "commit": "9f61e244e73a1cbde2c84c8bd64282cca3685f77",
       "subject": "Measure PP progress over elapsed intervals, clear stale live dashboard rates and remove combined throughput",
       "step": "0026.19-dashboard-interval-rates.patch"
+    },
+    {
+      "commit": "0b5c06b43aaa4021a0779da8198057b86c457b8a",
+      "subject": "Build current route-job descriptors for each Nano short expert projection and regress stale jobs",
+      "step": "0026.20-mistral-short-expert-jobs.patch"
     }
   ],
   "rebased_from": "archive/20270101/series.json",

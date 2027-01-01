@@ -349,3 +349,13 @@ V41 flush-interval sweep does not apply to Nano.
 ## Status — 1 January 2027
 
 The upstream refresh targets `18495dccf94a`. The matched Mistral Nano concurrency run is complete in A/B+B/A order. Edge completed 8/8 c1 and 32/32 c4 requests, averaging 53.73 and 91.84 output tok/s. Current upstream completed 8/8 c1 and 1/32 c4 requests. See the [1 January audit](ACTIVE_PR_AUDIT.md) for the exact measurements, PR revisions and verification gates. The local correctness checks, recipe history, CI and Metal gates passed. The final image-cache identity v2 regression passed. Delivery review remains pending the unavailable-backend approval.
+
+The follow-up 12-request steady-state diagnosis measured 220.19 aggregate
+tok/s (18.35 per slot) with adaptive MTP, 217.29 with MTP disabled and
+157.65 with TG concurrency capped at four. Three retained decode switches
+improved the matched short-context run to 231.78 aggregate tok/s. Disabling
+route pairing or grouped experts regressed both paired comparisons. The
+separate Nano Q2_K short expert routing regression was corrected in 0026.20;
+focused regression, GPU session state, Metal vision and SSD expert suite
+passed. The [ceiling audit](ACTIVE_PR_AUDIT.md#twelve-request-steady-decode-ceiling--1-january-2027)
+records the method, results and remaining workload sensitivity.

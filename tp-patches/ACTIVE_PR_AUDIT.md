@@ -2744,3 +2744,72 @@ verified source history, PR pins, server tests and Qwen memory tests.
 Raw engine CSV, serving JSON and dashboard samples are in
 [concurrency diagnostic results](validation-20270101/concurrency-diagnostic/).
 Full logs are retained at `/private/tmp/ds4-concurrency-20270101.KwQBD4`.
+
+### Twelve-request steady decode ceiling — 1 January 2027
+
+Apple M5 Max 128 GiB, resident Nano Q8_0/MXFP4 (all 29 routed up and
+down projections are MXFP4), 4,096-token configured context, approximately
+1,024 prompt tokens per request, 512 generated tokens, 12 simultaneous
+requests. The server samples count actual emitted tokens between samples
+with all 12 slots generating and PP Now equal to zero. Polite scheduling,
+4,096 active decode prefill quantum, PP concurrency four, zero grace,
+native batch decode enabled. The ordinary EOS workload requests a long
+Italian continuation; all 12 streams generated 512 tokens in each run.
+
+| TG concurrency limit | MTP | Aggregate TG tok/s | Mean per slot tok/s | Full-width median target ms |
+| ---: | --- | ---: | ---: | ---: |
+| 4 | Bypassed by ignore-EOS | 152.63 | 12.72 | 25.60 |
+| 8 | Bypassed by ignore-EOS | 208.65 | 17.39 | 37.61 |
+| 12 | Bypassed by ignore-EOS | 215.89 | 17.99 | 53.95 |
+| 12 | Disabled, ignore-EOS | 216.22 | 18.02 | 53.92 |
+| 4 | Adaptive, normal EOS | 157.65 | 13.14 | 24.67 |
+| 12 | Disabled, normal EOS | 217.29 | 18.11 | 54.83 |
+| 12 | Adaptive, normal EOS | 220.19 | 18.35 | 53.49 |
+| 12 | Adaptive, three retained decode switches enabled | 231.78 | 19.32 | 51.06 |
+
+The default server TG concurrency limit is four. The documented 12-session
+launcher sets `DS4_CONCURRENT_TG=12`, which improves 12-request throughput.
+There is no fixed per-slot token/s rate limiter in the native decode path.
+At full width the target forward takes roughly 54 ms per batch; sampling
+takes 0.18–0.19 ms. Adaptive MTP prefers plain decode at width 12 (223.1
+plain versus 194.6 speculative tok/s in its final baseline policy estimate).
+Existing decoder throughput is consistent with the historical clean12
+per-user rate of about 18.55 tok/s, although the workloads differ.
+
+Real-model ABBA engine checks at 512 prompt tokens, 48 steps per block,
+two blocks per variant and 12 sessions measured 227.3→202.7 tok/s when
+disabling MXFP4 route pairing and 226.8→205.0 when disabling grouped MoE.
+Keep both active. A single matched ordinary-EOS server run with
+`DS4_M5_BATCH_GDP_GATE_OVERLAP=1`, `DS4_M5_MIXER_SMALL_OVERLAP=1` and
+`DS4_M5_GDP_SESSION_BATCH=1` improved aggregate TG 220.19→231.78 (+5.3%)
+and per-slot TG 18.35→19.32. These switches were previously retained as
+opt-in optimizations; this single short-context comparison does not justify
+changing the default policy. No test used the user's exact prompt lengths
+or sampled generation settings.
+
+Correctness: inspection uncovered a separate rebase interaction for Nano
+MXFP4-up/Q2_K-down models. Route-pair up returns before producing the short
+expert jobs consumed by Q2_K down. Step 0026.20 builds current descriptors
+for each short projection. The focused 12-row/512-expert Q2_K regression
+with 16 live synthetic weight experts failed on the original dispatch and
+passed with exact expected output, including changed routing on a second
+pass. The tested actual model has MXFP4 down and does not enter this Q2_K
+branch. Its 12-stream, four-step real-model greedy comparison agreed with
+sequential decoding (worst absolute logit difference 0.7673, no token
+divergence in those steps). The GPU session suite initially failed at the
+preexisting synthetic greedy score fixture on both dispatches because its
+logit row capacity was unset; initializing the capacity to two restored
+the full suite. Mistral vision Metal and all three Metal SSD expert
+variants passed. CUDA and distributed code are outside the changed Metal
+short-projection path.
+
+The independent offline maintenance replay matched all 104 source tree
+pins and the labeled Edge history above `18495dccf94a`. The model-free
+server and Qwen memory suites and full build in the fresh replay checkout
+passed. The root server was rebuilt before the tuned live run, in which
+all 12 requests finished successfully.
+
+Raw summary JSON and engine CSV are in
+[concurrency diagnostic results](validation-20270101/concurrency-diagnostic/).
+Full logs and benchmark scripts are retained at
+`/private/tmp/ds4-ceiling-20270101.hNT4vk`.

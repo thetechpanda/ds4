@@ -1,0 +1,191 @@
+{
+  "label": "tg12-mtp1",
+  "mtp": true,
+  "cap": 12,
+  "concurrency": 12,
+  "steady_seconds": 24.907083999947645,
+  "samples": 62,
+  "decode_aggregate_tps": 231.78144820213137,
+  "mean_per_slot_tps": 19.315120683510948,
+  "min_per_slot_tps": 19.151178034369767,
+  "max_per_slot_tps": 19.63296867674385,
+  "rates": [
+    19.271625694963287,
+    19.271625694963287,
+    19.63296867674385,
+    19.392073355556807,
+    19.231476474765447,
+    19.351924135358967,
+    19.351924135358967,
+    19.271625694963287,
+    19.351924135358967,
+    19.151178034369767,
+    19.311774915161127,
+    19.191327254567607
+  ],
+  "replies": [
+    {
+      "usage": {
+        "prompt_tokens": 1090,
+        "completion_tokens": 512,
+        "total_tokens": 1602,
+        "prompt_tokens_details": {
+          "cached_tokens": 0,
+          "cache_write_tokens": 1090
+        }
+      },
+      "finish": "length"
+    },
+    {
+      "usage": {
+        "prompt_tokens": 1073,
+        "completion_tokens": 512,
+        "total_tokens": 1585,
+        "prompt_tokens_details": {
+          "cached_tokens": 0,
+          "cache_write_tokens": 1073
+        }
+      },
+      "finish": "length"
+    },
+    {
+      "usage": {
+        "prompt_tokens": 1069,
+        "completion_tokens": 512,
+        "total_tokens": 1581,
+        "prompt_tokens_details": {
+          "cached_tokens": 0,
+          "cache_write_tokens": 1069
+        }
+      },
+      "finish": "length"
+    },
+    {
+      "usage": {
+        "prompt_tokens": 1082,
+        "completion_tokens": 512,
+        "total_tokens": 1594,
+        "prompt_tokens_details": {
+          "cached_tokens": 0,
+          "cache_write_tokens": 1082
+        }
+      },
+      "finish": "length"
+    },
+    {
+      "usage": {
+        "prompt_tokens": 1031,
+        "completion_tokens": 512,
+        "total_tokens": 1543,
+        "prompt_tokens_details": {
+          "cached_tokens": 0,
+          "cache_write_tokens": 1031
+        }
+      },
+      "finish": "length"
+    },
+    {
+      "usage": {
+        "prompt_tokens": 1065,
+        "completion_tokens": 512,
+        "total_tokens": 1577,
+        "prompt_tokens_details": {
+          "cached_tokens": 0,
+          "cache_write_tokens": 1065
+        }
+      },
+      "finish": "length"
+    },
+    {
+      "usage": {
+        "prompt_tokens": 1134,
+        "completion_tokens": 512,
+        "total_tokens": 1646,
+        "prompt_tokens_details": {
+          "cached_tokens": 0,
+          "cache_write_tokens": 1134
+        }
+      },
+      "finish": "length"
+    },
+    {
+      "usage": {
+        "prompt_tokens": 1111,
+        "completion_tokens": 512,
+        "total_tokens": 1623,
+        "prompt_tokens_details": {
+          "cached_tokens": 0,
+          "cache_write_tokens": 1111
+        }
+      },
+      "finish": "length"
+    },
+    {
+      "usage": {
+        "prompt_tokens": 1144,
+        "completion_tokens": 512,
+        "total_tokens": 1656,
+        "prompt_tokens_details": {
+          "cached_tokens": 0,
+          "cache_write_tokens": 1144
+        }
+      },
+      "finish": "length"
+    },
+    {
+      "usage": {
+        "prompt_tokens": 1068,
+        "completion_tokens": 512,
+        "total_tokens": 1580,
+        "prompt_tokens_details": {
+          "cached_tokens": 0,
+          "cache_write_tokens": 1068
+        }
+      },
+      "finish": "length"
+    },
+    {
+      "usage": {
+        "prompt_tokens": 1085,
+        "completion_tokens": 512,
+        "total_tokens": 1597,
+        "prompt_tokens_details": {
+          "cached_tokens": 0,
+          "cache_write_tokens": 1085
+        }
+      },
+      "finish": "length"
+    },
+    {
+      "usage": {
+        "prompt_tokens": 1148,
+        "completion_tokens": 512,
+        "total_tokens": 1660,
+        "prompt_tokens_details": {
+          "cached_tokens": 0,
+          "cache_write_tokens": 1148
+        }
+      },
+      "finish": "length"
+    }
+  ],
+  "environment_overrides": {
+    "DS4_M5_BATCH_GDP_GATE_OVERLAP": "1",
+    "DS4_M5_MIXER_SMALL_OVERLAP": "1",
+    "DS4_M5_GDP_SESSION_BATCH": "1"
+  },
+  "adaptive_mtp_last": [
+    "ds4: Mistral adaptive MTP sessions=12 mode=plain plain=229.6 t/s spec=203.8 t/s"
+  ],
+  "full_width_profiles": 7,
+  "profile_medians": {
+    "sessions": 12.0,
+    "rows": 12.38,
+    "draft_ms": 1.06,
+    "target_ms": 51.06,
+    "sample_ms": 0.2,
+    "advance_ms": 0.08,
+    "acceptance_pct": 33.3,
+    "emitted_tps": 232.0
+  }
+}

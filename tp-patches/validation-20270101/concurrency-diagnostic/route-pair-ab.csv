@@ -1,0 +1,2 @@
+model,concurrency,ctx,status,prefill_tps,last_ttft_s,decode_agg_tps,decode_stream_tps,decode_wall_tps,step_ms_mean,step_ms_p50,step_ms_p95,step_ms_max,mixed_step_ms_p50,mixed_step_ms_p95,mixed_decode_tps,mixed_prefill_tps,estimate_gib,predicted_gib,footprint_gib
+Mistral 5 Nano,12,512,ok,1350.86,4.548,228.12,19.01,226.07,52.603,52.550,53.309,53.563,0.000,0.000,0.00,0.00,3.62,0.79,0.79
