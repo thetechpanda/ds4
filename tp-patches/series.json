@@ -1,7 +1,7 @@
 {
   "version": 1,
   "base": "18495dccf94a1f15c5e3442437dcfc01f1649859",
-  "target_tree": "0b6f998d86517757184ad3bed5db37e4c1ab554b",
+  "target_tree": "f1e905f27a5b3e0bdd5e84642e9d4e2a32c10350",
   "steps": [
     {
       "kind": "local",
@@ -3076,6 +3076,36 @@
       ],
       "scope": "Adapt stale EVICT pruning to current shared cache refresh; opt-in age threshold",
       "rebased_commit": "fe62e396145be66bfa1aa729df39ea69d328488a"
+    },
+    {
+      "kind": "local",
+      "role": "feature",
+      "reason": "Preserve repeated values across separate browser page blocks",
+      "file": "0026.28-pr1534-page-extraction-values.patch",
+      "sha256": "be27a907d8196e544021cedc1947ec4ed0fad3d849b1275a9a0e59e71f35e251",
+      "tree": "3447fa982e63b4f42a7290bf5eb814711453bbcc",
+      "pr": 1534,
+      "head_at_audit": "bb1b99fd615ad75e77d9637343b55ba87c28512a",
+      "source_commits": [
+        "bb1b99fd615ad75e77d9637343b55ba87c28512a"
+      ],
+      "scope": "Preserve repeated values across separate browser page blocks; exact upstream head applied cleanly to current Edge",
+      "rebased_commit": "4fcd52fda72b7766d5e0aae55658d1c85b4ce29f"
+    },
+    {
+      "kind": "local",
+      "role": "feature",
+      "reason": "Skip JSON strings without allocating and copy safe runs in bulk",
+      "file": "0026.29-pr1522-json-skip-allocations.patch",
+      "sha256": "ebd27d46b65c65f4fd1d26a7638b55034c56c73c6aebbb4bbed6bb4f1c36c766",
+      "tree": "f1e905f27a5b3e0bdd5e84642e9d4e2a32c10350",
+      "pr": 1522,
+      "head_at_audit": "9dc323490fc1eff963994c6353056b1f03cd8e36",
+      "source_commits": [
+        "9dc323490fc1eff963994c6353056b1f03cd8e36"
+      ],
+      "scope": "Skip JSON strings without allocating and copy safe runs in bulk; exact upstream head applied cleanly to current Edge",
+      "rebased_commit": "1c94da7277f6fb79e3212ae174a6a481602f190e"
     }
   ],
   "tracked_heads": {
@@ -3157,7 +3187,9 @@
     "986": "ba4b40eeac9ab1e6274b977317e561fdc8b041a4",
     "711": "a2def2637af087e0fe3d7b8ee56147bf2547d602",
     "814": "a80811efd64a138d7b62a30b99517ca93ddfd376",
-    "1373": "a6afd26d689f7c6a6b1ce44307eef97ade09e0cb"
+    "1373": "a6afd26d689f7c6a6b1ce44307eef97ade09e0cb",
+    "1534": "bb1b99fd615ad75e77d9637343b55ba87c28512a",
+    "1522": "9dc323490fc1eff963994c6353056b1f03cd8e36"
   },
   "local_fixes": [
     {
@@ -4096,6 +4128,22 @@
       "observed_head": "a6afd26d689f7c6a6b1ce44307eef97ade09e0cb",
       "step": "0026.27-pr1373-prune-stale-evicts.patch",
       "head_review": "Adapted prune logic to shared cache refresh"
+    },
+    "1534": {
+      "github_state": "open",
+      "integration": "merge-local",
+      "historical_source_head": "bb1b99fd615ad75e77d9637343b55ba87c28512a",
+      "observed_head": "bb1b99fd615ad75e77d9637343b55ba87c28512a",
+      "step": "0026.28-pr1534-page-extraction-values.patch",
+      "head_review": "Preserve repeated values across separate browser page blocks; exact upstream head applied cleanly to current Edge"
+    },
+    "1522": {
+      "github_state": "open",
+      "integration": "merge-local",
+      "historical_source_head": "9dc323490fc1eff963994c6353056b1f03cd8e36",
+      "observed_head": "9dc323490fc1eff963994c6353056b1f03cd8e36",
+      "step": "0026.29-pr1522-json-skip-allocations.patch",
+      "head_review": "Skip JSON strings without allocating and copy safe runs in bulk; exact upstream head applied cleanly to current Edge"
     }
   }
 }

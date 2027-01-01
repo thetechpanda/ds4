@@ -41,6 +41,24 @@ The isolated recipe now has 111 steps. PR #986 (`ba4b40eeac9a`), PR #711
 state. The 111-step patch application completed against pinned main. The candidate compiled and the model-free server suite passed after the server closed. An isolated Mistral Nano server at 32K context loaded the model, processed a 3,587-token prompt in 2.77 s, then reused 2,048 disk tokens on a 3,595-token follow-up in 1.42 s. This is a cache smoke check, not a matched 12-session performance comparison. PR #186 compression is skipped at the user's request. PR #711 is partial-local because this candidate integrates Mistral payload accounting only. The running server remains on the earlier
 Edge binary.
 
+## 1 January 2027 — recent PR review and import
+
+Upstream main remains `18495dccf94a1f15c5e3442437dcfc01f1649859`.
+Current open heads [#1534](https://github.com/antirez/ds4/pull/1534)
+`bb1b99fd615a` and [#1522](https://github.com/antirez/ds4/pull/1522)
+`9dc323490fc1` each apply cleanly as separate final recipe steps.
+#1534 preserves repeated values in separate page table cells and list items.
+#1522 avoids allocations when skipping JSON strings. The 113-step recipe tree
+is `f1e905f27a5b3e0bdd5e84642e9d4e2a32c10350`.
+
+[#1531](https://github.com/antirez/ds4/pull/1531) is open at
+`01b7cb085024`. It batches the final Mistral vocabulary projection and is
+stacked on #1505. The author reports a faster all-layer batch path in #1533,
+so this is deferred pending comparison with Edge's existing native session
+batch and the newer proposal. [#1530](https://github.com/antirez/ds4/pull/1530)
+is a broader lazy model lifecycle change and is outside the resident-server
+performance/cache import.
+
 ## 1 January 2027 — upstream refresh
 
 Fetched `antirez/ds4` main at `18495dccf94a1f15c5e3442437dcfc01f1649859` and all 73 tracked pull-request heads.
