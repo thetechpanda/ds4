@@ -1,8 +1,8 @@
 diff --git a/ds4_server.c b/ds4_server.c
-index 214c00ec0850d7eea7f8a702b88aee78e80af858..cc8b290052352602a0bfbedce1188bd7136b0d12 100644
+index 4ca5becbbff04957c7ab13f0e8f3ca1c1d5808d3..349b7ba10ae5031baa9163713b3830c0f1de51a0 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -8576,6 +8576,40 @@ static void observe_tool_markers(const dsml_decode_tracker *tracker,
+@@ -8620,6 +8620,40 @@ static void observe_tool_markers(const dsml_decode_tracker *tracker,
          *orphan_end = true;
  }
  
@@ -43,7 +43,7 @@ index 214c00ec0850d7eea7f8a702b88aee78e80af858..cc8b290052352602a0bfbedce1188bd7
  static size_t tool_param_value_stream_safe_len(const char *raw, size_t start,
                                                 size_t raw_len, const char *param_end,
                                                 bool is_string) {
-@@ -16430,6 +16464,8 @@ decode_again:
+@@ -16630,6 +16664,8 @@ decode_again:
      bool saw_tool_end = false;
      bool saw_orphan_tool_end = false;
      bool client_stop = false;
@@ -52,7 +52,7 @@ index 214c00ec0850d7eea7f8a702b88aee78e80af858..cc8b290052352602a0bfbedce1188bd7
      size_t tool_scan_from = 0;
      int next_tool_progress = 128;
      int next_decode_log = 50;
-@@ -16472,7 +16508,9 @@ decode_again:
+@@ -16672,7 +16708,9 @@ decode_again:
              temperature = 0.0f;
          }
          const int eos_token = ds4_token_eos(s->engine);
@@ -63,7 +63,7 @@ index 214c00ec0850d7eea7f8a702b88aee78e80af858..cc8b290052352602a0bfbedce1188bd7
              ds4_session_argmax_ignoring_eos(slot->session,
                                              j->req.think_mode) :
              ds4_session_sample(slot->session, temperature, top_k,
-@@ -16482,9 +16520,27 @@ decode_again:
+@@ -16682,9 +16720,27 @@ decode_again:
              snprintf(err, sizeof(err), "failed to select a non-EOS token");
              break;
          }
@@ -94,7 +94,7 @@ index 214c00ec0850d7eea7f8a702b88aee78e80af858..cc8b290052352602a0bfbedce1188bd7
              finish = "stop";
              stop_detail = "stop token";
              stop_token = token;
-@@ -16511,7 +16567,7 @@ decode_again:
+@@ -16711,7 +16767,7 @@ decode_again:
          int toks[17];
          int ntok = 0;
          const int block_start = ds4_session_pos(slot->session);
@@ -103,7 +103,7 @@ index 214c00ec0850d7eea7f8a702b88aee78e80af858..cc8b290052352602a0bfbedce1188bd7
              ds4_engine_mtp_draft_tokens(s->engine) > 1 &&
              getenv("DS4_MTP_SPEC_DISABLE") == NULL)
          {
-@@ -16532,7 +16588,7 @@ decode_again:
+@@ -16732,7 +16788,7 @@ decode_again:
                  finish = "error";
                  break;
              }
@@ -112,7 +112,7 @@ index 214c00ec0850d7eea7f8a702b88aee78e80af858..cc8b290052352602a0bfbedce1188bd7
                     max_tokens - completion >= 2 && !j->req.ignore_eos &&
                     (!ds4_engine_mtp_exact_sampling(s->engine) || temperature == 0.0f) &&
                     getenv("DS4_MTP_SPEC_DISABLE") == NULL) {
-@@ -16541,7 +16597,7 @@ decode_again:
+@@ -16741,7 +16797,7 @@ decode_again:
                  finish = "error";
                  break;
              }
@@ -121,7 +121,7 @@ index 214c00ec0850d7eea7f8a702b88aee78e80af858..cc8b290052352602a0bfbedce1188bd7
                     max_tokens - completion >= 2 && !j->req.ignore_eos &&
                     getenv("DS4_MTP_SPEC_DISABLE") == NULL) {
              server_sampled_mtp sampled_mtp = {
-@@ -16585,6 +16641,13 @@ decode_again:
+@@ -16785,6 +16841,13 @@ decode_again:
              if (ds4_token_is_stop_for_think_mode(s->engine,
                                                   token,
                                                   j->req.think_mode)) {
@@ -135,7 +135,7 @@ index 214c00ec0850d7eea7f8a702b88aee78e80af858..cc8b290052352602a0bfbedce1188bd7
                  finish = "stop";
                  stop_detail = "stop token";
                  stop_token = token;
-@@ -16950,9 +17013,10 @@ decode_again:
+@@ -17150,9 +17213,10 @@ decode_again:
          saw_tool_start && !saw_tool_end && strcmp(finish, "error") != 0)
      {
          server_log(DS4_LOG_WARNING,
@@ -148,7 +148,7 @@ index 214c00ec0850d7eea7f8a702b88aee78e80af858..cc8b290052352602a0bfbedce1188bd7
          trace_event(s, trace_id, "incomplete tool call: stop=%s token=%d generated=%d limit=%d room=%d",
                      stop_detail, stop_token, completion, max_tokens, room);
      }
-@@ -25430,11 +25494,29 @@ static void test_qwen_decode_tracker_markers(void) {
+@@ -25802,11 +25866,29 @@ static void test_qwen_decode_tracker_markers(void) {
          free(prefix);
          TEST_ASSERT(!end || n == len);
          TEST_ASSERT(!orphan);
@@ -178,7 +178,7 @@ index 214c00ec0850d7eea7f8a702b88aee78e80af858..cc8b290052352602a0bfbedce1188bd7
  static void test_tool_body_escape_round_trip(void) {
      const char *ends[] = {DS4_PARAM_END, "</arg_key>", "</arg_value>",
                           "</tool_result>", "</tool_response>"};
-@@ -30344,6 +30426,7 @@ static void ds4_server_unit_tests_run(void) {
+@@ -30808,6 +30890,7 @@ static void ds4_server_unit_tests_run(void) {
      test_multimodal_tool_visible_checkpoint();
      test_legacy_qwen_tool_visible_boundary();
      test_qwen_decode_tracker_markers();

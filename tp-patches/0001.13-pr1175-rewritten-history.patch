@@ -1,5 +1,5 @@
 diff --git a/ds4_server.c b/ds4_server.c
-index 2a66d524..16e4bdbb 100644
+index e763dbb2671d3064dc1cb33c01867b6d90e26354..6cf5251044622cef32a19f77806da4ab702f50e7 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
 @@ -4192,7 +4192,12 @@ static void responses_prepare_live_continuation(server *s, request *r,
@@ -159,7 +159,7 @@ index 2a66d524..16e4bdbb 100644
          live_tool_state_free(&slot.responses_live);
          ds4_session_free_test_checkpoint(slot.session);
 diff --git a/tests/test_server_vision_live_state.py b/tests/test_server_vision_live_state.py
-index db976256..35ac612a 100644
+index db9762569affa6123b237718e2953530339112c8..35ac612a7142eb1c726fecaeaa61ff49490a8c43 100644
 --- a/tests/test_server_vision_live_state.py
 +++ b/tests/test_server_vision_live_state.py
 @@ -26,6 +26,8 @@ Sections:

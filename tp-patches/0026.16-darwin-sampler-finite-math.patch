@@ -1,8 +1,8 @@
 diff --git a/Makefile b/Makefile
-index f962e6f1..c7396ad2 100644
+index 56dc1c679d66dc1b83e1023d58ecc58021f46ea0..c1cfd2533cc77c7dba150ef5303041ccd1d76145 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -78,6 +78,11 @@ ifeq ($(UNAME_S),Darwin)
+@@ -90,6 +90,11 @@ ifeq ($(UNAME_S),Darwin)
  
  all: ds4 ds4-server ds4-bench ds4-eval ds4-agent
  

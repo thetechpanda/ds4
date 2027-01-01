@@ -1,9 +1,9 @@
 diff --git a/README.md b/README.md
-index 7a3b75f49e7316bb49405b873bffd4b532fe02c3..6c89e3b41b6e3665ad17022f3f6459b816123185 100644
+index d3327210736a5696c748094612623892a1a16475..d6c4d2513a11eb49787e2dbc201bbc067ea1e877 100644
 --- a/README.md
 +++ b/README.md
-@@ -372,6 +372,7 @@ DGX Spark results, comparison conditions, and benchmark commands.
-
+@@ -449,6 +449,7 @@ DGX Spark results, comparison conditions, and benchmark commands.
+ 
  - [Models and vision](docs/MODELS.md): Flash, PRO, GLM, Qwen, and matching encoders.
  - [Qwen3.8 Flash Next](docs/QWEN38_FLASH_NEXT.md): model setup, MTP, vision, and validation.
 +- [Mistral 5](docs/MISTRAL5.md): conversion, inference, and a [measured performance matrix](docs/MISTRAL5_PERFORMANCE.md).
@@ -11,19 +11,19 @@ index 7a3b75f49e7316bb49405b873bffd4b532fe02c3..6c89e3b41b6e3665ad17022f3f6459b8
  - [SSD streaming](docs/SSD_STREAMING.md): run larger than RAM and size the cache.
  - [Inference across machines](docs/DISTRIBUTED.md): two-Mac TP/RDMA and layer pipelines.
 diff --git a/docs/MISTRAL5.md b/docs/MISTRAL5.md
-index 4908664d7480690d588a369a87feed787aa6fa3b..0bc9adb67bad5530c296a2b3a159c1ad05e61e3c 100644
+index c0a12e4e32b465034439172a57de0ac188258504..080c80621884eec4cf3d23ae63900daf8061886f 100644
 --- a/docs/MISTRAL5.md
 +++ b/docs/MISTRAL5.md
 @@ -1,5 +1,8 @@
  # Mistral 5 conversion notes
-
+ 
 +See the [Mistral performance page](MISTRAL5_PERFORMANCE.md) for the measured
 +Edge profile, feature-by-feature results, combined runs and output caveats.
 +
  See [Models](MODELS.md#mistral-5) for the commands to convert and run
  [Nano](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview)
  and [Flash](https://huggingface.co/mistralai/NemoChonk-Flash-422B-A24B-Preview).
-@@ -142,8 +145,9 @@ matrix kernels and produce different logits. Set
+@@ -148,8 +151,9 @@ matrix kernels and produce different logits. Set
  single-session path and avoid those packed-width differences. Set the value
  to `packed` to select the default packed path explicitly. Serial mode does
  not promise bit-identical logits across different continuation or cancellation
@@ -32,13 +32,13 @@ index 4908664d7480690d588a369a87feed787aa6fa3b..0bc9adb67bad5530c296a2b3a159c1ad
 +histories. This control applies to `ds4_sessions_prefill_mistral_batch`.
 +The Edge server calls it for eligible native prompt groups. Ordinary CLI
 +prefill and ungrouped requests use their usual single-session paths.
-
+ 
  Big batches are particularly useful with the SSD. Once we read an expert
  we can use it for all the tokens in the batch that need it. We also try
-@@ -288,6 +292,67 @@ The small differences go in both directions. These tests can catch a
+@@ -294,6 +298,67 @@ The small differences go in both directions. These tests can catch a
  broken kernel but can't establish that two builds will always give the
  same answer.
-
+ 
 +## Serving Nano with the Edge performance profile
 +
 +The Edge launcher enables the retained resident-Metal fast paths by default.
@@ -101,7 +101,7 @@ index 4908664d7480690d588a369a87feed787aa6fa3b..0bc9adb67bad5530c296a2b3a159c1ad
 +before choosing a profile.
 +
  ## Generating text with Nano
-
+ 
  The 51.38 GiB MXFP4 file includes the predictor. Add `--mtp` to use it
 diff --git a/docs/MISTRAL5_PERFORMANCE.md b/docs/MISTRAL5_PERFORMANCE.md
 new file mode 100644

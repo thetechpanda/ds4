@@ -1,8 +1,8 @@
 diff --git a/Makefile b/Makefile
-index fa1cb0d55f66b81b6325f5de6f6c83c929e25dff..16e4a3a171fd7591177f846daed8321494cf4049 100644
+index a60b4e8db98ad5f3852781c96bf12e2415a985dd..1134ff36f8ef7b8b98fae1be93d874ab6013f816 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -178,6 +178,15 @@ tests/test_metal_tp_cancel: tests/test_metal_tp_cancel.c ds4.h ds4_tp.h $(CORE_O
+@@ -190,6 +190,15 @@ tests/test_metal_tp_cancel: tests/test_metal_tp_cancel.c ds4.h ds4_tp.h $(CORE_O
  test-metal-session-batch: tests/test_metal_session_batch
  	DS4_TEST_MODEL="$(DS4_TEST_MODEL)" ./tests/test_metal_session_batch
  

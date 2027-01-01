@@ -1,8 +1,8 @@
 diff --git a/Makefile b/Makefile
-index 9dfd9137565811d9dd8fcafcb4e4e6a8a0964e26..7470fa75f7d044dc004ba05757d9595b1482af4e 100644
+index a1e1cf824a9ecb1e7e8aa137250644a26f769821..fc468f549b64129c27899d4b8c7e432471b2896b 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -358,7 +358,7 @@ test-metal-qwen4-mxfp4-stage: tests/test_metal_qwen4_mxfp4_stage
+@@ -370,7 +370,7 @@ test-metal-qwen4-mxfp4-stage: tests/test_metal_qwen4_mxfp4_stage
  tests/test_qwen4_ssd_experts.o: tests/test_qwen4_ssd_experts.c ds4_gpu.h
  	$(CC) $(CFLAGS) -fno-fast-math -I. -c -o $@ $<
  
@@ -11,7 +11,7 @@ index 9dfd9137565811d9dd8fcafcb4e4e6a8a0964e26..7470fa75f7d044dc004ba05757d9595b
  	$(CC) $(OBJCFLAGS) -include tests/qwen4_ssd_pread_probe.h -c -o $@ ds4_metal.m
  
  tests/test_qwen4_ssd_experts: tests/test_qwen4_ssd_experts.o $(filter-out ds4_metal.o,$(CORE_OBJS)) tests/ds4_metal_qwen_ssd.o
-@@ -411,7 +411,7 @@ test-metal-ssd-experts: tests/test_metal_ssd_experts
+@@ -423,7 +423,7 @@ test-metal-ssd-experts: tests/test_metal_ssd_experts
  	./tests/test_metal_ssd_experts --q4
  	./tests/test_metal_ssd_experts --mxfp4
  
@@ -20,9 +20,9 @@ index 9dfd9137565811d9dd8fcafcb4e4e6a8a0964e26..7470fa75f7d044dc004ba05757d9595b
  	$(CC) $(OBJCFLAGS) -I. -c -o $@ $<
  
  tests/test_metal_ssd_reuse: tests/test_metal_ssd_reuse.o ds4_image.o
-@@ -1053,7 +1053,7 @@ ds4_eval_cpu.o: ds4_eval.c ds4_eval_cases.h ds4.h ds4_ssd.h ds4_distributed.h ds
- ds4_agent_cpu.o: ds4_agent.c ds4.h ds4_ssd.h ds4_distributed.h ds4_help.h ds4_prompt_prefix.h ds4_kvstore.h ds4_web.h linenoise.h ds4_json.h
- 	$(CC) $(CFLAGS) -DDS4_NO_GPU -c -o $@ ds4_agent.c
+@@ -1065,7 +1065,7 @@ ds4_eval_cpu.o: ds4_eval.c ds4_eval_cases.h ds4.h ds4_ssd.h ds4_distributed.h ds
+ ds4_agent_cpu.o: ds4_agent.c ds4.h ds4_image.h ds4_ssd.h ds4_distributed.h ds4_help.h ds4_prompt_prefix.h ds4_kvstore.h ds4_web.h linenoise.h ds4_json.h ds4_agent_api.h
+ 	$(CC) $(CFLAGS) $(AGENT_API_FLAGS) -DDS4_NO_GPU -c -o $@ ds4_agent.c
  
 -ds4_metal.o: ds4_metal.m ds4_metal_device.h ds4.h ds4_gpu.h ds4_gpu_tp.h ds4_deepseek41_gpu.h ds4_image.h $(METAL_SRCS)
 +ds4_metal.o: ds4_metal.m ds4_metal_device.h ds4.h ds4_gpu.h ds4_gpu_tp.h ds4_deepseek41_gpu.h ds4_image.h ds4_metal_stream_overlap.inc ds4_metal_stream_handshake.inc $(METAL_SRCS)
@@ -30,10 +30,10 @@ index 9dfd9137565811d9dd8fcafcb4e4e6a8a0964e26..7470fa75f7d044dc004ba05757d9595b
  
  tests/test_glm53_kda.o: tests/test_glm53_kda.c ds4_gpu.h
 diff --git a/docs/QWEN38_FLASH_NEXT.md b/docs/QWEN38_FLASH_NEXT.md
-index d99c60f4a594c550c05dcdc105200d2acac52b8f..68c1b7f7b05a0762f1e72d0405c9dc81c3258a7a 100644
+index 65635bb373bb9e6e7d190962f6e7052dba74f03d..9536573caabc8cd81224ca8ed7f7b056c3bb3103 100644
 --- a/docs/QWEN38_FLASH_NEXT.md
 +++ b/docs/QWEN38_FLASH_NEXT.md
-@@ -214,6 +214,63 @@ replays the retained prefix on the next evaluation. The native context is
+@@ -213,6 +213,63 @@ replays the retained prefix on the next evaluation. The native context is
  262144 tokens; `DS4_QWEN4_YARN_FACTOR=2` or `=4` enables static YaRN for
  longer contexts, with a possible quality cost on shorter prompts.
  
@@ -98,10 +98,10 @@ index d99c60f4a594c550c05dcdc105200d2acac52b8f..68c1b7f7b05a0762f1e72d0405c9dc81
  
  The established M1 Max simdgroup optimizations also apply to Apple M2, M3
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 460fe7f3ad51d463978539a7772bb83df15f80d4..d9122c345c942eecbb83e0cc62e92978f24d6890 100644
+index 58be7b9d0afdc432ef495adcfdde41886c8cfcd2..69eda200052579477ad978f2b7be83004d711a8d 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -9740,11 +9740,8 @@ int ds4_gpu_flush_encoder(void) {
+@@ -9760,11 +9760,8 @@ int ds4_gpu_flush_encoder(void) {
      return 1;
  }
  
@@ -115,7 +115,7 @@ index 460fe7f3ad51d463978539a7772bb83df15f80d4..d9122c345c942eecbb83e0cc62e92978
      ds4_gpu_close_batch_encoder();
      id<MTLCommandBuffer> cb = g_batch_cb;
      g_batch_cb = nil;
-@@ -9752,6 +9749,14 @@ int ds4_gpu_flush_commands(void) {
+@@ -9772,6 +9769,14 @@ int ds4_gpu_flush_commands(void) {
      [cb commit];
      [g_pending_cbs addObject:cb];
      ds4_gpu_stream_expert_cache_note_batch_committed();
@@ -130,7 +130,7 @@ index 460fe7f3ad51d463978539a7772bb83df15f80d4..d9122c345c942eecbb83e0cc62e92978
  
      g_batch_cb = ds4_gpu_new_command_buffer();
      g_batch_has_work = NO;
-@@ -12023,11 +12028,13 @@ int ds4_gpu_synchronize(void) {
+@@ -12043,11 +12048,13 @@ int ds4_gpu_synchronize(void) {
  static void qwen4_nax_release_scratch(void);
  static void qwen4_batch_release_scratch(void);
  
@@ -144,7 +144,7 @@ index 460fe7f3ad51d463978539a7772bb83df15f80d4..d9122c345c942eecbb83e0cc62e92978
          ds4_gpu_decode_pipeline_fast_cache_reset();
          ds4_gpu_parallel_ffn_reset_state(YES);
          if (g_batch_cb) {
-@@ -17263,6 +17270,46 @@ static void ds4_gpu_stream_expert_pending_load_release_buffers(
+@@ -17292,6 +17299,46 @@ static void ds4_gpu_stream_expert_pending_load_release_buffers(
      }
  }
  
@@ -191,7 +191,7 @@ index 460fe7f3ad51d463978539a7772bb83df15f80d4..d9122c345c942eecbb83e0cc62e92978
  static int ds4_gpu_stream_expert_pending_load_install(
          ds4_gpu_stream_expert_pending_load *p,
          ds4_gpu_stream_expert_cache_entry *entries[DS4_METAL_STREAM_EXPERT_CACHE_MAX_SELECTED],
-@@ -17350,6 +17397,7 @@ static int ds4_gpu_stream_expert_pending_load_finish(
+@@ -17379,6 +17426,7 @@ static int ds4_gpu_stream_expert_pending_load_finish(
  
      const double start_ms = p->start_ms;
      if (!ds4_gpu_stream_expert_pread_pool_wait()) {
@@ -199,7 +199,7 @@ index 460fe7f3ad51d463978539a7772bb83df15f80d4..d9122c345c942eecbb83e0cc62e92978
          ds4_gpu_stream_expert_pending_load_release_buffers(p);
          p->active = 0;
          return 0;
-@@ -17359,6 +17407,7 @@ static int ds4_gpu_stream_expert_pending_load_finish(
+@@ -17388,6 +17436,7 @@ static int ds4_gpu_stream_expert_pending_load_finish(
      const int ok = ds4_gpu_stream_expert_pending_load_install(p,
                                                                entries,
                                                                elapsed_ms);
@@ -207,7 +207,7 @@ index 460fe7f3ad51d463978539a7772bb83df15f80d4..d9122c345c942eecbb83e0cc62e92978
      ds4_gpu_stream_expert_pending_load_release_buffers(p);
      p->n_tasks = 0;
      p->n_loads = 0;
-@@ -17658,6 +17707,7 @@ int ds4_gpu_stream_expert_cache_begin_selected_load(
+@@ -17687,6 +17736,7 @@ int ds4_gpu_stream_expert_cache_begin_selected_load(
                          ds4_gpu_now_ms() - buffer_t0);
              }
              if (!prepared) {
@@ -215,7 +215,7 @@ index 460fe7f3ad51d463978539a7772bb83df15f80d4..d9122c345c942eecbb83e0cc62e92978
                  ds4_gpu_stream_expert_pending_load_release_buffers(p);
                  return 0;
              }
-@@ -17672,6 +17722,7 @@ int ds4_gpu_stream_expert_cache_begin_selected_load(
+@@ -17701,6 +17751,7 @@ int ds4_gpu_stream_expert_cache_begin_selected_load(
          uint8_t *down_dst = (uint8_t *)[p->down_bufs[load_i] contents] +
                               p->down_inners[load_i];
          if (!gate_dst || !up_dst || !down_dst) {
@@ -223,7 +223,7 @@ index 460fe7f3ad51d463978539a7772bb83df15f80d4..d9122c345c942eecbb83e0cc62e92978
              ds4_gpu_stream_expert_pending_load_release_buffers(p);
              return 0;
          }
-@@ -17725,11 +17776,13 @@ int ds4_gpu_stream_expert_cache_begin_selected_load(
+@@ -17754,11 +17805,13 @@ int ds4_gpu_stream_expert_cache_begin_selected_load(
                                             p->n_tasks,
                                             &read_bytes,
                                             &read_ms)) {
@@ -237,7 +237,7 @@ index 460fe7f3ad51d463978539a7772bb83df15f80d4..d9122c345c942eecbb83e0cc62e92978
          ds4_gpu_stream_expert_pending_load_release_buffers(p);
          return 0;
      }
-@@ -18845,22 +18898,9 @@ static int ds4_gpu_stream_expert_cache_prepare_selected_batch(
+@@ -18874,22 +18927,9 @@ static int ds4_gpu_stream_expert_cache_prepare_selected_batch(
          /* clear_layer skips inflight entries, then resets its count. Finish
           * any submitted prefix before releasing payloads or changing counts. */
          if (before_read_called) (void)ds4_gpu_synchronize();
@@ -263,7 +263,7 @@ index 460fe7f3ad51d463978539a7772bb83df15f80d4..d9122c345c942eecbb83e0cc62e92978
          ds4_gpu_stream_expert_cache_clear_layer(layer);
          return 0;
      }
-@@ -53416,7 +53456,7 @@ int ds4_gpu_qwen4_moe_down_tensor(
+@@ -53462,7 +53502,7 @@ int ds4_gpu_qwen4_moe_down_tensor(
      const uint64_t experts_bytes = expert_bytes * n_total_expert;
      const uint64_t shared_bytes = (uint64_t)sh_row_bytes * out_dim;
      qwen4_moe_args args = { n_tokens, n_slots, ff_dim, out_dim, weight_type, row_bytes, expert_bytes,
@@ -272,7 +272,7 @@ index 460fe7f3ad51d463978539a7772bb83df15f80d4..d9122c345c942eecbb83e0cc62e92978
                              {0}, 0u, 0u, 0u };
      qwen4_bind b[5];
      if (n_tokens == 0 || n_slots == 0 || row_bytes == 0 || (ff_dim % 32u) != 0 ||
-@@ -54312,6 +54352,9 @@ static int qwen4_stream_missing_gate_up_ready(
+@@ -54358,6 +54398,9 @@ static int qwen4_stream_missing_gate_up_ready(
      return ok;
  }
  
@@ -282,7 +282,7 @@ index 460fe7f3ad51d463978539a7772bb83df15f80d4..d9122c345c942eecbb83e0cc62e92978
  int ds4_gpu_qwen4_moe_stream_tensor(
          ds4_gpu_tensor *mid, ds4_gpu_tensor *part, const ds4_gpu_tensor *x,
          const ds4_gpu_tensor *selected, const ds4_gpu_tensor *lists, const ds4_gpu_tensor *counts,
-@@ -54372,6 +54415,10 @@ int ds4_gpu_qwen4_moe_stream_tensor(
+@@ -54418,6 +54461,10 @@ int ds4_gpu_qwen4_moe_stream_tensor(
          }
      }
  
@@ -293,7 +293,7 @@ index 460fe7f3ad51d463978539a7772bb83df15f80d4..d9122c345c942eecbb83e0cc62e92978
      int32_t *ids = malloc((size_t)n_ids * sizeof(*ids));
      if (!ids) return 0;
      qwen4_moe_half_pass half_pass = {0};
-@@ -54536,6 +54583,7 @@ int ds4_gpu_qwen4_moe_stream_tensor(
+@@ -54582,6 +54629,7 @@ int ds4_gpu_qwen4_moe_stream_tensor(
      ds4_gpu_tensor_free(overlap.resident_counts);
      ds4_gpu_tensor_free(overlap.missing_counts);
      free(ids);

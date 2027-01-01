@@ -1,8 +1,8 @@
 diff --git a/metal/moe.metal b/metal/moe.metal
-index 1ad4718bb84a44a7158096f27414649a0d414359..3e30e0db32d97c1ebcbd249330321d9424d6be83 100644
+index 8fd569b6def186d6640ab6468a2a6454f5d45f77..03586ed5a51db0aeea1d52a9a982978744571de6 100644
 --- a/metal/moe.metal
 +++ b/metal/moe.metal
-@@ -375,6 +375,265 @@ static constant ulong ds4_metal_iq2xxs_grid[256] = {
+@@ -381,6 +381,265 @@ static constant ulong ds4_metal_iq2xxs_grid[256] = {
  #define ksigns_iq2xs ds4_metal_ksigns_iq2xs
  #define iq2xxs_grid ds4_metal_iq2xxs_grid
  
@@ -268,7 +268,7 @@ index 1ad4718bb84a44a7158096f27414649a0d414359..3e30e0db32d97c1ebcbd249330321d94
  struct block_q2_K {
      uchar scales[QK_K/16];
      uchar qs[QK_K/4];
-@@ -2584,16 +2843,18 @@ void dequantize_iq2_xxs(device const block_iq2_xxs * xb, short il, thread type4x
+@@ -2631,16 +2890,18 @@ void dequantize_iq2_xxs(device const block_iq2_xxs * xb, short il, thread type4x
      const uint32_t aux32_g = q2[0] | (q2[1] << 16);
      const uint32_t aux32_s = q2[2] | (q2[3] << 16);
      thread const uint8_t * aux8 = (thread const uint8_t *)&aux32_g;
@@ -292,7 +292,7 @@ index 1ad4718bb84a44a7158096f27414649a0d414359..3e30e0db32d97c1ebcbd249330321d94
      }
  }
  
-@@ -9552,9 +9813,12 @@ template [[host_name("kernel_mul_mm_id_mxfp4_mpp_packed")]] kernel mm_id_packed_
+@@ -9666,9 +9927,12 @@ template [[host_name("kernel_mul_mm_id_mxfp4_mpp_packed")]] kernel mm_id_packed_
  template [[host_name("kernel_mul_mm_id_iq2_xxs_mpp_packed_m32n128")]] kernel mm_id_packed_t kernel_mul_mm_id_mpp_packed<block_iq2_xxs, QK_NL, dequantize_iq2_xxs, 32, 128>;
  template [[host_name("kernel_mul_mm_id_q2_K_mpp_packed_m32n128")]] kernel mm_id_packed_t kernel_mul_mm_id_mpp_packed<block_q2_K, QK_NL, dequantize_q2_K, 32, 128>;
  
@@ -308,7 +308,7 @@ index 1ad4718bb84a44a7158096f27414649a0d414359..3e30e0db32d97c1ebcbd249330321d94
  template<typename S0, typename S0_4x4, typename S0_8x8, typename S1, typename S1_2x4, typename S1_8x8, typename block_q, short nl, void (*dequantize_func)(device const block_q *, short, thread S0_4x4 &), typename T0, typename T0_4x4, typename T1, typename T1_2x4, bool EXPERT_ADDRESSES = false>
  kernel void kernel_mul_mm_id_mpp(
          constant ds4_metal_args_mul_mm_id & args,
-@@ -9570,7 +9834,7 @@ kernel void kernel_mul_mm_id_mpp(
+@@ -9684,7 +9948,7 @@ kernel void kernel_mul_mm_id_mpp(
          ushort tiisg[[thread_index_in_simdgroup]],
          ushort sgitg[[simdgroup_index_in_threadgroup]]) {
      threadgroup S0 * sa = (threadgroup S0 *)(shmem);
@@ -317,7 +317,7 @@ index 1ad4718bb84a44a7158096f27414649a0d414359..3e30e0db32d97c1ebcbd249330321d94
      threadgroup float *sc = (threadgroup float *)shmem;
  
      constexpr int NR0 = 64;
-@@ -9602,6 +9866,9 @@ kernel void kernel_mul_mm_id_mpp(
+@@ -9716,6 +9980,9 @@ kernel void kernel_mul_mm_id_mpp(
      const short nr0 = (args.ne0 - r0 < NR0) ? (args.ne0 - r0) : NR0;
      const short nr1 = (    neh1 - r1 < NR1) ? (    neh1 - r1) : NR1;
  
@@ -327,7 +327,7 @@ index 1ad4718bb84a44a7158096f27414649a0d414359..3e30e0db32d97c1ebcbd249330321d94
      if (!ds4_tp_owns_expert(im, args.ne02, args.tp_rank, args.tp_world)) {
          for (short j = sgitg; j < nr1; j += 4) {
              const int idj = ids_i32[im*args.ne21 + r1 + j];
-@@ -9618,7 +9885,6 @@ kernel void kernel_mul_mm_id_mpp(
+@@ -9732,7 +9999,6 @@ kernel void kernel_mul_mm_id_mpp(
      const short lr1 = ((short)tiitg/NL1) < nr1 ? ((short)tiitg/NL1) : nr1 - 1;
  
      const short il0 = (tiitg % NL0);
@@ -335,7 +335,7 @@ index 1ad4718bb84a44a7158096f27414649a0d414359..3e30e0db32d97c1ebcbd249330321d94
  
      const int id = ids_i32[im*args.ne21 + r1 + lr1];
  
-@@ -9634,51 +9900,58 @@ kernel void kernel_mul_mm_id_mpp(
+@@ -9748,51 +10014,58 @@ kernel void kernel_mul_mm_id_mpp(
          src0 = reinterpret_cast<device const char *>(
              ((device const uint64_t *)src0)[im]);
      }
@@ -412,7 +412,7 @@ index 1ad4718bb84a44a7158096f27414649a0d414359..3e30e0db32d97c1ebcbd249330321d94
  
              FOR_UNROLL (short i = 0; i < 16; i++) {
                  const short sx = 2*il0 + i/8;
-@@ -9686,10 +9959,12 @@ kernel void kernel_mul_mm_id_mpp(
+@@ -9800,10 +10073,12 @@ kernel void kernel_mul_mm_id_mpp(
                  const short lx = i%8;
                  const short ly = (tiitg/NL0)%8;
  
@@ -426,7 +426,7 @@ index 1ad4718bb84a44a7158096f27414649a0d414359..3e30e0db32d97c1ebcbd249330321d94
          if (FC_mul_mm_bc_inp) {
              for (short i = 0; i < 8; ++i) {
                  const short sx = (tiitg%NL1);
-@@ -9697,36 +9972,46 @@ kernel void kernel_mul_mm_id_mpp(
+@@ -9811,36 +10086,46 @@ kernel void kernel_mul_mm_id_mpp(
                  const short lx = i;
                  const short ly = (tiitg/NL1)%8;
  
@@ -488,7 +488,7 @@ index 1ad4718bb84a44a7158096f27414649a0d414359..3e30e0db32d97c1ebcbd249330321d94
  
      threadgroup_barrier(mem_flags::mem_threadgroup);
  
-@@ -9754,8 +10039,6 @@ kernel void kernel_mul_mm_id_mpp(
+@@ -9868,8 +10153,6 @@ kernel void kernel_mul_mm_id_mpp(
      }
  }
  

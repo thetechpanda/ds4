@@ -1,8 +1,8 @@
 diff --git a/ds4_kvstore.c b/ds4_kvstore.c
-index f5fd0d33c7e16ab0dbad5dcdfc03fddae6de19ac..be302c702fc97c2430dee77e6d46afe2733a51d2 100644
+index b276d0307cb4ef3154f312dd713bb23cbd138cec..d437b2596a7acca72418be46fafec6785dee0855 100644
 --- a/ds4_kvstore.c
 +++ b/ds4_kvstore.c
-@@ -1225,23 +1225,52 @@ int ds4_kvstore_find_text_prefix(ds4_kvstore *kc, const char *prompt_text,
+@@ -1241,23 +1241,52 @@ int ds4_kvstore_find_text_prefix(ds4_kvstore *kc, const char *prompt_text,
      if (!prompt_text) return -1;
      const size_t prompt_bytes = strlen(prompt_text);
      kv_cache_refresh(kc);
@@ -65,10 +65,10 @@ index f5fd0d33c7e16ab0dbad5dcdfc03fddae6de19ac..be302c702fc97c2430dee77e6d46afe2
  }
  
 diff --git a/ds4_server.c b/ds4_server.c
-index bb015ca436f3e1048beecf21ccf7ac5a4bb45ed4..898e8fffbfe02332a1130f05c5aa9c1cbdaeb79c 100644
+index 0eb80f9cd05ae7c37ba1f3ebbf2bdb8b27609d27..e763dbb2671d3064dc1cb33c01867b6d90e26354 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -23623,8 +23623,14 @@ static void test_kv_cache_lookup_uses_longest_text_prefix(void) {
+@@ -24063,8 +24063,14 @@ static void test_kv_cache_lookup_uses_longest_text_prefix(void) {
  
      const char *short_text = "transcript prefix";
      const char *long_text = "transcript prefix with sampled token bytes";
@@ -83,7 +83,7 @@ index bb015ca436f3e1048beecf21ccf7ac5a4bb45ed4..898e8fffbfe02332a1130f05c5aa9c1c
  
      kv_disk_cache kc = {0};
      kc.enabled = true;
-@@ -23638,20 +23644,19 @@ static void test_kv_cache_lookup_uses_longest_text_prefix(void) {
+@@ -24078,20 +24084,19 @@ static void test_kv_cache_lookup_uses_longest_text_prefix(void) {
      TEST_ASSERT(idx >= 0 && kc.entry[idx].tokens == 768);
      TEST_ASSERT(idx >= 0 && kc.entry[idx].text_bytes == strlen(long_text));
      TEST_ASSERT(kv_cache_find_text_prefix(&kc, "transcript prefiX", 2, 32768) < 0);

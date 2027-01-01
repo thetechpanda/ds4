@@ -1,8 +1,8 @@
 diff --git a/ds4.c b/ds4.c
-index d094056272166d33348649e479f80a0a96f8cb78..709427dddc9120c5f4e9e3b08613fbae4e0c078a 100644
+index 66841ddbf744fe5ab0fdeefcb04c8e5057a2fe04..c7dad2becafc292abfe9355065ac53b13a6bbc42 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -82684,6 +82684,15 @@ uint32_t ds4_engine_prefill_chunk(ds4_engine *e) {
+@@ -82847,6 +82847,15 @@ uint32_t ds4_engine_prefill_chunk(ds4_engine *e) {
      return e ? e->prefill_chunk : 0;
  }
  
@@ -19,7 +19,7 @@ index d094056272166d33348649e479f80a0a96f8cb78..709427dddc9120c5f4e9e3b08613fbae
      return e ? e->power_percent : 100;
  }
 diff --git a/ds4.h b/ds4.h
-index 7fbbd71d7e7c73fd3ea3181a19c1b4ff0b8a362c..18eb4daf62447a2b3578193cf8ef9e53a80d346a 100644
+index f25c6ae830247fd528c20332e790d68fb5c1541d..402a4524e31b48bc0f0a6c48a955d98f101ccb3e 100644
 --- a/ds4.h
 +++ b/ds4.h
 @@ -260,6 +260,7 @@ void ds4_engine_close(ds4_engine *e);
@@ -31,10 +31,10 @@ index 7fbbd71d7e7c73fd3ea3181a19c1b4ff0b8a362c..18eb4daf62447a2b3578193cf8ef9e53
  int ds4_engine_set_power(ds4_engine *e, int power_percent);
  const char *ds4_engine_model_name(ds4_engine *e);
 diff --git a/ds4_server.c b/ds4_server.c
-index e2165b0ed9fbb278d4e3ad286d5888f12ea8fd27..0007a8e54aa4db393c12dcd2de49e780b8062d3d 100644
+index 9dc9e135528f96e83c21bd9ca0b90c9c50c5394c..54c21f6cd218a53c681777ba54b2026d75393c40 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -13293,13 +13293,21 @@ static void server_prefill_leave(server *s) {
+@@ -13433,13 +13433,21 @@ static void server_prefill_leave(server *s) {
  
  static int server_prefill_quantum_for(const server *s,
                                        bool generation_active) {
@@ -62,7 +62,7 @@ index e2165b0ed9fbb278d4e3ad286d5888f12ea8fd27..0007a8e54aa4db393c12dcd2de49e780
  }
  
  static int server_prefill_quantum(server *s) {
-@@ -17698,6 +17706,7 @@ static void test_mixed_prefill_quantum_option(void) {
+@@ -17919,6 +17927,7 @@ static void test_mixed_prefill_quantum_option(void) {
      TEST_ASSERT(custom.mixed_prefill_quantum == 2048);
  
      server s = {.mixed_prefill_quantum = custom.mixed_prefill_quantum};

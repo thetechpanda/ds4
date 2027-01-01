@@ -1,8 +1,8 @@
 diff --git a/ds4_server.c b/ds4_server.c
-index 11c7d0d096a2b25e60e256fac30b6428097f87b0..17c21ce82b5462e96b79d6ac3b4e140f30252dd6 100644
+index 151bba72df7d089f3967e135fa2f6687d61d6d49..5954a0a07dd2d7808b3bb01e46fa2e6952983908 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -15949,6 +15949,26 @@ decode_again:
+@@ -16151,6 +16151,26 @@ decode_again:
                  finish = "error";
                  snprintf(err, sizeof(err), "unterminated tool call (%s; token=%d, generated=%d, limit=%d)",
                           stop_detail, stop_token, completion, max_tokens);
@@ -29,7 +29,7 @@ index 11c7d0d096a2b25e60e256fac30b6428097f87b0..17c21ce82b5462e96b79d6ac3b4e140f
              }
          }
          buf_free(&repaired);
-@@ -22385,6 +22405,47 @@ static void test_incomplete_tool_call_keeps_stop_reason(void) {
+@@ -22759,6 +22779,47 @@ static void test_incomplete_tool_call_keeps_stop_reason(void) {
      }
  }
  
@@ -77,7 +77,7 @@ index 11c7d0d096a2b25e60e256fac30b6428097f87b0..17c21ce82b5462e96b79d6ac3b4e140f
  static void test_invalid_qwen_tool_error_suffix(void) {
      request r;
      request_init(&r, REQ_CHAT, 128);
-@@ -27997,6 +28058,7 @@ static void ds4_server_unit_tests_run(void) {
+@@ -28466,6 +28527,7 @@ static void ds4_server_unit_tests_run(void) {
      test_tool_recovery_output_budget();
      test_incomplete_tool_call_terminal_failure_policy();
      test_incomplete_tool_call_keeps_stop_reason();

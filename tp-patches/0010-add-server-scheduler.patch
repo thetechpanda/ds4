@@ -1,8 +1,8 @@
 diff --git a/docs/SERVER.md b/docs/SERVER.md
-index 3b22a81e..812ef5c7 100644
+index 34ebb09e602d33765a4a168d498ce05e3df519a0..0f9ef594ec3ed010c87235fae6a392982bf8a589 100644
 --- a/docs/SERVER.md
 +++ b/docs/SERVER.md
-@@ -146,6 +146,42 @@ use the ordered fallback.
+@@ -147,6 +147,42 @@ use the ordered fallback.
  Long prefills yield to active decoders in bounded intervals, normally 128
  tokens. `--mixed-prefill-quantum N` changes that interval for testing. While
  nothing is decoding, a V4.1 slot prefills in the engine's own chunk.
@@ -46,7 +46,7 @@ index 3b22a81e..812ef5c7 100644
  Metal, where `--mtp` also batches speculative decoding with resident weights
  and uses ordered speculative cycles with SSD expert streaming. Its
 diff --git a/ds4_server.c b/ds4_server.c
-index e96b677d..e19917ad 100644
+index d83b46d9b3bbdb569c6d837107a1d938627f8fc0..00c69d2b4d6e3c471a76cdb7e82fb97e83b58ee3 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
 @@ -4411,6 +4411,25 @@ static bool live_kv_turn_needs_end_token(const char *finish, int stop_token,
@@ -1114,7 +1114,7 @@ index e96b677d..e19917ad 100644
  static void test_multimodal_disk_cache_prefix(void) {
      char markers[1][SERVER_IMAGE_MARKER_BYTES];
      memset(markers, 0, sizeof(markers));
-@@ -29464,9 +29976,23 @@ static void ds4_server_unit_tests_run(void) {
+@@ -29480,9 +29992,23 @@ static void ds4_server_unit_tests_run(void) {
      test_responses_tool_image_output();
      test_server_image_embedding_cache();
      test_batched_prefill_round_robin();

@@ -1,8 +1,8 @@
 diff --git a/ds4.c b/ds4.c
-index b2b5b93a20ffd6030588e70294e78b9e03c6c435..4d6c560a7f15e5fdbff535a30a4ab678a139bcae 100644
+index 8f935d3a2a58a3eb2ed4bf825be55254a1597b9e..429cae039b7a1a22cbc789d9b590159d46b0380c 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -2749,8 +2749,8 @@ static const gguf_type_info gguf_types[] = {
+@@ -2754,8 +2754,8 @@ static const gguf_type_info gguf_types[] = {
      [16] = {"iq2_xxs",256,  66},
      [17] = {"iq2_xs", 256,  74},
      [18] = {"iq3_xxs",256,  98},
@@ -13,7 +13,7 @@ index b2b5b93a20ffd6030588e70294e78b9e03c6c435..4d6c560a7f15e5fdbff535a30a4ab678
      [21] = {"iq3_s",  256, 110},
      [22] = {"iq2_s",  256,  82},
      [23] = {"iq4_xs", 256, 136},
-@@ -2904,6 +2904,50 @@ static bool tensor_nbytes(uint32_t type, uint64_t elements, uint64_t *bytes) {
+@@ -2915,6 +2915,50 @@ static bool tensor_nbytes(uint32_t type, uint64_t elements, uint64_t *bytes) {
      return true;
  }
  
@@ -65,7 +65,7 @@ index b2b5b93a20ffd6030588e70294e78b9e03c6c435..4d6c560a7f15e5fdbff535a30a4ab678
      ds4_cursor c = {
          .base = m->map,
 diff --git a/tests/ds4_test.c b/tests/ds4_test.c
-index 6d2d44d0914b05af8bc93e34e32d49e8056cb6ec..dbdd382c419a9459cc8329da89587c223ee046d2 100644
+index a294508efb9521cdc09bfe8c0a6bdd61e1aec5f0..385cfacc363e8555bcc1c10eb6e1f270b6f10504 100644
 --- a/tests/ds4_test.c
 +++ b/tests/ds4_test.c
 @@ -2,6 +2,7 @@
@@ -76,7 +76,7 @@ index 6d2d44d0914b05af8bc93e34e32d49e8056cb6ec..dbdd382c419a9459cc8329da89587c22
  #ifndef DS4_NO_GPU
  #include "../ds4_gpu.h"
  #include "../ds4_image.h"
-@@ -8220,6 +8221,10 @@ static void test_dspark_verify_depth(void) {
+@@ -8265,6 +8266,10 @@ static void test_dspark_verify_depth(void) {
  }
  #endif
  
@@ -87,7 +87,7 @@ index 6d2d44d0914b05af8bc93e34e32d49e8056cb6ec..dbdd382c419a9459cc8329da89587c22
  static void test_server_unit_group(void) {
      ds4_server_unit_tests_run();
  }
-@@ -8255,6 +8260,7 @@ static const ds4_test_entry test_entries[] = {
+@@ -8300,6 +8305,7 @@ static const ds4_test_entry test_entries[] = {
      {"--mtp-verify-depth", "mtp-verify-depth", "MTP speculative verify commits autoregressive-identical tokens at draft depth > 2", test_mtp_verify_depth},
      {"--dspark-verify-depth", "dspark-verify-depth", "DSpark speculative verify commits autoregressive-identical tokens at draft depth > 2", test_dspark_verify_depth},
  #endif

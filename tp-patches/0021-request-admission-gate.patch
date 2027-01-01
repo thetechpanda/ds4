@@ -1,5 +1,5 @@
 diff --git a/QA_BEFORE_RELEASES.md b/QA_BEFORE_RELEASES.md
-index b8b75ca5..04bbf96f 100644
+index 3e4fd0e2d2e41cf7710f87e98cfa842808fc9e78..37a7e1a9f5718e38fc460dd05cabab1b1ef2dbb7 100644
 --- a/QA_BEFORE_RELEASES.md
 +++ b/QA_BEFORE_RELEASES.md
 @@ -1197,6 +1197,33 @@ output budget and stop reason before blaming inference, parsing or memory.
@@ -37,10 +37,10 @@ index b8b75ca5..04bbf96f 100644
  
  The agent is the most stateful component.  Test it manually, not only by build.
 diff --git a/docs/SERVER.md b/docs/SERVER.md
-index b56ed2e2..bc47e771 100644
+index d3cb3c31c6702d62609e97f46936cc786de226cf..ccbae0443fc7d3e2077402e95c3dc0a06b4ac3d1 100644
 --- a/docs/SERVER.md
 +++ b/docs/SERVER.md
-@@ -182,6 +182,23 @@ slot count. Both chunk sizes are silently clamped from one through one
+@@ -183,6 +183,23 @@ slot count. Both chunk sizes are silently clamped from one through one
  less than the resident slot count, with a minimum of one. Resident KV
  memory is sized by `--batched-session` and `--ctx`.
  
@@ -65,10 +65,10 @@ index b56ed2e2..bc47e771 100644
  resident session. The request ID also identifies the request in `--trace`.
  Queue messages show whether it is waiting for a slot or a prefill turn.
 diff --git a/ds4_help.c b/ds4_help.c
-index a6dab717..74f48fef 100644
+index 9d55349c4bb19c872ddce4fb4aff65ccef6ad503..a73a840c000b415ea6eedac9078768ed62908780 100644
 --- a/ds4_help.c
 +++ b/ds4_help.c
-@@ -359,6 +359,8 @@ static void print_server_api(FILE *fp, const help_colors *c) {
+@@ -371,6 +371,8 @@ static void print_server_api(FILE *fp, const help_colors *c) {
      opt(fp, c, "--trace FILE", "Write prompts, cache decisions, output, and tool calls.");
      opt(fp, c, "--batched-session N", "Keep N resident sessions and batch decode-ready requests.");
      opt(fp, c, "DS4_DISABLE_EMBEDDINGS=1", "Disable /v1/embeddings and skip the background model hash.");
@@ -78,7 +78,7 @@ index a6dab717..74f48fef 100644
      para(fp, c, "Endpoints: /v1/chat/completions, /v1/responses, /v1/completions, and /v1/messages.");
      para(fp, c, "Model endpoint aliases include deepseek-v4-flash and deepseek-v4-pro; both serve the loaded GGUF.");
 diff --git a/ds4_server.c b/ds4_server.c
-index b09d5c8c..7282983b 100644
+index 349b7ba10ae5031baa9163713b3830c0f1de51a0..183b6409c1b89ed7ae1cf5a17a82a39852d84a16 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
 @@ -17,6 +17,7 @@
@@ -598,7 +598,7 @@ index b09d5c8c..7282983b 100644
      if (cfg.trace_path) {
          s.trace = fopen(cfg.trace_path, "w");
          if (!s.trace) {
-@@ -27405,11 +27770,13 @@ static void test_cancel_server_init(server *s) {
+@@ -27421,11 +27786,13 @@ static void test_cancel_server_init(server *s) {
      pthread_cond_init(&s->cv, NULL);
      pthread_mutex_init(&s->model_mu, NULL);
      pthread_cond_init(&s->model_cv, NULL);
@@ -612,7 +612,7 @@ index b09d5c8c..7282983b 100644
      pthread_cond_destroy(&s->model_cv);
      pthread_mutex_destroy(&s->model_mu);
      pthread_cond_destroy(&s->cv);
-@@ -27537,7 +27904,7 @@ static void test_cancel_running_job_keeps_worker_ownership(void) {
+@@ -27553,7 +27920,7 @@ static void test_cancel_running_job_keeps_worker_ownership(void) {
      TEST_ASSERT(slot.running == &j);
  
      slot.running = NULL;
@@ -621,7 +621,7 @@ index b09d5c8c..7282983b 100644
      TEST_ASSERT(j.done);
      test_cancel_job_destroy(&j);
      test_cancel_server_destroy(&s);
-@@ -30670,6 +31037,535 @@ static void test_embedding_mode_suffix(void) {
+@@ -30686,6 +31053,535 @@ static void test_embedding_mode_suffix(void) {
      TEST_ASSERT(!strcmp(suffix, "spark_spec4_vision"));
  }
  
@@ -1157,7 +1157,7 @@ index b09d5c8c..7282983b 100644
  /* The driver is defined just below (it is shared with the gate-fields test);
   * the KV test reuses it, so it needs a forward declaration here. */
  static char *test_dashboard_stats_response(server *s);
-@@ -30829,6 +31725,19 @@ static void ds4_server_unit_tests_run(void) {
+@@ -30845,6 +31741,19 @@ static void ds4_server_unit_tests_run(void) {
      TEST_ASSERT(server_scheduler_from_env(NULL) == SERVER_SCHEDULER_DEFAULT);
      TEST_ASSERT(server_scheduler_from_env("exclusive") == SERVER_SCHEDULER_EXCLUSIVE);
      TEST_ASSERT(server_scheduler_from_env("polite") == SERVER_SCHEDULER_POLITE);

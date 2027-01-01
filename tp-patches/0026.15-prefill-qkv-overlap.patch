@@ -1,8 +1,8 @@
 diff --git a/ds4.c b/ds4.c
-index f86785ca6338a4f82bf25eab3e9de3c40e8a8f2c..d4308b2434d20283db42294d3e38a0fa9401a5c2 100644
+index a491952ea266b0bfade3c6bd27bcd0edc57f0fd0..d7a48d6807cba2c289570983a9538d1fcbe22270 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -76027,6 +76027,22 @@ static bool m5_mixer_input(ds4_m5_gpu_graph *g, const ds4_model *m,
+@@ -76057,6 +76057,22 @@ static bool m5_mixer_input(ds4_m5_gpu_graph *g, const ds4_model *m,
          }
          M5_CC_END();
      }
@@ -26,7 +26,7 @@ index f86785ca6338a4f82bf25eab3e9de3c40e8a8f2c..d4308b2434d20283db42294d3e38a0fa
      (void)overlap_gdp_gate;
  #endif
 diff --git a/tests/ds4_test.c b/tests/ds4_test.c
-index f55923e3d2ff02c313527eb304aa78b0d41eeda0..dee9d95536ba9014bb3837869b88d0feb11c428b 100644
+index bb4ddeeb9bdbabb99b78aacdc30b15f82f94cf0b..5fd9edd0430e7cf90cc4274b6f63f38a603f8f86 100644
 --- a/tests/ds4_test.c
 +++ b/tests/ds4_test.c
 @@ -1130,6 +1130,58 @@ static int test_m5_gdp_session_batch(const char *path) {
@@ -88,7 +88,7 @@ index f55923e3d2ff02c313527eb304aa78b0d41eeda0..dee9d95536ba9014bb3837869b88d0fe
  /* The server's serial trial decodes the 1024-phase token scalar (count=1)
   * while the packed trial decodes it batched (count=2). The prefill is
   * bit-exact under M5_Q8_EXACT, so any residual divergence must come from the
-@@ -8755,6 +8807,8 @@ int main(int argc, char **argv) {
+@@ -8800,6 +8852,8 @@ int main(int argc, char **argv) {
      if (argc == 3 && !strcmp(argv[1], "--mistral5-dsa-wide-long-decode"))
          return test_m5_decode_optimization(argv[2], "DS4_M5_DSA_WIDE_DECODE",
                                             "Mistral 5 wide DSA long decode", 16384);

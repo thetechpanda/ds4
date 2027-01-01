@@ -1,0 +1,48 @@
+{
+  "completed": 0,
+  "failed": 16,
+  "duration_s": 15.319150333001744,
+  "prompt_tokens": 0,
+  "output_tokens": 0,
+  "request_throughput": 0.0,
+  "output_throughput": 0.0,
+  "total_token_throughput": 0.0,
+  "ttft_ms": {
+    "mean": 0.0,
+    "p50": 0.0,
+    "p90": 0.0,
+    "p95": 0.0,
+    "p99": 0.0
+  },
+  "tpot_ms": {
+    "mean": 0.0,
+    "p50": 0.0,
+    "p90": 0.0,
+    "p95": 0.0,
+    "p99": 0.0
+  },
+  "itl_ms": {
+    "mean": 0.0,
+    "p50": 0.0,
+    "p90": 0.0,
+    "p95": 0.0,
+    "p99": 0.0
+  },
+  "e2el_ms": {
+    "mean": 0.0,
+    "p50": 0.0,
+    "p90": 0.0,
+    "p95": 0.0,
+    "p99": 0.0
+  },
+  "config": {
+    "model": "mistral-5-nano",
+    "shape": "concurrency 4",
+    "concurrency": 4,
+    "request_rate": 0.0,
+    "prompt_tokens": 1024,
+    "max_tokens": 256,
+    "requests": 16,
+    "shared_prefix": false
+  }
+}

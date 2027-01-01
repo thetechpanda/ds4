@@ -1,8 +1,8 @@
 diff --git a/ds4_server.c b/ds4_server.c
-index b42d934d98d3070d29555082176aa3ebd2310d57..bb015ca436f3e1048beecf21ccf7ac5a4bb45ed4 100644
+index 6abbd656afbfc8016aeb3267e5a910d5b2f007e8..0eb80f9cd05ae7c37ba1f3ebbf2bdb8b27609d27 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -11756,12 +11756,70 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
+@@ -11896,12 +11896,70 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
  static int kv_cache_try_load(server *s, server_slot *slot, const request *req,
                               ds4_tokens *effective_prompt,
                               char **loaded_path_out,

@@ -112,11 +112,11 @@ index f9bb07168b466e73c7e1de5ef0e5c9d5cdcf41ee..60ffa385383dd14779e202f3b8c00443
  
  Build the default backend first:
 diff --git a/Makefile b/Makefile
-index 7470fa75f7d044dc004ba05757d9595b1482af4e..891015872d3c091bbe860d2dd6e88a486591d3e4 100644
+index fc468f549b64129c27899d4b8c7e432471b2896b..29ca5b75e25a51fb8d11e7c3231d25a609e1081f 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -1575,6 +1575,19 @@ else
- 	$(DS4_LINK) -o $@ ds4_agent_test.o ds4_help.o ds4_prompt_prefix.o ds4_web.o ds4_kvstore.o linenoise.o $(CORE_OBJS) $(DS4_LINK_LIBS)
+@@ -1587,6 +1587,19 @@ else
+ 	$(DS4_LINK) -o $@ ds4_agent_test.o ds4_help.o ds4_prompt_prefix.o ds4_web.o ds4_kvstore.o linenoise.o $(CORE_OBJS) $(DS4_LINK_LIBS) $(AGENT_CURL_LIBS)
  endif
  
 +# CPU-linked runners for model-free checks on hosts without a GPU toolchain.
@@ -135,7 +135,7 @@ index 7470fa75f7d044dc004ba05757d9595b1482af4e..891015872d3c091bbe860d2dd6e88a48
  tests/test_prompt_prefix.o: tests/test_prompt_prefix.c ds4_prompt_prefix.h
  	$(CC) $(CFLAGS) -I. -c -o $@ $<
  
-@@ -1676,12 +1689,16 @@ mtp-verify-depth: ds4_test
+@@ -1688,12 +1701,16 @@ mtp-verify-depth: ds4_test
  		DS4_TEST_MODEL="$(DS4_TEST_MODEL)" DS4_TEST_MTP="$(DS4_TEST_MTP)" ./ds4_test --mtp-verify-depth; \
  	fi
  
@@ -156,7 +156,7 @@ index 7470fa75f7d044dc004ba05757d9595b1482af4e..891015872d3c091bbe860d2dd6e88a48
  	./tests/test_mxfp4_dot
  
  .PHONY: test-download-model
-@@ -1705,7 +1722,7 @@ test-quality-api: tests/test_quality_api.c gguf-tools/quality-testing/score_offi
+@@ -1717,7 +1734,7 @@ test-quality-api: tests/test_quality_api.c gguf-tools/quality-testing/score_offi
  	python3 tests/test_collect_official.py
  
  ds4.o ds4_cpu.o ds4_agent.o ds4_agent_cpu.o ds4_server.o ds4_server_cpu.o \
@@ -165,7 +165,7 @@ index 7470fa75f7d044dc004ba05757d9595b1482af4e..891015872d3c091bbe860d2dd6e88a48
  ds4_cpu_test_hooks.o ds4_cuda_test_hooks.o tests/test_session_state.o \
  tests/test_session_state_gpu.o tests/test_tokenizer.o: ds4_tool_text.h
  
-@@ -1783,7 +1800,7 @@ clean:
+@@ -1795,7 +1812,7 @@ clean:
  	rm -f tests/test_tp_rdma tests/test_tp_link tests/test_tp_tcp tests/test_cuda_tp_link
  	rm -f tests/test_metal_tp_spec
  	rm -f tests/test_metal_tp_cancel
@@ -175,7 +175,7 @@ index 7470fa75f7d044dc004ba05757d9595b1482af4e..891015872d3c091bbe860d2dd6e88a48
  	rm -f ds4-kernel-qwen-production tests/test_qwen4_kernels tests/test_qwen4_cuda tests/test_qwen4_cuda_production tests/test_qwen4_rocm tests/test_qwen4_vision tests/test_qwen4_prefill
  	rm -f speed-bench/session_concurrency_bench
 diff --git a/QA_BEFORE_RELEASES.md b/QA_BEFORE_RELEASES.md
-index 6bc4c56d411652efdadb8471bf20af30cb06ed30..ed0903ecc4dbfce5bf23cb02d9ed85c99e51c67e 100644
+index 293b6d176e63d2a6c131f90079ead9f6772c508a..3e4fd0e2d2e41cf7710f87e98cfa842808fc9e78 100644
 --- a/QA_BEFORE_RELEASES.md
 +++ b/QA_BEFORE_RELEASES.md
 @@ -67,6 +67,8 @@ in this system.

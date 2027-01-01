@@ -1,8 +1,8 @@
 diff --git a/ds4_server.c b/ds4_server.c
-index 0d49096af34df5413fcf6f4b9b9057aeb1124964..b5bc2b597b80407d6e6738873c18e4486955b32c 100644
+index 472930dad0571d896097b43674445b1921456381..8f825afe78afc83cee18984369675d6c641727e4 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -6158,11 +6158,43 @@ static bool send_all(int fd, const void *p, size_t n) {
+@@ -6179,11 +6179,43 @@ static bool send_all(int fd, const void *p, size_t n) {
      return true;
  }
  
@@ -51,7 +51,7 @@ index 0d49096af34df5413fcf6f4b9b9057aeb1124964..b5bc2b597b80407d6e6738873c18e448
              buf_putc(b, '\\');
              buf_putc(b, (char)c);
          } else if (c == '\n') {
-@@ -6177,6 +6209,11 @@ static void json_escape(buf *b, const char *s) {
+@@ -6198,6 +6230,11 @@ static void json_escape(buf *b, const char *s) {
              buf_putc(b, (char)c);
          }
      }
@@ -63,7 +63,7 @@ index 0d49096af34df5413fcf6f4b9b9057aeb1124964..b5bc2b597b80407d6e6738873c18e448
      buf_putc(b, '"');
  }
  
-@@ -6195,7 +6232,6 @@ static char *server_token_debug_text(ds4_engine *e, int token) {
+@@ -6216,7 +6253,6 @@ static char *server_token_debug_text(ds4_engine *e, int token) {
      free(text);
      return buf_take(&escaped);
  }
@@ -71,7 +71,7 @@ index 0d49096af34df5413fcf6f4b9b9057aeb1124964..b5bc2b597b80407d6e6738873c18e448
  #define DS4_DSML "｜DSML｜"
  #define DS4_DSML_SHORT "DSML｜"
  #define DS4_TOOL_CALLS_START "<" DS4_DSML "tool_calls>"
-@@ -24572,6 +24608,28 @@ static void test_json_string_handles_surrogates(void) {
+@@ -24943,6 +24979,28 @@ static void test_json_string_handles_surrogates(void) {
      free(s);
  }
  
@@ -100,7 +100,7 @@ index 0d49096af34df5413fcf6f4b9b9057aeb1124964..b5bc2b597b80407d6e6738873c18e448
  static void test_json_int_handles_non_finite_values(void) {
      const char *p = "NaN";
      int value = -1;
-@@ -27887,6 +27945,7 @@ static void ds4_server_unit_tests_run(void) {
+@@ -28353,6 +28411,7 @@ static void ds4_server_unit_tests_run(void) {
      test_terminal_openai_assistant_prompt_is_repaired();
      test_json_parser_handles_tool_heavy_requests();
      test_json_string_handles_surrogates();

@@ -1,8 +1,8 @@
 diff --git a/ds4.c b/ds4.c
-index 8ece31b3d0091f9f39ff2914ceae64a53c38e36d..4c529801c1968cd867c116aa3e0e5aca3cc43273 100644
+index 4c2e8573808f938e760bd9dfb4ae861c2b9f03f6..91c3c6d19a1b833461a81b049668b814d3585238 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -77159,91 +77159,18 @@ static ds4_gpu_tensor *m5_batch_rows(ds4_gpu_tensor *tensor, uint32_t row,
+@@ -77235,91 +77235,18 @@ static ds4_gpu_tensor *m5_batch_rows(ds4_gpu_tensor *tensor, uint32_t row,
                                 count * cols * sizeof(float));
  }
  
@@ -98,7 +98,7 @@ index 8ece31b3d0091f9f39ff2914ceae64a53c38e36d..4c529801c1968cd867c116aa3e0e5aca
                              (!dsa_batch || strcmp(dsa_batch, "0") != 0);
      if (packed_dsa) {
          uint32_t total = 0;
-@@ -77265,12 +77192,52 @@ static bool m5_graph_batch_mixer_state(ds4_m5_gpu_graph *scratch,
+@@ -77341,12 +77268,52 @@ static bool m5_graph_batch_mixer_state(ds4_m5_gpu_graph *scratch,
      for (int i = 0; i < count; i++) {
          ds4_m5_gpu_graph *g = graphs[i];
          const uint32_t t = widths[i], pos = g->pos;
@@ -156,7 +156,7 @@ index 8ece31b3d0091f9f39ff2914ceae64a53c38e36d..4c529801c1968cd867c116aa3e0e5aca
              ok = ds4_gpu_m5_kv_store_tensor(g->kv_k[il], g->kv_v[il], k, v, t, KV, pos, g->cache_f16) != 0;
              if (ok && packed_dsa) {
                  const uint32_t ih = g_ds4_m5.dsa_n_head, id = g_ds4_m5.dsa_head_dim;
-@@ -77921,8 +77888,6 @@ static bool m5_graph_forward_session_batch(ds4_m5_gpu_graph **graphs,
+@@ -78064,8 +78031,6 @@ static bool m5_graph_forward_session_batch(ds4_m5_gpu_graph **graphs,
      const bool profile_target = !prefill && getenv("DS4_M5_BATCH_TARGET_PROFILE") != NULL;
      const char *gate_overlap = !prefill ? getenv("DS4_M5_BATCH_GDP_GATE_OVERLAP") : NULL;
      const bool overlap_gdp_gate = gate_overlap && strcmp(gate_overlap, "1") == 0;
@@ -165,7 +165,7 @@ index 8ece31b3d0091f9f39ff2914ceae64a53c38e36d..4c529801c1968cd867c116aa3e0e5aca
      const double target_start = profile_target ? m5_now_ms() : 0.0;
      if (!ds4_gpu_tensor_write(g->token_ids, 0, tokens, (uint64_t)T * sizeof(*tokens)) ||
          !ds4_gpu_begin_commands()) return false;
-@@ -77944,8 +77909,7 @@ static bool m5_graph_forward_session_batch(ds4_m5_gpu_graph **graphs,
+@@ -78087,8 +78052,7 @@ static bool m5_graph_forward_session_batch(ds4_m5_gpu_graph **graphs,
              ok = ds4_gpu_m5_wr_read_rms_tensor(g->normed, g->R, m->map, m->size,
                      l->m5_attn_read->abs_offset, l->attn_norm->abs_offset, T, E, WR, DS4_RMS_EPS) &&
                   m5_mixer_input(g, m, l, T, false, overlap_gdp_gate) &&
@@ -176,7 +176,7 @@ index 8ece31b3d0091f9f39ff2914ceae64a53c38e36d..4c529801c1968cd867c116aa3e0e5aca
                  uint32_t heads = g_ds4_m5.gdp_qk_head;
                  uint32_t v_dim = g_ds4_m5.gdp_v_head * g_ds4_m5.gdp_v_head_dim;
 diff --git a/tests/ds4_test.c b/tests/ds4_test.c
-index 7e9b34ab97c76e693bd2cf07fa3f2cfaafeefef4..f7d69a3c86018d366301215593306c75522aa323 100644
+index d6f1356e41148f435029bf247dd0e2df3114c01e..7b43e02111951918e5f5239db60d8411c9ea0cc4 100644
 --- a/tests/ds4_test.c
 +++ b/tests/ds4_test.c
 @@ -1020,10 +1020,8 @@ done:
@@ -219,7 +219,7 @@ index 7e9b34ab97c76e693bd2cf07fa3f2cfaafeefef4..f7d69a3c86018d366301215593306c75
      }
      TEST_ASSERT(rejected > 0);
      fprintf(stderr, "Mistral 5 GDP overlap: %d rejected drafts\n", rejected);
-@@ -8709,9 +8704,7 @@ int main(int argc, char **argv) {
+@@ -8754,9 +8749,7 @@ int main(int argc, char **argv) {
      if (argc == 3 && !strcmp(argv[1], "--mistral5-native-prefill-quality")) return test_m5_native_prefill(argv[2], true);
      if (argc == 3 && !strcmp(argv[1], "--mistral5-decode-order")) return test_m5_decode_order(argv[2]);
      if (argc == 3 && !strcmp(argv[1], "--mistral5-gdp-gate-overlap"))

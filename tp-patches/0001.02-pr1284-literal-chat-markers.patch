@@ -11,10 +11,10 @@ index 337ef43d710ad4b5d52b65df54392c545897c5e4..987b7caed44095478022fa652d0535fa
  /tests/test_qwen4_mtp_prefill
  /tests/test_qwen4_mtp_policy
 diff --git a/Makefile b/Makefile
-index dd0ea676a3cb6edfda33c9a040952198609eb532..fa1cb0d55f66b81b6325f5de6f6c83c929e25dff 100644
+index 8f4c5ed15a8212fe77b804eeec76bd1768efdb96..a60b4e8db98ad5f3852781c96bf12e2415a985dd 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -1201,6 +1201,16 @@ tests/test_qwen4_ngrams.o: tests/test_qwen4_ngrams.c ds4.c ds4.h
+@@ -1213,6 +1213,16 @@ tests/test_qwen4_ngrams.o: tests/test_qwen4_ngrams.c ds4.c ds4.h
  tests/test_qwen4_ngrams: tests/test_qwen4_ngrams.o $(filter-out ds4_cpu.o,$(CPU_CORE_OBJS))
  	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -o $@ $^ $(LDLIBS)
  
@@ -31,7 +31,7 @@ index dd0ea676a3cb6edfda33c9a040952198609eb532..fa1cb0d55f66b81b6325f5de6f6c83c9
  .PHONY: test-qwen4-ngrams
  test-qwen4-ngrams: tests/test_qwen4_ngrams
  	./tests/test_qwen4_ngrams
-@@ -1554,6 +1564,7 @@ test: ds4_test ds4_agent_test ds4-eval q4k-dot-test mxfp4-dot-test test-session-
+@@ -1566,6 +1576,7 @@ test: ds4_test ds4_agent_test ds4-eval q4k-dot-test mxfp4-dot-test test-session-
  	./tests/test_gpu_args
  	./tests/test_gpu_args_cli.sh
  	./tests/test_prompt_prefix
@@ -39,7 +39,7 @@ index dd0ea676a3cb6edfda33c9a040952198609eb532..fa1cb0d55f66b81b6325f5de6f6c83c9
  	./tests/test_sampling
  	./tests/test_deepseek4_vision_image
  	./tests/test_image_decode
-@@ -1620,6 +1631,7 @@ clean:
+@@ -1632,6 +1643,7 @@ clean:
  	rm -f tests/test_mmvq_cuda tests/test_mmvq_rocm
  	rm -f tests/test_qwen4_ngrams
  	rm -f tests/test_qwen4_memory tests/test_qwen4_mtp_policy tests/test_qwen4_ssd_experts
@@ -48,10 +48,10 @@ index dd0ea676a3cb6edfda33c9a040952198609eb532..fa1cb0d55f66b81b6325f5de6f6c83c9
  	rm -f tests/test_qwen4_mtp_prefill
  	rm -f tests/test_qwen4_generation
 diff --git a/docs/SERVER.md b/docs/SERVER.md
-index 07581250012262d8a7e64d3d93a0056f3c65e550..7733cd569e5ced04fecdc802667fd761c387d3c8 100644
+index 593de6a8628ee56052c8bedd3741ccf8d3c6384b..b7e1bf7e03954f70acd85d93914d00746d99fb70 100644
 --- a/docs/SERVER.md
 +++ b/docs/SERVER.md
-@@ -132,6 +132,13 @@ workloads, the controls are `--kv-cache-min-tokens`,
+@@ -153,6 +153,13 @@ workloads, the controls are `--kv-cache-min-tokens`,
  `--kv-cache-boundary-trim-tokens`, and `--kv-cache-boundary-align-tokens`.
  Check `./ds4-server --help` for their defaults.
  
@@ -88,10 +88,10 @@ index 9d168800e66b6e881665229a1daecfbb9baf9456..dbdcf31947e38993afca751b5e45efef
  
  ```sh
 diff --git a/ds4.c b/ds4.c
-index 3c2866a9a24578462b2489f2f8e41ecf2f335d26..8c65994c1e7e5859b82e5e4865c2ed5d22159304 100644
+index d7302ec196cfc6dbaa30d25c38e1208048ae4149..64557c8b2b45f9cce580cffddde269d63166d8d3 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -48084,6 +48084,50 @@ void ds4_tokenize_text(ds4_engine *e, const char *text, ds4_tokens *out) {
+@@ -48133,6 +48133,50 @@ void ds4_tokenize_text(ds4_engine *e, const char *text, ds4_tokens *out) {
      bpe_tokenize_text(&e->vocab, text ? text : "", out);
  }
  
@@ -142,7 +142,7 @@ index 3c2866a9a24578462b2489f2f8e41ecf2f335d26..8c65994c1e7e5859b82e5e4865c2ed5d
  static bool special_token_at(const ds4_vocab *vocab, const char *p, int *token, size_t *len) {
      const unsigned char c = (unsigned char)*p;
      if (c != '<' && c != '[' && c != 0xef) return false;
-@@ -48103,39 +48147,10 @@ static bool special_token_at(const ds4_vocab *vocab, const char *p, int *token,
+@@ -48152,39 +48196,10 @@ static bool special_token_at(const ds4_vocab *vocab, const char *p, int *token,
          *token = id;
          return true;
      }
@@ -186,7 +186,7 @@ index 3c2866a9a24578462b2489f2f8e41ecf2f335d26..8c65994c1e7e5859b82e5e4865c2ed5d
          size_t n = strlen(specials[i].text);
          if (!strncmp(p, specials[i].text, n)) {
              *token = specials[i].token;
-@@ -48146,6 +48161,45 @@ static bool special_token_at(const ds4_vocab *vocab, const char *p, int *token,
+@@ -48195,6 +48210,45 @@ static bool special_token_at(const ds4_vocab *vocab, const char *p, int *token,
      return false;
  }
  
@@ -232,7 +232,7 @@ index 3c2866a9a24578462b2489f2f8e41ecf2f335d26..8c65994c1e7e5859b82e5e4865c2ed5d
  int ds4_mistral5_control_at(ds4_engine *e, const char *text) {
      int token;
      size_t len;
-@@ -48162,27 +48216,80 @@ static void tokenize_rendered_chat_vocab(const ds4_vocab *vocab, const char *tex
+@@ -48211,27 +48265,80 @@ static void tokenize_rendered_chat_vocab(const ds4_vocab *vocab, const char *tex
                                           token_vec *out) {
      if (!text) text = "";
  
@@ -319,7 +319,7 @@ index 3c2866a9a24578462b2489f2f8e41ecf2f335d26..8c65994c1e7e5859b82e5e4865c2ed5d
  void ds4_chat_begin(ds4_engine *e, ds4_tokens *tokens) {
      chat_push_bos_sequence(&e->vocab, tokens);
  }
-@@ -48306,7 +48413,9 @@ void ds4_chat_append_message(ds4_engine *e, ds4_tokens *tokens, const char *role
+@@ -48355,7 +48462,9 @@ void ds4_chat_append_message(ds4_engine *e, ds4_tokens *tokens, const char *role
      if (DS4_MODEL_FAMILY == DS4_MODEL_FAMILY_GLM_DSA) {
          if (!strcmp(role, "system") || !strcmp(role, "developer")) {
              if (vocab->system_id >= 0) token_vec_push(tokens, vocab->system_id);
@@ -330,7 +330,7 @@ index 3c2866a9a24578462b2489f2f8e41ecf2f335d26..8c65994c1e7e5859b82e5e4865c2ed5d
          } else if (!strcmp(role, "assistant")) {
              token_vec_push(tokens, vocab->assistant_id);
              if (strncmp(content, "<think>", 7) != 0 &&
-@@ -48413,6 +48522,58 @@ char *ds4_token_text(ds4_engine *e, int token, size_t *len) {
+@@ -48462,6 +48571,58 @@ char *ds4_token_text(ds4_engine *e, int token, size_t *len) {
      return out;
  }
  
@@ -390,10 +390,10 @@ index 3c2866a9a24578462b2489f2f8e41ecf2f335d26..8c65994c1e7e5859b82e5e4865c2ed5d
      if (!vocab || token < 0) return false;
      if (token == vocab->eos_id) return true;
 diff --git a/ds4.h b/ds4.h
-index b06822b1befe5a1a70c882cd9540d806a5359b6b..1fc3ab4cf70c04deafe013b71231fd0b39728445 100644
+index 9888a09343b0494a9873fd9a9df3bd7f23f9a854..b9df1a4488dd6c5382462fdd9bdd79fa9b07bfec 100644
 --- a/ds4.h
 +++ b/ds4.h
-@@ -389,7 +389,24 @@ void ds4_tokens_append(ds4_tokens *dst, const ds4_tokens *src);
+@@ -397,7 +397,24 @@ void ds4_tokens_append(ds4_tokens *dst, const ds4_tokens *src);
  bool ds4_tokens_starts_with(const ds4_tokens *tokens, const ds4_tokens *prefix);
  
  void ds4_tokenize_text(ds4_engine *e, const char *text, ds4_tokens *out);
@@ -419,10 +419,10 @@ index b06822b1befe5a1a70c882cd9540d806a5359b6b..1fc3ab4cf70c04deafe013b71231fd0b
  void ds4_encode_chat_prompt(
          ds4_engine *e,
 diff --git a/ds4_agent.c b/ds4_agent.c
-index 9ccdf32d1734eec613061ba1a25a0e170574d1db..15a0a311a4b0e63725a8513023a77c509dab80ba 100644
+index 170f92506969ede74f049d2d02c1780cf99ac5e5..17ecce1a8be643f4b9c4bb0310192233b118f113 100644
 --- a/ds4_agent.c
 +++ b/ds4_agent.c
-@@ -1650,10 +1650,14 @@ static void agent_append_system_prompt(ds4_engine *engine, ds4_tokens *tokens,
+@@ -1684,10 +1684,14 @@ static void agent_append_system_prompt(ds4_engine *engine, ds4_tokens *tokens,
          free(tools_prompt);
          return;
      }
@@ -439,18 +439,8 @@ index 9ccdf32d1734eec613061ba1a25a0e170574d1db..15a0a311a4b0e63725a8513023a77c50
              ds4_chat_append_message(engine, tokens, "system", "");
          ds4_tokenize_rendered_chat(engine, tools_prompt, tokens);
      }
-@@ -1712,6 +1716,9 @@ static void agent_worker_maybe_append_system_prompt_reminder(agent_worker *w) {
-     if (ds4_engine_is_mistral5(w->engine) ||
-         agent_tool_syntax_for_engine(w->engine) == AGENT_TOOL_SYNTAX_QWEN) {
-         ds4_chat_append_message(w->engine, &w->transcript, "system", reminder);
-+    } else if (agent_tool_syntax_for_engine(w->engine) == AGENT_TOOL_SYNTAX_GLM) {
-+        ds4_chat_append_message(w->engine, &w->transcript, "system", "");
-+        ds4_tokenize_rendered_chat(w->engine, reminder, &w->transcript);
-     } else {
-         ds4_tokenize_rendered_chat(w->engine, reminder, &w->transcript);
-     }
 diff --git a/ds4_kvstore.c b/ds4_kvstore.c
-index 4eb3022ae5631a662f2b68979ba16a5abbbface0..f83184ffa962ba37c6f778c7f1f805f644d7e4c3 100644
+index a590ebded0e23eb1f35801bb04c35bc5a844f5cc..31f7088bd5622b5d3f9d85bd335cf57eefcfd5f4 100644
 --- a/ds4_kvstore.c
 +++ b/ds4_kvstore.c
 @@ -660,15 +660,8 @@ void ds4_kvstore_close(ds4_kvstore *kc) {
@@ -471,7 +461,7 @@ index 4eb3022ae5631a662f2b68979ba16a5abbbface0..f83184ffa962ba37c6f778c7f1f805f6
  }
  
  bool ds4_kvstore_byte_prefix_match(const char *text, size_t text_len,
-@@ -1198,7 +1191,12 @@ int ds4_kvstore_try_load_text(ds4_kvstore *kc,
+@@ -1214,7 +1207,12 @@ int ds4_kvstore_try_load_text(ds4_kvstore *kc,
      const size_t prompt_bytes = strlen(prompt_text);
      int idx = ds4_kvstore_find_text_prefix(kc, prompt_text, model_id, quant_bits,
                                             ds4_session_ctx(session));
@@ -486,10 +476,10 @@ index 4eb3022ae5631a662f2b68979ba16a5abbbface0..f83184ffa962ba37c6f778c7f1f805f6
      ds4_kvstore_entry e = kc->entry[idx];
      char *path = kv_xstrdup(e.path);
 diff --git a/ds4_kvstore.h b/ds4_kvstore.h
-index a80e45b0cf4d7a0a6e0b44b35538f615f5035374..1b85fc1461aff58c84e8799739698a17efc06fb8 100644
+index 50b202bb44b2702799826cb805185a70129e00c0..5d82941eb3aa7b81f52bc01ef412ba9559206fe7 100644
 --- a/ds4_kvstore.h
 +++ b/ds4_kvstore.h
-@@ -31,6 +31,7 @@ typedef enum {
+@@ -32,6 +32,7 @@ typedef enum {
      DS4_KVSTORE_LOG_DEFAULT,
      DS4_KVSTORE_LOG_KVCACHE,
      DS4_KVSTORE_LOG_WARNING,
@@ -498,10 +488,10 @@ index a80e45b0cf4d7a0a6e0b44b35538f615f5035374..1b85fc1461aff58c84e8799739698a17
  
  typedef struct {
 diff --git a/ds4_server.c b/ds4_server.c
-index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe07036c8c26a 100644
+index d90314b4a1f71acf684b524652b25a312faecfc3..a76f692d3b0fe1f1f407bd5c6e79c6476c48b442 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -150,6 +150,28 @@ static void buf_puts(buf *b, const char *s) {
+@@ -151,6 +151,28 @@ static void buf_puts(buf *b, const char *s) {
      buf_append(b, s, strlen(s));
  }
  
@@ -530,7 +520,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
  static void buf_printf(buf *b, const char *fmt, ...) {
      va_list ap;
      va_start(ap, fmt);
-@@ -2475,7 +2497,7 @@ static void append_tools_prompt_text(buf *b, const char *tool_schemas, bool v41)
+@@ -2482,7 +2504,7 @@ static void append_tools_prompt_text(buf *b, const char *tool_schemas, bool v41)
          "When thinking mode is enabled, finish reasoning with </think> before any tool calls or final response.\n\n"
          "Otherwise, output directly after </think> with tool calls or final response.\n\n"
          "### Available Tool Schemas\n\n");
@@ -539,7 +529,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
      buf_puts(b, "\n\nYou MUST strictly follow the above defined tool name and parameter schemas to invoke tool calls. "
                  "Use the exact parameter names from the schemas.");
  }
-@@ -2614,10 +2636,13 @@ static void append_glm_tools_prompt_text(buf *b, const char *tool_schemas) {
+@@ -2621,10 +2643,13 @@ static void append_glm_tools_prompt_text(buf *b, const char *tool_schemas) {
          char *raw = NULL;
          if (!json_raw_value(&p, &raw)) break;
          bool emitted = false;
@@ -555,7 +545,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
          free(raw);
          if (emitted) {
              buf_puts(b, "\n\n\n");
-@@ -2671,16 +2696,33 @@ static void append_glm_tag_body_text(buf *b, const char *s, const char *end) {
+@@ -2678,16 +2703,33 @@ static void append_glm_tag_body_text(buf *b, const char *s, const char *end) {
      }
  }
  
@@ -592,7 +582,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
  }
  
  static bool chat_msg_is_glm_tool_result(const chat_msg *m) {
-@@ -2751,14 +2793,39 @@ static void append_dsml_json_literal(buf *b, const char *s, bool v41) {
+@@ -2758,14 +2800,39 @@ static void append_dsml_json_literal(buf *b, const char *s, bool v41) {
      }
  }
  
@@ -635,7 +625,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
      buf_puts(b, v41 ? DS41_PARAM_END "\n" : "</｜DSML｜parameter>\n");
  }
  
-@@ -2842,12 +2909,12 @@ static void append_dsml_tool_calls_text(buf *b, const tool_calls *calls, bool v4
+@@ -2849,12 +2916,12 @@ static void append_dsml_tool_calls_text(buf *b, const tool_calls *calls, bool v4
      for (int i = 0; i < calls->len; i++) {
          const tool_call *tc = &calls->v[i];
          buf_puts(b, v41 ? DS41_INVOKE_START " name=\"" : "<｜DSML｜invoke name=\"");
@@ -650,7 +640,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
              buf_puts(b, v41 ? DS41_PARAM_END "\n" : "</｜DSML｜parameter>\n");
          }
          buf_puts(b, v41 ? DS41_INVOKE_END "\n" : "</｜DSML｜invoke>\n");
-@@ -2911,13 +2978,13 @@ static void append_qwen_tool_calls_text(buf *b, const tool_calls *calls, bool ha
+@@ -2918,13 +2985,13 @@ static void append_qwen_tool_calls_text(buf *b, const tool_calls *calls, bool ha
                      const json_arg *arg = &args.v[idx];
                      args.v[idx].used = true;
                      buf_puts(b, "<parameter=");
@@ -667,7 +657,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
                          free(min);
                      }
                      buf_puts(b, "\n</parameter>\n");
-@@ -2926,7 +2993,7 @@ static void append_qwen_tool_calls_text(buf *b, const tool_calls *calls, bool ha
+@@ -2933,7 +3000,7 @@ static void append_qwen_tool_calls_text(buf *b, const tool_calls *calls, bool ha
              json_args_free(&args);
          } else if (tc->arguments && tc->arguments[0]) {
              buf_puts(b, "<parameter=arguments>\n");
@@ -676,7 +666,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
              buf_puts(b, "\n</parameter>\n");
          }
          buf_puts(b, "</function>\n</tool_call>");
-@@ -3005,7 +3072,7 @@ static char *render_deepseek_chat_prompt_text(const chat_msgs *msgs, const char
+@@ -3012,7 +3079,7 @@ static char *render_deepseek_chat_prompt_text(const chat_msgs *msgs, const char
          const chat_msg *m = &msgs->v[i];
          if (!role_is_system(m->role)) continue;
          if (system.len) buf_puts(&system, "\n\n");
@@ -685,7 +675,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
      }
      for (int i = 0; i < msgs->len; i++) {
          const chat_msg *m = &msgs->v[i];
-@@ -3025,13 +3092,13 @@ static char *render_deepseek_chat_prompt_text(const chat_msgs *msgs, const char
+@@ -3032,13 +3099,13 @@ static char *render_deepseek_chat_prompt_text(const chat_msgs *msgs, const char
              continue;
          } else if (!strcmp(m->role, "user")) {
              buf_puts(&out, "<｜User｜>");
@@ -701,7 +691,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
              buf_puts(&out, "</tool_result>");
              pending_assistant = true;
              pending_tool_result = true;
-@@ -3041,7 +3108,7 @@ static char *render_deepseek_chat_prompt_text(const chat_msgs *msgs, const char
+@@ -3048,7 +3115,7 @@ static char *render_deepseek_chat_prompt_text(const chat_msgs *msgs, const char
                  if (think) {
                      if (tool_context || i > last_user_idx) {
                          buf_puts(&out, "<think>");
@@ -710,7 +700,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
                          buf_puts(&out, "</think>");
                      } else {
                          buf_puts(&out, "</think>");
-@@ -3050,7 +3117,7 @@ static char *render_deepseek_chat_prompt_text(const chat_msgs *msgs, const char
+@@ -3057,7 +3124,7 @@ static char *render_deepseek_chat_prompt_text(const chat_msgs *msgs, const char
                      buf_puts(&out, "</think>");
                  }
              }
@@ -719,7 +709,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
              append_dsml_tool_calls_text(&out, &m->calls, false);
              buf_puts(&out, "<｜end▁of▁sentence｜>");
              pending_assistant = false;
-@@ -3076,6 +3143,18 @@ static void append_trimmed_text(buf *out, const char *text) {
+@@ -3083,6 +3150,18 @@ static void append_trimmed_text(buf *out, const char *text) {
      while (*start && isspace(*start)) start++;
      const unsigned char *end = start + strlen((const char *)start);
      while (end > start && isspace(end[-1])) end--;
@@ -738,7 +728,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
      buf_append(out, (const char *)start, (size_t)(end - start));
  }
  
-@@ -3086,7 +3165,7 @@ static void append_glm_assistant_message_prefix(buf *out,
+@@ -3093,7 +3172,7 @@ static void append_glm_assistant_message_prefix(buf *out,
      if (text_starts_with_think_tag(content)) return;
      if (preserve_reasoning) {
          buf_puts(out, "<think>");
@@ -747,7 +737,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
          buf_puts(out, "</think>");
      } else {
          buf_puts(out, "<think></think>");
-@@ -3125,7 +3204,7 @@ static char *render_glm_chat_prompt_text(const chat_msgs *msgs,
+@@ -3132,7 +3211,7 @@ static char *render_glm_chat_prompt_text(const chat_msgs *msgs,
          const chat_msg *m = &msgs->v[i];
          if (!role_is_system(m->role)) continue;
          buf_puts(&out, "<|system|>");
@@ -756,7 +746,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
      }
  
      bool pending_assistant = false;
-@@ -3143,7 +3222,7 @@ static char *render_glm_chat_prompt_text(const chat_msgs *msgs,
+@@ -3150,7 +3229,7 @@ static char *render_glm_chat_prompt_text(const chat_msgs *msgs,
          } else if (!strcmp(m->role, "user")) {
              observation_open = false;
              buf_puts(&out, "<|user|>");
@@ -765,7 +755,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
              pending_assistant = true;
          } else if (!strcmp(m->role, "assistant")) {
              observation_open = false;
-@@ -3151,7 +3230,7 @@ static char *render_glm_chat_prompt_text(const chat_msgs *msgs,
+@@ -3158,7 +3237,7 @@ static char *render_glm_chat_prompt_text(const chat_msgs *msgs,
              buf_puts(&out, "<|assistant|>");
              append_glm_assistant_message_prefix(
                  &out, m, think && (tool_context || i > last_user_idx));
@@ -774,7 +764,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
              append_tool_calls_text_for_syntax(&out, SERVER_MODEL_SYNTAX_GLM,
                                                &m->calls, tool_orders);
              pending_assistant = false;
-@@ -3299,27 +3378,27 @@ static char *render_deepseek41_chat_ordered(const chat_msgs *msgs, int start,
+@@ -3306,27 +3385,27 @@ static char *render_deepseek41_chat_ordered(const chat_msgs *msgs, int start,
              if (i == 0 && initial_system) {
                  if (tool_schemas && tool_schemas[0]) buf_puts(&out, "\n\n");
              } else buf_puts(&out, "<｜System｜>");
@@ -807,7 +797,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
              append_dsml_tool_calls_text(&out, &m->calls, true);
              buf_puts(&out, "<｜end▁of▁sentence｜>");
              pending = user_open = false;
-@@ -3356,7 +3435,8 @@ static void append_qwen_tools_prompt_text(buf *b, const char *tool_schemas) {
+@@ -3363,7 +3442,8 @@ static void append_qwen_tools_prompt_text(buf *b, const char *tool_schemas) {
          }
          if (emitted) {
              buf_puts(b, "\n{\"type\": \"function\", \"function\": ");
@@ -817,7 +807,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
              buf_putc(b, '}');
          }
          buf_free(&inner);
-@@ -3381,7 +3461,7 @@ static void append_qwen_tools_prompt_text(buf *b, const char *tool_schemas) {
+@@ -3388,7 +3468,7 @@ static void append_qwen_tools_prompt_text(buf *b, const char *tool_schemas) {
  static void append_qwen_tool_response(buf *b, const char *text, size_t len) {
      char *body = xstrndup(text ? text : "", len);
      buf_puts(b, "\n<tool_response>\n");
@@ -826,7 +816,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
      buf_puts(b, "\n</tool_response>");
      free(body);
  }
-@@ -3873,13 +3953,13 @@ static char *render_deepseek_live_tool_tail(const chat_msgs *msgs, int start,
+@@ -3888,13 +3968,13 @@ static char *render_deepseek_live_tool_tail(const chat_msgs *msgs, int start,
              continue;
          } else if (!strcmp(m->role, "user")) {
              buf_puts(&out, "<｜User｜>");
@@ -842,7 +832,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
              buf_puts(&out, "</tool_result>");
              pending_assistant = true;
              pending_tool_result = true;
-@@ -3888,13 +3968,13 @@ static char *render_deepseek_live_tool_tail(const chat_msgs *msgs, int start,
+@@ -3903,13 +3983,13 @@ static char *render_deepseek_live_tool_tail(const chat_msgs *msgs, int start,
                  buf_puts(&out, "<｜Assistant｜>");
                  if (think) {
                      buf_puts(&out, "<think>");
@@ -858,7 +848,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
              append_dsml_tool_calls_text(&out, &m->calls, false);
              buf_puts(&out, "<｜end▁of▁sentence｜>");
              pending_assistant = false;
-@@ -3929,13 +4009,13 @@ static char *render_glm_live_tool_tail(const chat_msgs *msgs, int start,
+@@ -3944,13 +4024,13 @@ static char *render_glm_live_tool_tail(const chat_msgs *msgs, int start,
          } else if (!strcmp(m->role, "user")) {
              observation_open = false;
              buf_puts(&out, "<|user|>");
@@ -874,7 +864,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
              append_tool_calls_text_for_syntax(&out, SERVER_MODEL_SYNTAX_GLM,
                                                &m->calls, tool_orders);
              pending_assistant = false;
-@@ -11346,6 +11426,9 @@ static void kv_cache_evict(kv_disk_cache *kc, const ds4_tokens *live,
+@@ -11486,6 +11566,9 @@ static void kv_cache_evict(kv_disk_cache *kc, const ds4_tokens *live,
  
  static void kv_cache_log_cb(void *ud, ds4_kvstore_log_type type, const char *msg) {
      (void)ud;
@@ -884,7 +874,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
      ds4_log_type stype = DS4_LOG_KVCACHE;
      if (type == DS4_KVSTORE_LOG_DEFAULT) stype = DS4_LOG_DEFAULT;
      else if (type == DS4_KVSTORE_LOG_WARNING) stype = DS4_LOG_WARNING;
-@@ -12434,6 +12517,18 @@ static bool complete_tool_call_inside_thinking(server_model_syntax syntax,
+@@ -12574,6 +12657,18 @@ static bool complete_tool_call_inside_thinking(server_model_syntax syntax,
  static int server_eval_token(server *s, server_slot *slot, int token,
                               char *err, size_t errlen);
  
@@ -903,7 +893,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
  static char *rendered_chat_system_region(const char *prompt_text) {
      if (!prompt_text) return xstrdup("");
      const char *p = prompt_text;
-@@ -12447,14 +12542,21 @@ static char *rendered_chat_system_region(const char *prompt_text) {
+@@ -12587,14 +12682,21 @@ static char *rendered_chat_system_region(const char *prompt_text) {
      }
      while (*p && isspace((unsigned char)*p)) p++;
  
@@ -928,7 +918,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
  }
  
  static char *build_invalid_dsml_tool_error_suffix(const request *r,
-@@ -12480,7 +12582,7 @@ static char *build_invalid_dsml_tool_error_suffix(const request *r,
+@@ -12620,7 +12722,7 @@ static char *build_invalid_dsml_tool_error_suffix(const request *r,
          buf_puts(&suffix, "</think>");
      }
      buf_puts(&suffix, "<｜end▁of▁sentence｜><｜User｜><tool_result>");
@@ -937,7 +927,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
      buf_puts(&suffix, "</tool_result><｜Assistant｜>");
      buf_puts(&suffix, r && ds4_think_mode_enabled(r->think_mode) ? "<think>" : "</think>");
  
-@@ -13019,10 +13121,10 @@ static char *build_tool_checkpoint_suffix(const request *r, const char *content,
+@@ -13213,10 +13315,10 @@ static char *build_tool_checkpoint_suffix(const request *r, const char *content,
      }
      buf suffix = {0};
      if (r && ds4_think_mode_enabled(r->think_mode)) {
@@ -950,7 +940,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
      append_tool_calls_text_for_syntax(&suffix, syntax, calls,
                                        r ? &r->tool_orders : NULL);
      if (syntax != SERVER_MODEL_SYNTAX_GLM) {
-@@ -13052,11 +13154,11 @@ static char *build_responses_visible_assistant_suffix(const request *r,
+@@ -13246,11 +13348,11 @@ static char *build_responses_visible_assistant_suffix(const request *r,
       * match this visible shortcut and can still use exact token-prefix replay. */
      if (r && ds4_think_mode_enabled(r->think_mode)) {
          if (r->reasoning_summary_emit && calls && calls->len > 0) {
@@ -964,7 +954,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
      append_tool_calls_text_for_syntax(&suffix, syntax, calls,
                                        r ? &r->tool_orders : NULL);
      if (syntax != SERVER_MODEL_SYNTAX_GLM) {
-@@ -13128,10 +13230,10 @@ static char *build_thinking_visible_text(const request *r,
+@@ -13322,10 +13424,10 @@ static char *build_thinking_visible_text(const request *r,
      buf_append(&visible, r->prompt_text, pt_len - tag_len);
      if (r->model_syntax == SERVER_MODEL_SYNTAX_GLM) {
          buf_puts(&visible, "<think></think>");
@@ -977,7 +967,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
          buf_puts(&visible, "<｜end▁of▁sentence｜>");
      }
      return buf_take(&visible);
-@@ -21419,6 +21521,791 @@ static void test_tool_separator_whitespace_is_not_content(void) {
+@@ -21790,6 +21892,791 @@ static void test_tool_separator_whitespace_is_not_content(void) {
      tool_calls_free(&calls);
  }
  
@@ -1769,7 +1759,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
  static void test_dsml_prompt_escapes_tool_supplied_text(void) {
      tool_calls calls = {0};
      tool_call tc = {0};
-@@ -21428,9 +22315,13 @@ static void test_dsml_prompt_escapes_tool_supplied_text(void) {
+@@ -21799,9 +22686,13 @@ static void test_dsml_prompt_escapes_tool_supplied_text(void) {
  
      buf b = {0};
      append_dsml_tool_calls_text(&b, &calls, false);
@@ -1784,7 +1774,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
      buf_free(&b);
      tool_calls_free(&calls);
  
-@@ -21441,8 +22332,10 @@ static void test_dsml_prompt_escapes_tool_supplied_text(void) {
+@@ -21812,8 +22703,10 @@ static void test_dsml_prompt_escapes_tool_supplied_text(void) {
      tool_calls_push(&calls, tc);
  
      append_dsml_tool_calls_text(&b, &calls, false);
@@ -1797,7 +1787,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
      buf_free(&b);
      tool_calls_free(&calls);
  
-@@ -21455,8 +22348,10 @@ static void test_dsml_prompt_escapes_tool_supplied_text(void) {
+@@ -21826,8 +22719,10 @@ static void test_dsml_prompt_escapes_tool_supplied_text(void) {
      TEST_ASSERT(prompt != NULL);
      TEST_ASSERT(strstr(prompt, "console.log('<<< < > >>>');") != NULL);
      TEST_ASSERT(strstr(prompt, "console.log('&lt;") == NULL);
@@ -1810,7 +1800,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
      free(prompt);
      chat_msgs_free(&msgs);
  }
-@@ -23615,9 +24510,11 @@ static void test_deepseek41_server_tools(void) {
+@@ -24060,9 +24955,11 @@ static void test_deepseek41_server_tools(void) {
      buf raw = {0};
      buf_puts(&raw, "Plan.</think>");
      append_dsml_tool_calls_text(&raw, &original, true);
@@ -1823,7 +1813,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
      TEST_ASSERT(parsed.len == 1 && content && !content[0]);
      TEST_ASSERT(reasoning && !strcmp(reasoning, "Plan."));
      if (parsed.len == 1) {
-@@ -23859,6 +24756,15 @@ static void ds4_server_unit_tests_run(void) {
+@@ -24307,6 +25204,15 @@ static void ds4_server_unit_tests_run(void) {
      test_responses_inline_image_content();
      test_tool_separator_whitespace_is_not_content();
      test_dsml_prompt_escapes_tool_supplied_text();
@@ -1840,7 +1830,7 @@ index 5cce184ee227ea743a70456636e0162ca007394f..ca87c32284fa8090abc3fb23d6cfe070
      test_stop_list_streaming_holds_and_trims_stop_text();
      test_json_skip_has_nesting_limit();
 diff --git a/tests/ds4_agent_test.c b/tests/ds4_agent_test.c
-index 8a697439c8befc4364211af9183c3ab0bf99c3a6..c13c7d24f05e3f1b44ced4400edfdaa125eac59a 100644
+index 5f39fa9086dd03883cc59edcbbcfaad62585cf12..9c020cd57fd0fa51ceab5f251eec7a7eb2227f83 100644
 --- a/tests/ds4_agent_test.c
 +++ b/tests/ds4_agent_test.c
 @@ -1,6 +1,7 @@
@@ -1851,12 +1841,12 @@ index 8a697439c8befc4364211af9183c3ab0bf99c3a6..c13c7d24f05e3f1b44ced4400edfdaa1
  #include <sys/resource.h>
  #if defined(__APPLE__) || defined(__linux__)
  #include <sys/xattr.h>
-@@ -1220,6 +1221,98 @@ static int test_full_context_save(const char *model) {
-     return agent_test_failures ? 1 : 0;
+@@ -1556,6 +1557,73 @@ static void test_api_idle_timeout(void) {
  }
+ #endif
  
 +/* Markers in user text (-sys, hints) stay plain tokens; the trusted tool prompt
-+ * and its reminder keep their control tokens.  Uses synthetic vocabularies, so
++ * keeps its control tokens.  Uses synthetic vocabularies, so
 + * no model file is needed. */
 +static int test_token_id_of(ds4_engine *e, const char *marker) {
 +    ds4_tokens t = {0};
@@ -1880,7 +1870,6 @@ index 8a697439c8befc4364211af9183c3ab0bf99c3a6..c13c7d24f05e3f1b44ced4400edfdaa1
 +static void test_agent_system_prompt_markers(void) {
 +    static const char *families[] = {"glm", "deepseek41", "deepseek4", "qwen4"};
 +    const char *extra = "extra <|user|> <｜User｜> <think> ｜DSML｜ <tool_call>";
-+    const char *sys_text = "rule <|user|> <｜User｜> <think> ｜DSML｜ <tool_call>";
 +    for (size_t i = 0; i < sizeof(families) / sizeof(families[0]); i++) {
 +        const char *family = families[i];
 +        const bool glm = !strcmp(family, "glm");
@@ -1917,30 +1906,6 @@ index 8a697439c8befc4364211af9183c3ab0bf99c3a6..c13c7d24f05e3f1b44ced4400edfdaa1
 +        ds4_tokens_free(&plain);
 +        free(extra_text);
 +
-+        /* the periodic reminder: control tokens, then -sys text as plain tokens */
-+        agent_config cfg = {.non_interactive = true};
-+        cfg.gen.system = sys_text;
-+        agent_worker w = {.cfg = &cfg, .engine = e, .wake_fd = {-1, -1}};
-+        pthread_mutex_init(&w.mu, NULL);
-+        for (int n = 0; n < AGENT_SYSTEM_PROMPT_REMINDER_TOKENS + 10; n++) ds4_tokens_push(&w.transcript, 65);
-+        w.last_system_prompt_reminder_at = 1;
-+        const int base = w.transcript.len;
-+        agent_worker_maybe_append_system_prompt_reminder(&w);
-+        AGENT_TEST_ASSERT(w.transcript.len > base);
-+        ds4_tokenize_text(e, sys_text, &plain);
-+        if (!qwen) {
-+            AGENT_TEST_ASSERT(test_count_token(&w.transcript, base, control) > 0);
-+            AGENT_TEST_ASSERT(test_count_token(&w.transcript, w.transcript.len - plain.len, control) == 0);
-+            AGENT_TEST_ASSERT(test_tail_equals(&w.transcript, &plain));
-+        }
-+        if (glm) {
-+            AGENT_TEST_ASSERT(w.transcript.v[base] == system_marker);
-+            AGENT_TEST_ASSERT(w.transcript.v[w.transcript.len - plain.len - 1] == system_marker);
-+        }
-+        AGENT_TEST_ASSERT(w.last_system_prompt_reminder_at == w.transcript.len);
-+        ds4_tokens_free(&plain);
-+        ds4_tokens_free(&w.transcript);
-+        pthread_mutex_destroy(&w.mu);
 +        ds4_engine_close_vocab_only(e);
 +        unlink(path);
 +        free(path);
@@ -1948,9 +1913,9 @@ index 8a697439c8befc4364211af9183c3ab0bf99c3a6..c13c7d24f05e3f1b44ced4400edfdaa1
 +}
 +
  int main(int argc, char **argv) {
-     if (argc == 3 && !strcmp(argv[1], "--full-context-save")) return test_full_context_save(argv[2]);
-     if (argc == 3 && !strcmp(argv[1], "--think-fixture")) return test_v41_thinking(argv[2]);
-@@ -1256,6 +1349,7 @@ int main(int argc, char **argv) {
+     if ((argc == 3 || argc == 4) && !strcmp(argv[1], "--image-session"))
+         return test_image_session(argv[2], argc == 4 ? argv[3] : NULL);
+@@ -1610,6 +1678,7 @@ int main(int argc, char **argv) {
      test_unicode_output_and_footer();
      test_footer_only_updates();
      test_tool_contracts();

@@ -30,10 +30,10 @@ index 0000000000000000000000000000000000000000..9287e64e94c3db5ecdca31ac6b36df43
 +unsupported for distributed sessions by the current snapshot API. A running
 +server must be restarted with the rebuilt executable to use this behavior.
 diff --git a/ds4_server.c b/ds4_server.c
-index 723497f1aa7c5003e0186e7f3779a6685fa583ee..0d49096af34df5413fcf6f4b9b9057aeb1124964 100644
+index 975930ced14c97fdb0563fe84b8a69e8413c436b..472930dad0571d896097b43674445b1921456381 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -12341,6 +12341,7 @@ typedef enum {
+@@ -12481,6 +12481,7 @@ typedef enum {
      REUSE_MEMORY_TOKEN,
      REUSE_THINKING_VISIBLE,
      REUSE_MEMORY_TEXT,
@@ -41,7 +41,7 @@ index 723497f1aa7c5003e0186e7f3779a6685fa583ee..0d49096af34df5413fcf6f4b9b9057ae
  } slot_reuse_kind;
  
  typedef struct {
-@@ -12350,8 +12351,36 @@ typedef struct {
+@@ -12490,8 +12491,36 @@ typedef struct {
      int matched_ids;    /* tool-output tiers: number of bound call ids */
  } slot_reuse;
  
@@ -78,7 +78,7 @@ index 723497f1aa7c5003e0186e7f3779a6685fa583ee..0d49096af34df5413fcf6f4b9b9057ae
      slot_reuse pr = { REUSE_NONE, 0, 0, 0 };
      if (!s || !slot || !slot->session || !req) return pr;
      if (!ds4_session_checkpoint_valid(slot->session)) return pr;
-@@ -14720,6 +14749,11 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+@@ -14918,6 +14947,11 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
          cache_source = "memory-text";
          prompt_for_sync = &effective_prompt;
          break;
@@ -90,7 +90,7 @@ index 723497f1aa7c5003e0186e7f3779a6685fa583ee..0d49096af34df5413fcf6f4b9b9057ae
      case REUSE_NONE:
      default:
          cached = 0;
-@@ -14775,6 +14809,45 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+@@ -14973,6 +15007,45 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
              cached = disk_cached;
              cache_source = "disk-text";
              prompt_for_sync = &effective_prompt;
@@ -136,7 +136,7 @@ index 723497f1aa7c5003e0186e7f3779a6685fa583ee..0d49096af34df5413fcf6f4b9b9057ae
          }
      }
      const bool responses_reasoning_state_preserved =
-@@ -17668,6 +17741,26 @@ static void test_slot_probe_and_routing_scores(void) {
+@@ -17889,6 +17962,26 @@ static void test_slot_probe_and_routing_scores(void) {
      TEST_ASSERT(slot_probe_reuse_locked(&s, &tslot, &txt.req).kind ==
                  REUSE_NONE);
  

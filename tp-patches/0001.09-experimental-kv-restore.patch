@@ -1,5 +1,5 @@
 diff --git a/ds4_kvstore.c b/ds4_kvstore.c
-index f83184ffa962ba37c6f778c7f1f805f644d7e4c3..f5fd0d33c7e16ab0dbad5dcdfc03fddae6de19ac 100644
+index 31f7088bd5622b5d3f9d85bd335cf57eefcfd5f4..b276d0307cb4ef3154f312dd713bb23cbd138cec 100644
 --- a/ds4_kvstore.c
 +++ b/ds4_kvstore.c
 @@ -49,6 +49,10 @@
@@ -98,7 +98,7 @@ index f83184ffa962ba37c6f778c7f1f805f644d7e4c3..f5fd0d33c7e16ab0dbad5dcdfc03fdda
                  (score == victim_score &&
                   kc->entry[i].last_used < kc->entry[victim].last_used))
              {
-@@ -742,8 +811,10 @@ int ds4_kvstore_continued_store_target(const ds4_kvstore *kc, int live_tokens) {
+@@ -758,8 +827,10 @@ int ds4_kvstore_continued_store_target(const ds4_kvstore *kc, int live_tokens) {
      const int step = kv_cache_continued_step(kc);
      if (step <= 0) return 0;
      if (live_tokens < kc->opt.min_tokens) return 0;
@@ -112,10 +112,10 @@ index f83184ffa962ba37c6f778c7f1f805f644d7e4c3..f5fd0d33c7e16ab0dbad5dcdfc03fdda
  }
  
 diff --git a/ds4_server.c b/ds4_server.c
-index b183787a0da7bf0336e912745d76dc467c7a8b81..b42d934d98d3070d29555082176aa3ebd2310d57 100644
+index 2af182340fd9f3dcccabe8046e0c3c5cf3dcad32..6abbd656afbfc8016aeb3267e5a910d5b2f007e8 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -23935,7 +23935,7 @@ static void test_kv_cache_eviction_ignores_oversize_incoming(void) {
+@@ -24375,7 +24375,7 @@ static void test_kv_cache_eviction_ignores_oversize_incoming(void) {
      rmdir(dir);
  }
  
@@ -124,7 +124,7 @@ index b183787a0da7bf0336e912745d76dc467c7a8b81..b42d934d98d3070d29555082176aa3eb
      char tmpl[] = "/tmp/ds4-kv-prefix-evict-test.XXXXXX";
      char *dir = mkdtemp(tmpl);
      TEST_ASSERT(dir != NULL);
-@@ -23974,8 +23974,8 @@ static void test_kv_cache_eviction_prefers_superseded_continued_prefix(void) {
+@@ -24414,8 +24414,8 @@ static void test_kv_cache_eviction_prefers_superseded_continued_prefix(void) {
      };
      kv_cache_evict(&kc, NULL, incoming_bytes, &incoming);
  
@@ -135,7 +135,7 @@ index b183787a0da7bf0336e912745d76dc467c7a8b81..b42d934d98d3070d29555082176aa3eb
  
      kv_cache_close(&kc);
      unlink(continued_path);
-@@ -24970,7 +24970,7 @@ static void ds4_server_unit_tests_run(void) {
+@@ -25420,7 +25420,7 @@ static void ds4_server_unit_tests_run(void) {
      test_kv_cache_eviction_prefers_anchor_reason();
      test_kv_cache_eviction_makes_room_before_store();
      test_kv_cache_eviction_ignores_oversize_incoming();

@@ -1,5 +1,5 @@
 diff --git a/ds4_kvstore.c b/ds4_kvstore.c
-index ecb40323..b85e7894 100644
+index ecb403233d876e9506f2bd239488616935057488..b85e7894aee49c09388640b101a896a79cb28593 100644
 --- a/ds4_kvstore.c
 +++ b/ds4_kvstore.c
 @@ -755,6 +755,25 @@ bool ds4_kvstore_byte_prefix_match(const char *text, size_t text_len,
@@ -70,10 +70,10 @@ index ecb40323..b85e7894 100644
              if (hooks && hooks->load && (hdr.ext_flags & hooks->ext_flag)) {
                  hooks->load(hooks->ud, fp, hooks->load_wanted);
 diff --git a/ds4_kvstore.h b/ds4_kvstore.h
-index 16e51a7e..64cafe6b 100644
+index 858e9fade24208c9cb15caef8c1d5b10c4d0be24..819c140ad5831c0da0662942574b408fc6599a60 100644
 --- a/ds4_kvstore.h
 +++ b/ds4_kvstore.h
-@@ -129,6 +129,11 @@ char *ds4_kvstore_render_tokens_text(ds4_engine *engine,
+@@ -130,6 +130,11 @@ char *ds4_kvstore_render_tokens_text(ds4_engine *engine,
                                       size_t *out_len);
  bool ds4_kvstore_byte_prefix_match(const char *text, size_t text_len,
                                     const char *prefix, size_t prefix_len);
@@ -86,7 +86,7 @@ index 16e51a7e..64cafe6b 100644
                                           const char *text, size_t matched);
  void ds4_kvstore_tokens_copy_prefix(ds4_tokens *dst, const ds4_tokens *src, int n);
 diff --git a/ds4_server.c b/ds4_server.c
-index bcf5e2e0..e1e74df6 100644
+index 9b1ca0f4909b50a39fa01d82017ec0bf6485205c..6eb7b5202820b85c738592b45b57e276b276f8a0 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
 @@ -510,6 +510,11 @@ typedef enum {
@@ -636,7 +636,7 @@ index bcf5e2e0..e1e74df6 100644
      } else if (mistral_tool_turn ||
                 (!parsed_calls.len && should_remember_thinking_checkpoint(
                      &j->req, &thinking, final_finish))) {
-@@ -21053,11 +21099,14 @@ static void test_qwen_tool_visible_checkpoint_boundary(void) {
+@@ -21069,11 +21115,14 @@ static void test_qwen_tool_visible_checkpoint_boundary(void) {
              char *next = render_qwen_chat_prompt_text(&msgs, NULL, NULL, r.think_mode);
              TEST_ASSERT(visible && !strncmp(next, visible, strlen(visible)));
              if (visible && !strncmp(next, visible, strlen(visible))) {
@@ -654,7 +654,7 @@ index bcf5e2e0..e1e74df6 100644
              }
              if (thinking) {
                  msgs.v[1].reasoning = xstrdup("hidden reasoning");
-@@ -21114,10 +21163,21 @@ static void test_render_qwen_tool_round_trip(void) {
+@@ -21130,10 +21179,21 @@ static void test_render_qwen_tool_round_trip(void) {
      char *tail = render_live_tool_tail_for_syntax(
          SERVER_MODEL_SYNTAX_QWEN, &msgs, 2, &orders, DS4_THINK_NONE);
      TEST_ASSERT(tail != NULL);
@@ -677,7 +677,7 @@ index bcf5e2e0..e1e74df6 100644
      tool_schema_orders_free(&orders);
      chat_msgs_free(&msgs);
  }
-@@ -21349,6 +21409,58 @@ static void test_qwen_thinking_visible_text_matches_render(void) {
+@@ -21365,6 +21425,58 @@ static void test_qwen_thinking_visible_text_matches_render(void) {
      }
  }
  
@@ -736,7 +736,7 @@ index bcf5e2e0..e1e74df6 100644
  static void test_qwen_checkpoint_suffix_matches_render(void) {
      /* prompt_text + checkpoint suffix must equal what the next request renders */
      request r;
-@@ -21390,6 +21502,13 @@ static void test_qwen_checkpoint_suffix_matches_render(void) {
+@@ -21406,6 +21518,13 @@ static void test_qwen_checkpoint_suffix_matches_render(void) {
      TEST_ASSERT(next && live.ptr && !strncmp(next, live.ptr, live.len));
      TEST_ASSERT(!strcmp(next + live.len, "\n<|im_start|>user\n<tool_response>\na.txt\n</tool_response><|im_end|>\n"
                                           "<|im_start|>assistant\n<think>\n"));
@@ -750,7 +750,7 @@ index bcf5e2e0..e1e74df6 100644
      buf_free(&live);
      free(next);
      free(suffix);
-@@ -22644,9 +22763,11 @@ static void test_anthropic_live_tail_renders_tool_results_only(void) {
+@@ -22660,9 +22779,11 @@ static void test_anthropic_live_tail_renders_tool_results_only(void) {
      TEST_ASSERT(r.full_input_key != NULL);
      TEST_ASSERT(strstr(r.full_input_key, "tool_result") != NULL);
      TEST_ASSERT(r.anthropic_live_suffix_text != NULL);
@@ -764,7 +764,7 @@ index bcf5e2e0..e1e74df6 100644
      TEST_ASSERT(strstr(r.anthropic_live_suffix_text, "/tmp</tool_result>") != NULL);
      TEST_ASSERT(strstr(r.anthropic_live_suffix_text, "<｜Assistant｜><think>") != NULL);
      TEST_ASSERT(strstr(r.anthropic_live_suffix_text, "Bash") == NULL);
-@@ -22832,9 +22953,11 @@ static void test_responses_live_tail_renders_tool_outputs_only(void) {
+@@ -22848,9 +22969,11 @@ static void test_responses_live_tail_renders_tool_outputs_only(void) {
      TEST_ASSERT(strstr(r.full_input_key, "exec_command") != NULL);
      TEST_ASSERT(strstr(r.full_input_key, "tool_result") != NULL);
      TEST_ASSERT(r.responses_live_suffix_text != NULL);
@@ -778,7 +778,7 @@ index bcf5e2e0..e1e74df6 100644
      TEST_ASSERT(strstr(r.responses_live_suffix_text, "/tmp</tool_result>") != NULL);
      TEST_ASSERT(strstr(r.responses_live_suffix_text, "<｜Assistant｜><think>") != NULL);
      TEST_ASSERT(strstr(r.responses_live_suffix_text, "exec_command") == NULL);
-@@ -25807,6 +25930,433 @@ static void test_kv_tool_map_restores_before_prompt_render(void) {
+@@ -25823,6 +25946,433 @@ static void test_kv_tool_map_restores_before_prompt_render(void) {
      rmdir(dir);
  }
  
@@ -1212,7 +1212,7 @@ index bcf5e2e0..e1e74df6 100644
  static void test_kv_cache_eviction_values_fresh_snapshots(void) {
      char tmpl[] = "/tmp/ds4-kv-evict-test.XXXXXX";
      char *dir = mkdtemp(tmpl);
-@@ -27226,7 +27776,10 @@ static void test_deepseek41_server_tools(void) {
+@@ -27242,7 +27792,10 @@ static void test_deepseek41_server_tools(void) {
      TEST_ASSERT(parse_messages(&json, &msgs));
      char *full = render_deepseek41_chat(&msgs, 0, NULL, DS4_THINK_HIGH, false);
      char *tail = render_deepseek41_chat(&msgs, 2, NULL, DS4_THINK_HIGH, true);
@@ -1223,7 +1223,7 @@ index bcf5e2e0..e1e74df6 100644
      TEST_ASSERT(boundary && !strcmp(boundary, tail));
      TEST_ASSERT(strstr(tail, "</tool_result>\n\n<tool_result>"));
      TEST_ASSERT(strstr(tail, "<｜System｜>Continue<｜Assistant｜><think>"));
-@@ -27252,14 +27805,16 @@ static void test_deepseek41_anthropic_results(void) {
+@@ -27268,14 +27821,16 @@ static void test_deepseek41_anthropic_results(void) {
      char *old = render_deepseek_chat_prompt_text(&msgs, NULL, NULL, DS4_THINK_HIGH);
      char *full = render_deepseek41_chat(&msgs, 0, NULL, DS4_THINK_HIGH, false);
      char *tail = render_deepseek41_chat(&msgs, 2, NULL, DS4_THINK_HIGH, true);
@@ -1241,7 +1241,7 @@ index bcf5e2e0..e1e74df6 100644
      TEST_ASSERT(!strcmp(source, msgs.v[2].content));
      char *unchanged = render_deepseek_chat_prompt_text(&msgs, NULL, NULL, DS4_THINK_HIGH);
      TEST_ASSERT(!strcmp(old, unchanged));
-@@ -27298,7 +27853,7 @@ static void test_deepseek41_live_result_order(void) {
+@@ -27314,7 +27869,7 @@ static void test_deepseek41_live_result_order(void) {
          else responses_prepare_live_continuation(&s, &r, &msgs, NULL);
          const char *tail = anthropic ? r.anthropic_live_suffix_text : r.responses_live_suffix_text;
          TEST_ASSERT(tail && !strcmp(tail,
@@ -1250,7 +1250,7 @@ index bcf5e2e0..e1e74df6 100644
              "<tool_result>SECOND</tool_result><｜Assistant｜><think>"));
          live_tool_state_clear_locked(live);
          /* Rendered requests own their bytes even if the slot is replaced. */
-@@ -27326,6 +27881,7 @@ static void ds4_server_unit_tests_run(void) {
+@@ -27342,6 +27897,7 @@ static void ds4_server_unit_tests_run(void) {
      test_batched_prefill_hands_off_to_active_decode();
      test_batched_live_continuation_slot_binding();
      test_live_continuation_contract();
@@ -1258,7 +1258,7 @@ index bcf5e2e0..e1e74df6 100644
      test_slot_probe_and_routing_scores();
      test_slot_probe_live_state_tiers();
      test_slot_probe_vision_tiers();
-@@ -27438,6 +27994,11 @@ static void ds4_server_unit_tests_run(void) {
+@@ -27454,6 +28010,11 @@ static void ds4_server_unit_tests_run(void) {
      test_tool_memory_max_ids_prunes_oldest();
      test_kv_tool_map_filters_by_dsml_text();
      test_kv_tool_map_restores_before_prompt_render();
@@ -1271,7 +1271,7 @@ index bcf5e2e0..e1e74df6 100644
      test_thinking_visible_text_deepseek_tool_context();
      test_dsml_tool_visible_checkpoint_boundary();
 diff --git a/rax.c b/rax.c
-index b3ec8114..55cf5e0e 100644
+index b3ec8114c6de0425acea583e2c7927dff9973589..55cf5e0e24307bb0adc2693048d6374862f36f10 100644
 --- a/rax.c
 +++ b/rax.c
 @@ -1116,6 +1116,37 @@ void *raxFind(rax *rax, unsigned char *s, size_t len) {
@@ -1313,7 +1313,7 @@ index b3ec8114..55cf5e0e 100644
   * 'child' pointer, so that the caller can update the pointer with another
   * one if needed. The function assumes it will find a match, otherwise the
 diff --git a/rax.h b/rax.h
-index 2c2400b1..5abb9510 100644
+index 2c2400b133014466164161435f28573882c079e2..5abb95109ae20bf8d3bc735ebaba186f10044eb1 100644
 --- a/rax.h
 +++ b/rax.h
 @@ -273,6 +273,8 @@ int raxInsert(rax *rax, unsigned char *s, size_t len, void *data, void **old);
@@ -1327,7 +1327,7 @@ index 2c2400b1..5abb9510 100644
  void raxStart(raxIterator *it, rax *rt);
 diff --git a/tests/test_server_tool_replay.py b/tests/test_server_tool_replay.py
 new file mode 100644
-index 00000000..49715273
+index 0000000000000000000000000000000000000000..49715273bc16d49210518a7540ce3aa1f085d26d
 --- /dev/null
 +++ b/tests/test_server_tool_replay.py
 @@ -0,0 +1,338 @@
@@ -1671,7 +1671,7 @@ index 00000000..49715273
 +    main()
 diff --git a/tests/test_server_turn_boundary.py b/tests/test_server_turn_boundary.py
 new file mode 100644
-index 00000000..e1fe8d2f
+index 0000000000000000000000000000000000000000..e1fe8d2fe9fc326e42365b02787de92276a41902
 --- /dev/null
 +++ b/tests/test_server_turn_boundary.py
 @@ -0,0 +1,289 @@

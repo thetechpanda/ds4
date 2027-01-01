@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "base": "3386db4074203644fe089be721aa20a4c8069b7a",
-  "target_tree": "33b175f8e0ea18833ad795e15af0e615ecf1e4ae",
+  "base": "18495dccf94a1f15c5e3442437dcfc01f1649859",
+  "target_tree": "ba7a04cde8fd1f2d240db32d6468bd9a86d535ed",
   "steps": [
     {
       "kind": "local",
@@ -17,7 +17,8 @@
           "sha256": "a321d6d8113c3e2064fae3a1a49f7a8715dc97832e7fb0c50caa7bc593723329",
           "tree": "031b7061fb79e46064e953d401b79028aec45f2c",
           "subject": "Route Mistral sessions through their own Metal graph",
-          "review_tree": "031b7061fb79e46064e953d401b79028aec45f2c"
+          "review_tree": "a6e7364434a42431309f76ad9449a82accc58d56",
+          "rebased_commit": "78e0ea8387141f1c44177466662fc68df4c15783"
         },
         {
           "kind": "local",
@@ -27,7 +28,8 @@
           "sha256": "e16812112c0363858437673195278256816c0172480c8412f4bc4708b4b073b6",
           "tree": "398543669f6870130f73f539ba2f3a60cd1b35b8",
           "subject": "Enable sampled Mistral MTP in batched server mode",
-          "review_tree": "398543669f6870130f73f539ba2f3a60cd1b35b8"
+          "review_tree": "a9a4f8616cf30f12f69e4a97a9dbd7ebebb3941e",
+          "rebased_commit": "494e8d8cea48889f480e9c1f233e8978d4182860"
         },
         {
           "kind": "local",
@@ -37,7 +39,8 @@
           "sha256": "3aaa27e4bcc645fde1e1198b52282d3d9dcfd29ab37a2a893326790376777843",
           "tree": "8579a517f9cda826793f8643c826db6f517bf8be",
           "subject": "Batch Mistral Metal decode and speculative verification",
-          "review_tree": "8579a517f9cda826793f8643c826db6f517bf8be"
+          "review_tree": "ba3353a18c77812737e4bceaaeabc2f540079013",
+          "rebased_commit": "94dadad1b70cb2663a207fe9fcdb10c73838ee58"
         },
         {
           "kind": "local",
@@ -47,7 +50,7 @@
           "sha256": "94c66d5da9edb7bd371279c958603140792d7168609a4cf21cd11b2578b45610",
           "tree": "8c0cecc0e45bb63899f8cd1a66bf4a1134247e5a",
           "pr": 1438,
-          "head_at_audit": "45e10d63c4f5f73b464eb1c7b7d29292fa258769",
+          "head_at_audit": "6a0588b1eec03cd93b8a6d7196dda5b733f5022f",
           "source_commits": [
             "bdda887dc8480a34833438387a71a7dbb4b06a6b",
             "45e10d63c4f5f73b464eb1c7b7d29292fa258769"
@@ -63,7 +66,9 @@
             }
           ],
           "subject": "Reduce Mistral Metal decode work",
-          "review_tree": "8c0cecc0e45bb63899f8cd1a66bf4a1134247e5a"
+          "review_tree": "7bbf74e8f9e5f145157019b8e511eb9aa7329517",
+          "rebased_commit": "b9c0233fa45757a3c3e810eccf2a71ef15e2e069",
+          "rebase_review": "Head includes a test-order correction and upstream merges; convolution/residual regression tests retained."
         },
         {
           "kind": "local",
@@ -73,7 +78,7 @@
           "sha256": "e415b3d12183240b4fe691be88470cd4919b73e49ca9765bb7bbbd77f5863346",
           "tree": "b0d956db703151cbfcc93a27a83275167ba6f5cb",
           "pr": 1444,
-          "head_at_audit": "e43a903f5e8631f814265e51a733211b87253daf",
+          "head_at_audit": "e4926bb810c1112a7159218fbc032024e065f944",
           "source_commits": [
             "005b64787dd2572e41718e521b552ddf28f75aef",
             "a9caca9c56dfba1aa3b3d8130cb92266febb17a1",
@@ -87,7 +92,9 @@
           ],
           "scope": "Long-context M5 DSA scoring and exact selection, updated for Ultra split selection through 64 rows. M5 Max cutoff remains 16; Max exact selector fixture passed, Ultra performance unvalidated because Ultra hardware is unavailable.",
           "subject": "Accelerate Mistral long-context DSA",
-          "review_tree": "b0d956db703151cbfcc93a27a83275167ba6f5cb"
+          "review_tree": "c2a86de2af64546b88ae472522c0c1cfe8a2b201",
+          "rebased_commit": "315d8b9e0d3802dd1eaa5716d361bce824ad0200",
+          "rebase_review": "Replaced old DSA integration with e4926bb8 net changes on the tuned upstream M5 selector; F16 read paths adapted in #1443."
         },
         {
           "kind": "local",
@@ -106,7 +113,8 @@
           ],
           "scope": "Full PR diff applied to the audited Edge source with native session integration where needed.",
           "subject": "Share Mistral split attention KV reads",
-          "review_tree": "d59d0bdb180782730c66bd55dad48f6ae170d072"
+          "review_tree": "e0a106f36b6275f378d911bc6bbcfd05e20fc6c3",
+          "rebased_commit": "d9e2c18d634412b5875a3b1902a9ed3502b5fb23"
         },
         {
           "kind": "local",
@@ -124,7 +132,8 @@
           ],
           "scope": "Full PR diff applied to the audited Edge source with native session integration where needed.",
           "subject": "Accelerate Mistral Metal prefill kernels",
-          "review_tree": "634d4ced33d2368351befc8e9d232ae72984f09d"
+          "review_tree": "6184b969a25a1c381fcdcce716de1377de9cee89",
+          "rebased_commit": "99e984c73d277d79fa0997038e5de3536580e723"
         },
         {
           "kind": "local",
@@ -134,7 +143,8 @@
           "sha256": "c3d2f19bce471f6ca228b974f048a0d4920983b24d468d826ab8a49a1f999e53",
           "tree": "7b620ccc03d7d346e91404c1483d43343c0a13e4",
           "subject": "Share the Mistral MTP vocabulary projection across sessions",
-          "review_tree": "7b620ccc03d7d346e91404c1483d43343c0a13e4"
+          "review_tree": "9b6ca8f72482dedff33efa3bb53d444e4b2168fd",
+          "rebased_commit": "bee5c4dbcc8315c314bc3b7fa008eff5ff4c200e"
         },
         {
           "kind": "local",
@@ -144,7 +154,8 @@
           "sha256": "30308fbe530ef313473574adbead3f64f19d5c80e2182a23cacd7717f22346b4",
           "tree": "be9ed7be905fb8fde02d30359a5b1ba83f8eef03",
           "subject": "Batch Mistral draft predictor projections",
-          "review_tree": "be9ed7be905fb8fde02d30359a5b1ba83f8eef03"
+          "review_tree": "389a105efa637ddb8db5a9d5df5aa28810936cac",
+          "rebased_commit": "054a69aa5885230658e0e344ff0b44075092018f"
         },
         {
           "kind": "local",
@@ -154,7 +165,8 @@
           "sha256": "aed28c422da86d5acd890f3a97f12c7672337f296a308ee36ca1a9bbaabf668f",
           "tree": "bb5e7ffa24d39b4ac7205759a3a4163d54871778",
           "subject": "Group routed Mistral experts across small batches",
-          "review_tree": "bb5e7ffa24d39b4ac7205759a3a4163d54871778"
+          "review_tree": "828cf7843c9b14a0dfb78008258b3fe8a2d717a0",
+          "rebased_commit": "2d52f1bc8c6ee7483d9f857911e0be33f7fd62a3"
         },
         {
           "kind": "local",
@@ -164,7 +176,8 @@
           "sha256": "f1061cac39a1615e5377e71d32fa8c209e3d094e57855edd92ece0c75ff955f4",
           "tree": "133b57f4470869dcc750b66ef2c611ac3aa34493",
           "subject": "Advance accepted Mistral draft caches in batches",
-          "review_tree": "133b57f4470869dcc750b66ef2c611ac3aa34493"
+          "review_tree": "62af9a4e8b118b92d05c2d2600bd9610f6e46b0f",
+          "rebased_commit": "b552dcf92866bf217840c07f87f1c1ebb1195b9b"
         },
         {
           "kind": "local",
@@ -174,7 +187,8 @@
           "sha256": "fa0a3f27bc0ff94abc9f82baae967d62a94c46864117121795b82e58110c197f",
           "tree": "673bc4a9555cba381adc9de85adf4c735a495d9e",
           "subject": "Batch Mistral DSA index projections",
-          "review_tree": "673bc4a9555cba381adc9de85adf4c735a495d9e"
+          "review_tree": "0cf644a11191cbafd085844daab5aa59cecdd419",
+          "rebased_commit": "360bc6b2a0f429db969f7ef828863c39a8f6e7e9"
         },
         {
           "kind": "local",
@@ -184,7 +198,8 @@
           "sha256": "cebe997407f30d33f911f02db43a851dfad293b96c3cfffb0e2ba5b66db4919c",
           "tree": "aefb65dc58e603300e99278c8f44734a9e7ac61d",
           "subject": "Adapt Mistral speculation to measured batch throughput",
-          "review_tree": "aefb65dc58e603300e99278c8f44734a9e7ac61d"
+          "review_tree": "dc15226941f22f7c8cc845c2a4bf5e223f834ba3",
+          "rebased_commit": "49f9baf9e275a7471f7832d944537d8b285ef9f8"
         },
         {
           "kind": "local",
@@ -194,7 +209,8 @@
           "sha256": "c04e7aa01ac604943cb6a0c50bb2aa2f02ca93cce935ba5f6e8647feea9b2d62",
           "tree": "4d0060e4eb765922a156025328a5e0e19bd48191",
           "subject": "Reuse MXFP4 expert weights across paired routes",
-          "review_tree": "4d0060e4eb765922a156025328a5e0e19bd48191"
+          "review_tree": "fe56f686d924b7696fa35184d0a6b0a4712dc2d7",
+          "rebased_commit": "d3fe17eca737545d43fc946a2b6bef641abaa75e"
         },
         {
           "kind": "local",
@@ -204,7 +220,8 @@
           "sha256": "a9506e888e9b8dd03830b8df5867fc70186a4bbf03b19ffea72a9865e3b27b72",
           "tree": "346f03668f6a6433f46ebfcc07600f2c0d39c7ac",
           "subject": "Pad small Mistral Q8 batches for M5 TensorOps",
-          "review_tree": "346f03668f6a6433f46ebfcc07600f2c0d39c7ac"
+          "review_tree": "5a7f50d137618129c3df3a213d324cd0a78719f1",
+          "rebased_commit": "2f30745f259b30f19cffce4518b5105a0495ace7"
         },
         {
           "kind": "local",
@@ -220,7 +237,8 @@
           ],
           "scope": "Full pinned PR change; also wire eligible two-row native target batches to the order map. Flag remains opt-in; wider grouped routes and draft generation retain existing kernels.",
           "subject": "Skip zero Mistral expert rows on Metal",
-          "review_tree": "e0a9e528013e7694d2daa2cc9fed40d181a15cb0"
+          "review_tree": "4d1e4cafa06a626be0de4cb9305ae37627e8ccda",
+          "rebased_commit": "7724c45c7d83d9ea12c51224bda7348e33ce8c75"
         },
         {
           "kind": "local",
@@ -237,7 +255,8 @@
           ],
           "scope": "Current head pairs Metal value and index-key projections. Earlier dense-prefix query skip already retained by PR #1438. Preserve native packed projections.",
           "subject": "Pair Mistral 5 value and index key projections",
-          "review_tree": "0b1ef07ffe1069cbea1d6bf01001d0186c59e7bf"
+          "review_tree": "bfb4c552e9c3d28cd86b7c7dcbe891fd217c0b9a",
+          "rebased_commit": "2d93b5d935ed1c3702a5d6b5f59ce0b5bceedd40"
         },
         {
           "kind": "local",
@@ -253,7 +272,8 @@
           ],
           "scope": "Reuse inactive scratch for larger DSA tiles; preserve native batch and Flash alignment, and use an explicit shared FFN layout only when its combined mixer and indexer auxiliaries fit. CPU estimator/layout fixture added; M5 Nano 4,096 \u00d7 262,144 score logits byte-identical and GPU state passed. Server A/B: PP -2.48% within control variation, reverse mixed active TG +4.9%, E2E +4.5%, zero errors.",
           "subject": "Reuse inactive Mistral convolution storage for Metal DSA",
-          "review_tree": "5ee9a52bf31c6fd168879bc3070e27bac93fab85"
+          "review_tree": "e1ff15e01a0f0f242384f67dd9ad525709af1f92",
+          "rebased_commit": "73ab0c1ab1d96f9671355d3957b627b4968539fe"
         },
         {
           "kind": "local",
@@ -263,7 +283,7 @@
           "sha256": "3c2648da8255c6ee5a9ef058e7298fffc96adc3028749bf7e4a89dd645b4b4e0",
           "tree": "39c1a2b3db949b5fa7e2c574b6933f4c9d507010",
           "pr": 1426,
-          "head_at_audit": "a5a14917f363420089436d6d9f211f83bc9d44d0",
+          "head_at_audit": "895bb60b29ac5d1b4dbd170d55e03040a53fdbd6",
           "source_commits": [
             "7307a34b85f215cecab3d8c7de2435518fb16116",
             "f524a9ef1b4d507dce66332e5e0d896340d68677",
@@ -272,7 +292,9 @@
           ],
           "scope": "Integrate concurrent small-row decode sections, SSD router overlap and snapshot sizing. Preserve local native batch, DSA and paired attention barriers.",
           "subject": "Overlap Mistral SSD router and independent Metal decode sections",
-          "review_tree": "39c1a2b3db949b5fa7e2c574b6933f4c9d507010"
+          "review_tree": "167cc45013ca692c2870ffe52ef5427a01c6f5ba",
+          "rebased_commit": "60570317323f299555dd82f34a7b1a0abad9c2d3",
+          "rebase_review": "Force-updated branch carries the existing router overlap/concurrent decode and MTP sections; upstream owns the snapshot sizing fix."
         },
         {
           "kind": "local",
@@ -282,13 +304,15 @@
           "sha256": "f098f4b3a3eee8b985e25ad7cb93650ebe663c91a18ca56425001e03a7b097fb",
           "tree": "b889733812eee5bbfcec20cea729fb2d9eb11278",
           "pr": 1447,
-          "head_at_audit": "d50eae0dc68914da63563444a0deeafe69e46eb4",
+          "head_at_audit": "35f302514330d641016c6bd39cb4b2df7b56eff0",
           "source_commits": [
             "d50eae0dc68914da63563444a0deeafe69e46eb4"
           ],
           "scope": "Only incremental commit beyond PR #1426. Preserve existing native expert grouping.",
           "subject": "Overlap Mistral shared and routed experts",
-          "review_tree": "b889733812eee5bbfcec20cea729fb2d9eb11278"
+          "review_tree": "5543d524607cba34aa5c2341693bb2c4db8ac21b",
+          "rebased_commit": "4e3f2262337f3091efaecc07dedde7a73141966d",
+          "rebase_review": "Retained concurrency with the updated single-row Q2 serial guard so upstream tuned kernels remain eligible."
         },
         {
           "kind": "local",
@@ -298,7 +322,7 @@
           "sha256": "6995329b33c01ca6a546055aa31a4fc1d3c14ccba1592ea64dd3386a8a662a58",
           "tree": "39b908cefa0d329026f50fb8170c0e40f6be95f6",
           "pr": 1457,
-          "head_at_audit": "64154f09c85ff82e9b7f73a4836764270b344d98",
+          "head_at_audit": "b506c211854bad2dfd8e43c4db0b66dc8ae72b43",
           "source_commits": [
             "169477a3b793137a6980708feeaceed28f5a8ae5",
             "e8de331e62174861b427d583350532a305de6cf0",
@@ -307,7 +331,9 @@
           ],
           "scope": "Opt-in paired SSD chunk retention and read-ahead, maintain scratch estimate alias and existing resident paths.",
           "subject": "Retain streamed Mistral experts across prefill chunk pairs",
-          "review_tree": "39b908cefa0d329026f50fb8170c0e40f6be95f6"
+          "review_tree": "9fdbbdf329d989a22b8c72583348fd1b053910ef",
+          "rebased_commit": "61531dd4faa8c70d695b9aba01c2d6ea69da2765",
+          "rebase_review": "Updated exact-prompt greedy retention is present through the upstream checkpoint guard; local SSD paired-prefill scope retained."
         },
         {
           "kind": "local",
@@ -317,7 +343,7 @@
           "sha256": "b03da5c629eba56ecb91e4868301d3642b628b40408093cc0f4f0c3299684367",
           "tree": "940b332016ebcfd11e1d8232d96e0a07d9260fd9",
           "pr": 1443,
-          "head_at_audit": "573c36fcd795855e91cfb3fc4ec13c75d9b7c293",
+          "head_at_audit": "e6e7bca75dd097750bf09c0843c702b649255dcb",
           "source_commits": [
             "bc5780a325b85dce6054a6798f76c1ccefac455c",
             "7a4071e4dc4d38c5ef41b408344d35ecb0c6e9fc",
@@ -327,7 +353,9 @@
           ],
           "scope": "Store Metal target and predictor K/V and DSA index caches in FP16, keep FP32 quality mode and M5S1 disk representation. Shared snapshot sizing owned by #1426. Adapt native batches and prior paired/long-context DSA kernels; typed quad enabled by #1475.",
           "subject": "Store Mistral Metal attention caches in F16",
-          "review_tree": "940b332016ebcfd11e1d8232d96e0a07d9260fd9"
+          "review_tree": "3b11515e055b633e5fab33db1820b95115116137",
+          "rebased_commit": "b3acebda470afa0202cbefcbe8562c6d2725d006",
+          "rebase_review": "Retained F16 cache layout, ported tuned Nano/Flash DSA score kernels to the actual cache type and preserved upstream snapshot reset."
         },
         {
           "kind": "local",
@@ -343,7 +371,8 @@
           ],
           "scope": "Incremental typed quad attention fix stacked on #1443 and #1435; preserves FP32 and paired typed paths.",
           "subject": "Use typed F16 quad Mistral attention kernel",
-          "review_tree": "34426d8decd97a069bc6b6f1e7173175febcce25"
+          "review_tree": "0ec419d7fdd0c0cac536e28b518af4c41322d4cb",
+          "rebased_commit": "4b0d4494b0f7ab24343b1932075f10ae31bd12b0"
         },
         {
           "kind": "local",
@@ -353,7 +382,7 @@
           "sha256": "082a498750cae027a127ef1b6a2b2b7ada57d397b4f4154599c1bed33799363d",
           "tree": "5d466533e010f3abdce9b62cb9902735b026490d",
           "pr": 1465,
-          "head_at_audit": "8d096bde187033b5e4a5d57d613de31d556e1c30",
+          "head_at_audit": "4caa8c4c450fbda7783e02be308e5ebafff5d7b7",
           "source_commits": [
             "8d096bde187033b5e4a5d57d613de31d556e1c30",
             "a16f11153f179140c16eec5c192e93024b465c05",
@@ -361,7 +390,9 @@
           ],
           "scope": "Import requested progressive KV feature and boundary test, adapting independent target/MTP caches, native batching, typed growth and restore. Snapshot sizing and restore invalidation already owned by #1426 and #1443. M1 prefill/DSA/SSD and M5 Ultra Flash gate experiments deferred to preserve measured local M5 kernels; signed-zero fix already equivalent.",
           "subject": "Grow Mistral 5 Metal KV buffers on demand",
-          "review_tree": "5d466533e010f3abdce9b62cb9902735b026490d"
+          "review_tree": "e43bcb4f160bd464626f500e3ed1bce83ee68c69",
+          "rebased_commit": "6899d506114c9003f999191368db69cd5d5bfde3",
+          "rebase_review": "GitHub merged at f2593ef8; all new upstream tuning is inherited. Upstream restored up-front KV reservation; local opt-in progressive allocation and its tests remain as a residual."
         },
         {
           "kind": "local",
@@ -372,7 +403,8 @@
           "tree": "a3393e905c838dd8c5095bec5a95d969bdd86172",
           "scope": "Only M5 resident grouped prefill, exact Nano 768/4096 expert shapes, at least 64 rows. Direct FP32 arithmetic and output scatter bit-identical, existing small-route TG kernels retained. Opt-out DS4_M5_PP_EXPERT_MXFP4_DIRECT=0; optional tile sweep via DS4_M5_PP_EXPERT_TILES. Model-backed 4K PP +9%, 1K seeded PP +11.6%, TG comparable; permanent parity test passed. Fold measured route-width specialization from 070a1dcbc4d4 into the original direct prefill change fb9809f2196c.",
           "subject": "Load MXFP4 expert weights directly into SIMD matrix fragments",
-          "review_tree": "a3393e905c838dd8c5095bec5a95d969bdd86172"
+          "review_tree": "072d8610f7dd3a20a4d6662d7f8d5ed960a3e08e",
+          "rebased_commit": "ed668c9d81ea73518f635bd07bca6cdfd5e531f0"
         },
         {
           "kind": "local",
@@ -383,7 +415,8 @@
           "tree": "b1e535c241b1d819a6b790c571e34764e203cbe0",
           "scope": "Local Mistral MTP stop-boundary optimization across the existing PR #1000 rewind and PR #1169 live turn EOS policies; preserves exact committed EOS, output accounting and normal rewind for other cases.",
           "subject": "Keep verified Mistral EOS tokens at speculative stops",
-          "review_tree": "b1e535c241b1d819a6b790c571e34764e203cbe0"
+          "review_tree": "c0be1b71133147ae348ace816945349e8d3469cc",
+          "rebased_commit": "f38f27fd472c2d18741b5fa318afea3e9378b5fc"
         },
         {
           "kind": "local",
@@ -400,7 +433,8 @@
           ],
           "scope": "Adapt one-row split scratch fallback to existing typed F16 and paired-head kernels; preserve concurrent ordering barriers, default path unchanged.",
           "subject": "Match Mistral quality split attention with one-row scratch",
-          "review_tree": "cfe80f12bbdf8459375132081952a05832e23c59"
+          "review_tree": "2e37a7e55b63881d1dda61e9ba993bb6d5eaa93f",
+          "rebased_commit": "ca7150364f11369b77211d3cc06550ec447911da"
         },
         {
           "kind": "local",
@@ -411,7 +445,8 @@
           "tree": "443b790b3640ac7d3a41989c5b44b2ac9dd93133",
           "scope": "Mistral Apple arm64 snapshot save/restore; unchanged disk format",
           "subject": "Convert Mistral snapshots with NEON",
-          "review_tree": "443b790b3640ac7d3a41989c5b44b2ac9dd93133"
+          "review_tree": "6c26ee11f93cc3bb0eedcd50c73d9c572fb0d327",
+          "rebased_commit": "0beafc6ae5b85670651f7a145d17c0be3fbcd64e"
         },
         {
           "kind": "local",
@@ -422,7 +457,8 @@
           "tree": "66118dbecfb6badcc9c52c5adb719a561f0bb19c",
           "scope": "Opt-in bounded native Metal Mistral prefill; polite scheduler and existing scratch capacity, preserves scalar long and live-decode paths",
           "subject": "Batch short resident Mistral prompts before decode",
-          "review_tree": "66118dbecfb6badcc9c52c5adb719a561f0bb19c"
+          "review_tree": "62b7c3cf47fc39ab16f722c38f3c1cda3c9087ed",
+          "rebased_commit": "96f1790b021e2c970f30d6db21659611538c2acc"
         },
         {
           "kind": "local",
@@ -432,7 +468,7 @@
           "sha256": "4858e4aac56a4901ddf63806d391eeed6c170945ac1881dbef6a8dca3aae2b3e",
           "tree": "a692b78f2cd4ba63afe95b76a3f78d193dc203d7",
           "pr": 1430,
-          "head_at_audit": "8c9ce845e2cfa5ac5500ef06677b88662e56080b",
+          "head_at_audit": "d9daaa6b997cc473410183a27e1ab840171e30d9",
           "source_commits": [
             "a6131a1d9551c2dbef202de9eee21d325acd7a59",
             "9d8f1282adcc79f0da742fd49d2b3ce378abe022",
@@ -440,7 +476,9 @@
           ],
           "scope": "Metal vision projector and layer batching; embedded encoder regression/benchmark fixture",
           "subject": "Project Mistral vision embeddings on Metal",
-          "review_tree": "a692b78f2cd4ba63afe95b76a3f78d193dc203d7"
+          "review_tree": "e27c377281d8ae871190fc9b9e4b8b7ccc88bb60",
+          "rebased_commit": "d961a6e13fa32499ca4fc5f5641b8de362e9bffc",
+          "rebase_review": "Updated head adds BF16 F32 vision activation staging, already retained by #1440 and the shared BF16 patch; projection remains local."
         },
         {
           "kind": "local",
@@ -450,13 +488,15 @@
           "sha256": "125ee6811ecff348a02ba054fd5f81ca9fcbcf01f946e161f07113c96f5e2989",
           "tree": "fe4ba965efe02c38a4aca11375e4e140b68550d2",
           "pr": 1464,
-          "head_at_audit": "b92663016f57009fbe7a431dbdb16cf810943365",
+          "head_at_audit": "ee69bb427e3a817801153c3cf95a168abb584373",
           "source_commits": [
             "b92663016f57009fbe7a431dbdb16cf810943365"
           ],
           "scope": "Four adjacent vision queries share attention tile loads",
           "subject": "Share Mistral vision attention reads across four queries",
-          "review_tree": "fe4ba965efe02c38a4aca11375e4e140b68550d2"
+          "review_tree": "dc6989a19910f101fc69478d95ab5eb7e77375a4",
+          "rebased_commit": "008bc2953019f4b936f0a0f975e729c13dcddf33",
+          "rebase_review": "Added updated 16-query grouping for 16-head M5 Max vision attention at 2048 or more patches."
         },
         {
           "kind": "local",
@@ -466,7 +506,7 @@
           "sha256": "ecb77623ef4368dab7cde889e7425c7275762468ccad89c67b6acd2e0dd8ceb5",
           "tree": "78d028096bf17d91179a6453ba454db7864ac63f",
           "pr": 1463,
-          "head_at_audit": "7cd76fb8ff1c87487304b3ab4a4a82819ad95a51",
+          "head_at_audit": "640a04b2736188aa4df1a5d658108754216b1e81",
           "source_commits": [
             "afca46d7637bc7f9bf232f1f34b942dfc3265062",
             "0eadfbb680128a413b7bed449ceaae1c861e8d2c",
@@ -474,7 +514,9 @@
           ],
           "scope": "Direct GPU attention reference and grouped threshold/tail regression",
           "subject": "Test Mistral Metal vision attention tails",
-          "review_tree": "78d028096bf17d91179a6453ba454db7864ac63f"
+          "review_tree": "a60a1203a135fab07adc592000586771530ad3a8",
+          "rebased_commit": "c62f7751fa65eb0876b3cec37471a7aa093050a4",
+          "rebase_review": "Extended the tail regression fixture for single, full and partial groups including the M5 Max 2048/2049 boundary."
         },
         {
           "kind": "local",
@@ -490,7 +532,8 @@
           ],
           "scope": "Use the F32 tile specialization only for Mistral vision. Edge extends it to shared BF16 dispatch.",
           "subject": "Keep Mistral vision activations in F32 on Metal",
-          "review_tree": "3e69bc1021cff100ee429674da425ee643ba9ca0"
+          "review_tree": "98360dcb60ef9d852b01769149e0003befa3ee6e",
+          "rebased_commit": "58480566320995d6d21a6e0ea2d3516e9e5925f1"
         },
         {
           "kind": "local",
@@ -508,7 +551,8 @@
           ],
           "scope": "Materialize committed GPU logit row for exclusion/stop, sampling, copy/logprob and snapshot; preserve no-op sync",
           "subject": "Materialize committed Mistral MTP logits for readers",
-          "review_tree": "c4c3a2f42e60dd37278e22fdd9c072fe2ab9c939"
+          "review_tree": "4523ea2ac5c071513570b062924e1ac531e29684",
+          "rebased_commit": "80d682a17c29909d6e74e1893b5c45c3e7b0fb68"
         },
         {
           "kind": "local",
@@ -519,7 +563,8 @@
           "tree": "8f17eaf729b0f090d7aabf344222b4f1a1d06cf2",
           "scope": "Mistral Apple M5, 12\u201331 native target rows; separate output buffers; default with opt-out",
           "subject": "Overlap independent padded Q8 QKV projections in resident M5 batches",
-          "review_tree": "8f17eaf729b0f090d7aabf344222b4f1a1d06cf2"
+          "review_tree": "55660072f3374ce17383c8e2aec9e1269ae96b68",
+          "rebased_commit": "0928631a2b03df52a99f29f9bfda800603eabc2a"
         },
         {
           "kind": "local",
@@ -529,13 +574,15 @@
           "sha256": "01a6458e3df6b2545af3f8d6ea7cad19423ac16061c080c3dde357ff5b8c46b9",
           "tree": "be2b8577119b13d69189539ca9139457c255eaae",
           "pr": 1477,
-          "head_at_audit": "661e6c7c13131a06ed233c46b9b4e6a5dafa6947",
+          "head_at_audit": "ba1632862b11e1515e7ed60348a6e71501bec418",
           "source_commits": [
             "661e6c7c13131a06ed233c46b9b4e6a5dafa6947"
           ],
           "scope": "Adapt visible-only Mistral Chat tool key to local 0053 retained EOS; excludes conflicting stacked #1433 rewind",
           "subject": "Reuse visible Mistral tool turns with retained EOS",
-          "review_tree": "be2b8577119b13d69189539ca9139457c255eaae"
+          "review_tree": "c693a6a00cb37d4f17c566a8d95a97e793af5c2b",
+          "rebased_commit": "af2a4c02fb11ab0eb7f8fcbd929cc2ba72154977",
+          "rebase_review": "Updated probe holds the entire visible tool turn and the worker alone restores EOS; the Edge integration already materializes the suffix through the worker helper."
         },
         {
           "kind": "local",
@@ -551,7 +598,8 @@
           ],
           "scope": "Safe activation clamp and stable integer expert ordering; adapted to one-pass scan and finite normalization",
           "subject": "Keep Mistral clamped activations and router selection finite",
-          "review_tree": "6b1f1f8ba88460685017e410dcfa49279d755d39"
+          "review_tree": "3cbc88a8813bfcf9c83c6ced1acfb32441aa269b",
+          "rebased_commit": "a44b25b33bb913f1568a361d2d5fd9ebaed886bf"
         },
         {
           "kind": "local",
@@ -561,13 +609,15 @@
           "sha256": "4454ebdd5cb8a30d6199596f0de0d81c434245695e8c3759aee72bd0438dc668",
           "tree": "2f498117687ac94a7ab48b4c9f6cc9f77e1de19a",
           "pr": 1456,
-          "head_at_audit": "50a1764680dc7e561ec0a35308be1e677929895a",
+          "head_at_audit": "65e5594f46bd25076ba8bae0abd1b863dde65cfe",
           "source_commits": [
             "50a1764680dc7e561ec0a35308be1e677929895a"
           ],
           "scope": "Opt-in greedy Metal history drafts with verified target, predictor cache advance, native batched adaptation and counters",
           "subject": "Verify Mistral history drafts in greedy Metal sessions",
-          "review_tree": "2f498117687ac94a7ab48b4c9f6cc9f77e1de19a"
+          "review_tree": "ce5d399e667a8dc9123fbbe0fcb9c3c6007fc2fd",
+          "rebased_commit": "f281467e4e901a3f762fa05884345c72a30094e8",
+          "rebase_review": "Retained the CPU-testable history search and verified GPU draft path, preserving upstream accepted-pair rewind helper."
         },
         {
           "kind": "local",
@@ -577,14 +627,16 @@
           "sha256": "4b97b261b0111486a60367b72a4a9873ecb86b4f05dc06f7d5eef64f58cec318",
           "tree": "205a43fd64ba9445100b1d47bcbea0d65f6cc425",
           "pr": 1429,
-          "head_at_audit": "4221456af38ce7287c797c7212f96a7bb1e4e322",
+          "head_at_audit": "6c13dd46a89bad9afc8c2c61049dd5218578d6ca",
           "source_commits": [
             "a60833b7ca02b2761dc9393a186d9a67db4dc8f2",
             "f5de6ec3e1c19b167a3a2cd00be29dbb20388c6f"
           ],
           "scope": "Adapt scalar absolute boundaries/valid checkpoint callbacks and graph-position checks; retain native batching, SSD pairing and vision wrapper. Existing greedy-logit code supersedes overlapping upstream changes.",
           "subject": "Preserve scalar Mistral checkpoint frontiers",
-          "review_tree": "205a43fd64ba9445100b1d47bcbea0d65f6cc425"
+          "review_tree": "7d925823f2e8550e42ff63555c2bca5822252404",
+          "rebased_commit": "730d125739b6c6bffb30fd599c754bae1dc89bcd",
+          "rebase_review": "Retained partial scalar checkpoint/restart adaptations with upstream logits and predictor reset, plus the server prerequisite. Image payload support follows the local migration path."
         },
         {
           "kind": "local",
@@ -600,7 +652,8 @@
           ],
           "scope": "Pass request images to direct multimodal continuation sync for buffered invalid-tool retries; retain text-only sync; diagnostic hooks excluded.",
           "subject": "Preserve image-conditioned cache on buffered tool retry",
-          "review_tree": "34e5f88a3b72f392eefb8cb553838ecae7940520"
+          "review_tree": "1f0f45269250558fef92c6fd558a1154bb0db798",
+          "rebased_commit": "5334640a1f205391b57c06139b669e3b29da50a1"
         },
         {
           "kind": "local",
@@ -616,7 +669,9 @@
           ],
           "scope": "Upstream reference grid and area resizing, independent Nano reference tests, Mistral-only fingerprint domain version and same-row image cache migration regression.",
           "subject": "Match Mistral image grid and area preprocessing",
-          "review_tree": "10ce90b7eed70fed37a9e38a42a71a231bc66f2a"
+          "review_tree": "544bcd731047a319c55cfdbbe096568a2925263a",
+          "rebased_commit": "f9f5f457cf4af84d015ea5ec7557ee295572229e",
+          "rebase_review": "GitHub closed unmerged; upstream 18495dcc independently implements grid and area resize. Retained and revised the local fingerprint domain to v2 so earlier area-resize image checkpoints miss; tests use the upstream preprocessing API."
         },
         {
           "kind": "local",
@@ -632,7 +687,8 @@
           ],
           "scope": "Adapt server and CLI Mistral no-think rendering, completed assistant history, retry suffix and retained visible checkpoint key; actual no-think/EOS fixture.",
           "subject": "Close Mistral no-think prompt and retry blocks",
-          "review_tree": "93acdf0931b83ab93e956695db8585b241b6a0de"
+          "review_tree": "2e4cf0f36b50c942712726a32ae4eb216acb051f",
+          "rebased_commit": "a20e6accb6d70e0a3b8af3df46e803ea90ffa6ce"
         },
         {
           "kind": "local",
@@ -648,7 +704,8 @@
           ],
           "scope": "Allow buffered-like recovery for withheld Mistral Chat SSE tool block, reset stream projection, preserve #1446 image-aware retry; focused unit and Mini tests.",
           "subject": "Recover malformed Mistral tool calls in Chat SSE",
-          "review_tree": "3fb32cee32b7b9fd5b7357d5f78814026d03911d"
+          "review_tree": "520f1489efa8226eb57735bdfcc291bf2e48ecb2",
+          "rebased_commit": "737ec11740bb29701833a83c27cd286858ec7551"
         },
         {
           "kind": "local",
@@ -658,118 +715,130 @@
           "sha256": "5021acc3b1fe88531e91cf779e316bd743934095c16f67540b95736796a1cc0e",
           "tree": "9416c073ce14ed4745d9e01b1be528dae310c5a5",
           "pr": 1431,
-          "head_at_audit": "d0ac9dae59a1902a2687fde33eaf01876986c3d7",
+          "head_at_audit": "396d8fb2b9d84fe61fb66532d5a05c5dec96cb3b",
           "source_commits": [
             "a4660de7a65548fb913684fa2701d911b641bbd9",
             "c3c7264f009935a70c1c38a380fcdd05314f4903"
           ],
           "scope": "Scoped server sampled-control parser and streaming offsets, marked JSON argument handling and reset/truncation; preserve no-think and retry state. Defer broader renderer/agent changes requiring separate reference/cache review.",
           "subject": "Distinguish sampled atomic Mistral control markers",
-          "review_tree": "9416c073ce14ed4745d9e01b1be528dae310c5a5"
+          "review_tree": "59d1c32fda8eafb8f88b9c6c7f8aa6de468aa7d3",
+          "rebased_commit": "b498efc8bdcc9a704e6149c473ccd3cef7554bc3",
+          "rebase_review": "Retained local sampled-offset parser, folded in marked nested-header rejection and regression. Upstream-style compaction/deferred-image literal-span changes need separate review under the Edge renderer; they are not imported."
         },
         {
           "kind": "local",
           "role": "feature",
           "subject": "Require a committed EOS for visible Mistral checkpoints",
           "reason": "Require a committed EOS for visible Mistral checkpoints",
-          "review_tree": "2e5e9b9383c8854cb51ec4972aa5b94ccd1a3678",
+          "review_tree": "799cb3719af678d5bbfb38c596b54279b8db963a",
           "source_commits": [
             "8f73ccca9252401ddfb1ffa7cbeef1c2df643558"
           ],
-          "tree": "2e5e9b9383c8854cb51ec4972aa5b94ccd1a3678"
+          "tree": "2e5e9b9383c8854cb51ec4972aa5b94ccd1a3678",
+          "rebased_commit": "4b4091dc234045720586d74f33dcc3123f723b0d"
         },
         {
           "kind": "local",
           "role": "feature",
           "subject": "Build the server for Mistral parity checks",
           "reason": "Build the server for Mistral parity checks",
-          "review_tree": "3bfe380f29ebf065d813cc7d2437f0a3d4fb7714",
+          "review_tree": "acd13e7ace7ea828ad54058cd5e7bd8b15495072",
           "source_commits": [
             "8e0a4d10462083a6e9d73c7ae7c236d9cd65a735"
           ],
-          "tree": "3bfe380f29ebf065d813cc7d2437f0a3d4fb7714"
+          "tree": "3bfe380f29ebf065d813cc7d2437f0a3d4fb7714",
+          "rebased_commit": "804d9e1931dc43cf52f6c540eab1c8017f8b9243"
         },
         {
           "kind": "local",
           "role": "feature",
           "reason": "Make progressive Mistral 5 Metal KV allocation opt-in",
           "subject": "Make progressive Mistral 5 Metal KV allocation opt-in",
-          "review_tree": "3f2386b6539c4ddd5a6bcbf239649703e439b0aa",
+          "review_tree": "712b5051ac983193ac6f1b631b389d628f4faaec",
           "source_commits": [
             "b668c6f7c09ab84f84e1a846ba2d7ab5a8d81e3a"
           ],
-          "tree": "3f2386b6539c4ddd5a6bcbf239649703e439b0aa"
+          "tree": "3f2386b6539c4ddd5a6bcbf239649703e439b0aa",
+          "rebased_commit": "da5f62a096f0e6cd39432f459cdf385bca2c7ac7"
         },
         {
           "kind": "local",
           "role": "feature",
           "reason": "Add serial mode for Mistral batch prefill",
           "subject": "Add serial mode for Mistral batch prefill",
-          "review_tree": "27bd0cbec587db0f535b394a4cb90278c7fc06ee",
+          "review_tree": "13c8e355ba9c3f81addc88dbf3dcc40f8d79b68d",
           "source_commits": [
             "b51923e3761dc835be12f87d8aeb7ebf2a1245c3"
           ],
-          "tree": "27bd0cbec587db0f535b394a4cb90278c7fc06ee"
+          "tree": "27bd0cbec587db0f535b394a4cb90278c7fc06ee",
+          "rebased_commit": "e60c0208d91bbf5993c7a190c36e64d4ddfa8d46"
         }
       ],
-      "tree": "27bd0cbec587db0f535b394a4cb90278c7fc06ee",
-      "sha256": "bc9c99f96dd2cae1375105e46b73c8d9ddebe37f02f1266da0aec766179e7cad"
+      "tree": "13c8e355ba9c3f81addc88dbf3dcc40f8d79b68d",
+      "sha256": "a2b30fe146bcbb61d7ed5dd5292c6cab25826376a051f6c8b57736f8a68a7b6a",
+      "rebased_commit": "e60c0208d91bbf5993c7a190c36e64d4ddfa8d46"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Vectorize vocabulary maximum search on ARM and inline finite-value tests in CPU sampling",
       "file": "0000.01-vectorized-vocabulary-sampling.patch",
-      "sha256": "3c9b47ddc23060444a1aa04e93014f83b0d1141c1cd46fdd722ef41ff1e87416",
-      "tree": "55a93297f7c77b8cae68d0cf823a730226b4961d"
+      "sha256": "6348dba0431c3261b0b1cdd5e4c5ac7a7c74ca8786ae3f8946994b6e844f99d0",
+      "tree": "1d3560bf14084d7f9accc69c993f10af816dea95",
+      "rebased_commit": "afd5504ebe4f03abd3ee5f3408b33cac4c9500e3"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Write server KV payloads once in cache directory",
       "file": "0000.02-pr1471-direct-kv-checkpoint.patch",
-      "sha256": "93b9e01ff8487e970cdab284bd335f9b64cc2cbd3e0598d2efd7f282ee79f0b7",
-      "tree": "cca207ca755ed5272df3d8d148cc7a9707e118f0",
+      "sha256": "e117eb131f557b97dc7c90c9a23521241f8bf8f5c08faedc80a0a395564432b7",
+      "tree": "3306b64568ffe5208615cfbcfb3d65a0fa5b8883",
       "pr": 1471,
       "head_at_audit": "2ead80184370d79382854e1d21f4e78970b5a5f7",
       "source_commits": [
         "2ead80184370d79382854e1d21f4e78970b5a5f7"
       ],
-      "scope": "Single-write cache checkpoint preserving eviction, trailer and atomic rename"
+      "scope": "Single-write cache checkpoint preserving eviction, trailer and atomic rename",
+      "rebased_commit": "08e08a92e4b46d718d15d57f9ed6859945770252"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Allocate full threadgroup staging for non-packed routed MPP kernels",
       "file": "0000.03-metal-mpp-threadgroup-scratch.patch",
-      "sha256": "30ed381f870b9a63577f1f358f0e2a8fce1e633fea736925f94d33a11db49d1d",
-      "tree": "ab9a1ad072cf2ab241d1ba16d940b1fa73bf1dfa",
-      "scope": "Shared Metal routed experts including MXFP4, IQ2, Q4; full and partial tiles"
+      "sha256": "069da0b462739c6b10eccbe4a1476bf3d13b2ed12645b030bb9ae1f08564b8c5",
+      "tree": "524fa8fa43ffd4bc744c768c887bbd1e033e0fc8",
+      "scope": "Shared Metal routed experts including MXFP4, IQ2, Q4; full and partial tiles",
+      "rebased_commit": "aee822035ed09623826182a1327b74d588be0892"
     },
     {
       "kind": "local",
       "role": "integration",
       "reason": "Extend Mistral vision F32 activation tiles to shared BF16 dispatch on Edge",
       "file": "0000.04-shared-bf16-activation-tiles.patch",
-      "tree": "5b9153d525e6c6ac43ad406e436458c12341c573",
-      "sha256": "2202d0a2f910907025475555d189cfe3e09dd1bb86f13aa14bb46fd792236a3c"
+      "tree": "5f0ff0b33930bac185b5c4465b472bd488e53be1",
+      "sha256": "c253031367344bca1f0f2b75a02069c2d5913cdfd647a14670da21f49ad3edf8",
+      "rebased_commit": "7517f47f11a1a204b76d5cea5c5be7aa1fa6a549"
     },
     {
       "kind": "local",
       "role": "integration",
       "reason": "Residual Edge integration adjustments against upstream main",
       "file": "0001-rebase-on-main.patch",
-      "sha256": "2c89b1e9983a4b27bc0c4cd5b84aaf218700bdcf0573e250c5a244de0c9e7f3e",
-      "tree": "ca3fc12335526af9f4fea6a5b1676360b32ead9e",
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "sha256": "c0e1c5459d0fb2d6f6366f8d845da819698c74e7da6ffb2a1bc9791f9de2c6f2",
+      "tree": "1a325afcdc56a887708b3744d6a57b233ebe3549",
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "b799fce9db121b74aba3e3953e07a885e4c0a4e2"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Linear BPE tokenizer and detokenizer",
       "file": "0001.01-pr1219-linear-tokenizer.patch",
-      "sha256": "5850c991b22d1ed1c8662021fcdf7185fb3bcaaa03972dfcf0de2ed65e614806",
-      "tree": "de829f3d96a94f2987f56f3ae44616b66faf0fc0",
+      "sha256": "b82377a0a79b95c3527117c7407e73e526dec5b01d02e1ec82b6e8eb2ce02cd7",
+      "tree": "ab6088550d6a0c5bf94dd99072ffe32d743285a7",
       "pr": 1219,
       "head_at_audit": "b3f552f7c41ed917179ac249bbec48df40f77f7c",
       "source_commits": [
@@ -797,15 +866,16 @@
           ]
         }
       ],
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "73ee6a7b49be3e5773404423019a09245f6d2d82"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Keep literal chat markers out of the special-token path",
       "file": "0001.02-pr1284-literal-chat-markers.patch",
-      "sha256": "f763d77c31959438a2c624bc76c873d2c78b4ec1eb6707ae367ea9bb1ee8c2bd",
-      "tree": "2101cc7082d109cf2345eba94cc322a76fcd6ebc",
+      "sha256": "0dc7555c3e9be35f4de8339d480be48dd252539b69483352dbd7f743317bd6ed",
+      "tree": "cad698ecf3671038b68e326fea89a60ed3c986eb",
       "pr": 1284,
       "head_at_audit": "138cb394cbba9a0a7a924422945c84ec6fd29b7d",
       "source_commits": [
@@ -849,15 +919,16 @@
           ]
         }
       ],
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "999ef452525956764abab60c3c03812881e97e2b"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Rewind stop boundaries and retain text-only continuations",
       "file": "0001.03-pr1000-stop-boundary-rewind.patch",
-      "sha256": "32942f55b705eb674ae539fe6b47c845b054a5f934c8ccf6ccf9d6e0dd1126ab",
-      "tree": "aa9b30208fbdcc2ada665514e2a0d7700537fa1d",
+      "sha256": "e952bddcdb9ae61c81277fca441690a7b4d8590c591d2a1a6389845331cdf02b",
+      "tree": "76819806fd68cca69cc310bf22e37b33aa1a33f6",
       "pr": 1000,
       "head_at_audit": "933e3246a041250b6d2c04f68d39b526cd96c31d",
       "source_commits": [
@@ -878,15 +949,16 @@
           ]
         }
       ],
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "7c18df4c8f33b9c8af467b7a1c9870394faae6bd"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Radix-select top-k for the V4.1 indexer",
       "file": "0001.04-pr1060-radix-topk.patch",
-      "sha256": "f5c9ee6a55a9dffc26041d0ff72e2d6463f8b397a20891f3463ff380a8b3103d",
-      "tree": "13c92797b127839b5327adc381762a873fe94174",
+      "sha256": "93e1600b3e05d8c66577e4bc2b4713bf4b702482634f5b7ef8b5dba9b2d96f81",
+      "tree": "f527e9759a7de9d036b03198bc1b14e236c648bf",
       "pr": 1060,
       "head_at_audit": "be6a8ce4c07bd46a46dc67c5d53703393b7e445b",
       "source_commits": [
@@ -906,15 +978,16 @@
           ]
         }
       ],
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded. Retain the current host-compatible three-pass radix and staged/fused merge kernels; export the noncausal prefix merge and retain the PR regression test."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded. Retain the current host-compatible three-pass radix and staged/fused merge kernels; export the noncausal prefix merge and retain the PR regression test.",
+      "rebased_commit": "e8ef7ab337e43ca2e4106202f82de3bf5fa12af7"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Schedule batched prefill, decode and KV swaps",
       "file": "0001.05-pr601-batched-prefill-scheduling.patch",
-      "sha256": "db1193db974094335148c955e15b51d53b8c1eec123f0ff567e4901af056e234",
-      "tree": "a78ca594ad638ed2ec4a4929995723d39a8a4726",
+      "sha256": "2565402df08fcbd762ebd2fe5992eb70299efc4ba01f02fb38ac39451db9584a",
+      "tree": "31fb1c18ca2a8eb224e41f55baa8ead33b6b457e",
       "pr": 601,
       "head_at_audit": "8a12a63e1585afbe19260e57ca76d8ce0595ad6a",
       "source_commits": [
@@ -946,15 +1019,16 @@
           ]
         }
       ],
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "1ab852405402e766994a044477433de04e65967c"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Decode-shaped V4.1 indexer kernels",
       "file": "0001.06-pr1061-decode-indexer.patch",
-      "sha256": "8f245403604370d2453134f6bc6ab2fbd3894daf6c62128432e40bf5b5addd64",
-      "tree": "d68a1c1a38b2e00c5c845011c0c744eab8974f7d",
+      "sha256": "7345a3f54cc231913953c0b8ad0a8404bf3b373d5897d0779763e2c5c0561afb",
+      "tree": "864b48d2963871ef56aa62db88632dff6ff4cdba",
       "pr": 1061,
       "head_at_audit": "6856a23af3df4264402750a886143e6685c7436a",
       "source_commits": [
@@ -973,7 +1047,8 @@
           ]
         }
       ],
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "8f6878b1f3be366438b6aa949b2727c0b0caf8d3"
     },
     {
       "kind": "local",
@@ -981,14 +1056,15 @@
       "reason": "Allow prefill bench chunks",
       "file": "0001.07-allow-prefill-bench-chunks.patch",
       "sha256": "e7cc9a3f5cd50cb36c1eaa7fbcea8c9ce52867a302aa9f6aa9050605ebfca73f",
-      "tree": "0b3bbc7eeb317512bd41366c489a361303d1466d",
+      "tree": "9094503533d7f545814ed4563813600ca6847231",
       "source_commits": [
         "0552b28c72e7eb71f1997374fb38a3ed93963c4e"
       ],
       "historical_line_sources": {
         "0552b28c72e7eb71f1997374fb38a3ed93963c4e": 10
       },
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "cc4e9f1a676d5d97c3073609daa98f16348bd90b"
     },
     {
       "kind": "local",
@@ -996,22 +1072,23 @@
       "reason": "Tensor attention comparison",
       "file": "0001.08-tensor-attention-comparison.patch",
       "sha256": "9c20cba7f60aecac7c635ef769807e3cc0d09c98784db5304eac38972707fe6b",
-      "tree": "06669048e8cb7a382faecf11fe7cc02fbb5a45c8",
+      "tree": "1109512291ccdddf585715e9353a4d219e640b5c",
       "source_commits": [
         "7c53feea67b94bb8af3cb935200dec13bddae459"
       ],
       "historical_line_sources": {
         "7c53feea67b94bb8af3cb935200dec13bddae459": 21
       },
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "11b1c968924854081d607384cbea001ae2194e2f"
     },
     {
       "kind": "local",
       "role": "fix",
       "reason": "Experimental kv restore",
       "file": "0001.09-experimental-kv-restore.patch",
-      "sha256": "02d7c53a40bf5782674098a83b81195f901aa550a778d61619f2e8cdfc3c3d5d",
-      "tree": "698bd303553fc28cb77eb3c13dd0fd915dd8a65f",
+      "sha256": "0ed468ed973b3b6add9986e983eee8556f28f7149858434c040f08fd201413e0",
+      "tree": "eb098dc4d2faf467c2482d0234a71cb6fd192f08",
       "source_commits": [
         "d61e4b6863ac6d6190fbb92c17f2a6356aef0f2a"
       ],
@@ -1037,15 +1114,16 @@
           ]
         }
       ],
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "01d166c3c3ed0ac32a98e2b040e51ea6861c51c7"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Find rendered-token disk checkpoints and prefer deeper matches",
       "file": "0001.10-pr1059-rendered-token-disk-lookup.patch",
-      "sha256": "694a11b0f5474b34020c19ec480ee02765f5dbb9520e6dd9335290e874c1f7d6",
-      "tree": "d0d7e00b3631ff01300098f4556ad4aad9aff250",
+      "sha256": "0783903f18c7c9ee6d96548e25f55f68932ec1cebc4f7c3c9dd09a4054f1540a",
+      "tree": "649a5e64daec3a559c623813c5319ec2f88148c6",
       "pr": 1059,
       "head_at_audit": "0e4d448b1fd258b100a4ae2d9e9a1b6f108bb968",
       "source_commits": [
@@ -1067,15 +1145,16 @@
           ]
         }
       ],
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "8e3be05300e59501198e026c2929db8ce7d5bd3f"
     },
     {
       "kind": "local",
       "role": "fix",
       "reason": "One pass text prefix checkpoint",
       "file": "0001.11-one-pass-text-prefix-checkpoint.patch",
-      "sha256": "f858ccd8ed2d869414456618373faf52baa1c657a9a49a77f26a39db355a9196",
-      "tree": "92dacd4628bbd21c00fda339257ca829da527418",
+      "sha256": "03658b198838c4bcd607244db3a1474e06b3095e26a7b86bb4670d0d23a87b3d",
+      "tree": "60c76c17e9f9e2f4641fce8b0931ace0a4fbaab7",
       "source_commits": [
         "e6f1e9bf6f1f2df93ee437458d06878191d26f14"
       ],
@@ -1101,30 +1180,32 @@
           ]
         }
       ],
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "93dd6f168beade037a60404ae27afe4445c791ca"
     },
     {
       "kind": "local",
       "role": "fix",
       "reason": "Qwen api guide",
       "file": "0001.12-qwen-api-guide.patch",
-      "sha256": "c2d73bcf44afb16f50e5010d487c21a25caa1a3570e5bd047474d160c8989284",
-      "tree": "35bf0b067c6022d0e18f6186e9831300a42dc85a",
+      "sha256": "35971bb7690532875609a474a5368aeed258a7838b2904d8b8afab70b48f3672",
+      "tree": "8c595c936324c57b5a85b3945243b2a7e79c17ab",
       "source_commits": [
         "2db0cba4c24e53c8b1139a5e8bf60ae8b1f34e08"
       ],
       "historical_line_sources": {
         "2db0cba4c24e53c8b1139a5e8bf60ae8b1f34e08": 65
       },
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "974aaea4575d776f2a8f3a70dec516a230ad4821"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Honor rewritten history in live tool continuations",
       "file": "0001.13-pr1175-rewritten-history.patch",
-      "sha256": "8a26e6ed39dcf707217d94252c0b72a21d31ef62a6daeffcced06bf31ccbafda",
-      "tree": "10f6f03983a6cb6a2e4f27ad84d6176f7ff4d759",
+      "sha256": "2810197e87eaaa3e25c30c181a47ba3a2427d6acf008905b6f7521309b48f740",
+      "tree": "cc9421dfca04e59cebf6503fdd245485102e91ad",
       "pr": 1175,
       "head_at_audit": "4e113c7a742bd40f15ffa508a6204f0f3b2c9411",
       "source_commits": [
@@ -1145,15 +1226,16 @@
           ]
         }
       ],
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "0440d87aa8f4a09ac4d41d5b0392fd6d91e32e67"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Preserve Qwen Responses final-answer cache reuse",
       "file": "0001.14-pr1206-responses-final-cache.patch",
-      "sha256": "825c787dca349a68103e6ee617ae2c922729d256faeb2800ec5ea66f22d1cfd4",
-      "tree": "5d7f3408b44ed210d9f059744d2a0bb8ac36e899",
+      "sha256": "0f47abdc85b5447dd176e047a4efba3c7ebfcd7e5f1f3bb55ae8bdec8484977a",
+      "tree": "d12771e45aafec7fc58ed9a77fee288046463202",
       "pr": 1206,
       "head_at_audit": "c7a0d8aac82a07ff894c631a862c2e44130198ba",
       "source_commits": [
@@ -1189,15 +1271,16 @@
           ]
         }
       ],
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "5690b95395c58120a3e3efc3f012482cdf9f2e1b"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Restore pre-image text from an in-memory prefix snapshot",
       "file": "0001.15-pr1153-image-prefix-snapshot.patch",
-      "sha256": "4ebfaa64ffe0916f8313c3433f3bbf08b663edc04a41217e0cd97d310c8b64dc",
-      "tree": "ad11346f86852ac2f0a4bb8a513af5b662fa3e31",
+      "sha256": "36bb54c9524ad72f677774e651d0b08e22fa4bf854a7b1f9f46c402985de43ef",
+      "tree": "b8244e7a8a2239dfcff26d1a75926e6ce86a50be",
       "pr": 1153,
       "head_at_audit": "ca9df3af273523d1f7bcc8358450dd1d273beeb7",
       "source_commits": [
@@ -1235,15 +1318,16 @@
           ]
         }
       ],
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "1a4da5e11a7a1189cc53f2f4b05d348758823a2b"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Accept WebP images and preserve Pixel orientation",
       "file": "0001.16-pr976-webp-imageio.patch",
-      "sha256": "9068dec85e0229bf146a1c20bd4612e5596ec35477af5f28f3f75301055cfa34",
-      "tree": "026ac9f63b4e542380f06198a760cf1a0bc926ed",
+      "sha256": "106b5c6e39ad7c439b9a8ead04b1c19d92b4c02c0e1771bcfaad268b7e25a6fd",
+      "tree": "47d0df9cbe1999db0293fc69be67de27cae8ab63",
       "pr": 976,
       "head_at_audit": "f40aedb29cb5c5b76f0c594eca864d530d5d1210",
       "source_commits": [
@@ -1254,15 +1338,16 @@
         "13591ff49ce9d6e1de45deead1f04177af9e5d23": 109,
         "100817dfbe26b9b0e6fbf8a8de61b9935fbf7113": 13
       },
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "02e7084ee7a239b30367df5d03ba643142dac2bb"
     },
     {
       "kind": "local",
       "role": "fix",
       "reason": "Parallel fp8 kv reduction",
       "file": "0001.17-parallel-fp8-kv-reduction.patch",
-      "sha256": "e003506c165a561b85689ebe5dfb581e6a867df33f04e0956cfa3d8e2316925c",
-      "tree": "a37bd70cbae4eb755cd55f32fdb95df846611e62",
+      "sha256": "6d5f0ac4e1b33588c5828c94aa03c69518eb430ccbc217846a9d1d937cf291c2",
+      "tree": "b949877c97f5834ddcf6055d3457fce20a0a5fb1",
       "source_commits": [
         "7061e4a7df87edcc6e0095a22b1b1be4e88f7630",
         "ee9e657075de49cdc11dd5d9c0db1ea906c279e7"
@@ -1271,15 +1356,16 @@
         "ee9e657075de49cdc11dd5d9c0db1ea906c279e7": 150,
         "7061e4a7df87edcc6e0095a22b1b1be4e88f7630": 11
       },
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "77034d554baa21e16f12c6c1a3d36d371573a935"
     },
     {
       "kind": "local",
       "role": "fix",
       "reason": "M5 q2 sum6 decode",
       "file": "0001.18-m5-q2-sum6-decode.patch",
-      "sha256": "6375d30e70878fea9446a2089d401bfee22168bd6bdc2d20e757610acdb5cd53",
-      "tree": "599e617c7b20bcbad20d3e97fe4497ad86dc7f9c",
+      "sha256": "4be3701d62890a6b9be44ec0659110af70dcfe5fa85765cc97ee435726c693f1",
+      "tree": "51edfda2c9cd791124f42e046e639613f5acafad",
       "source_commits": [
         "dc1e7e27f96a05762988719e43fa3910b6b2a55b"
       ],
@@ -1313,15 +1399,16 @@
           ]
         }
       ],
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "c5e03d2e76a8cbbfeb50ccbfeb1ae329d412b59a"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Protect the disk KV checkpoint used by the next request",
       "file": "0001.19-pr1170-protect-disk-checkpoint.patch",
-      "sha256": "cdd7dc232bc4439318387aafe43b4b4a27a6618171b9017e68f1c077053f6d60",
-      "tree": "0616ef153bddfce162e1f7ec1bc13f64904d505a",
+      "sha256": "5fe500d4638ebfef1705dc6ee075d902a5593b7af343e10f152afa92ef2aaf78",
+      "tree": "5e67160c06457870deb7edb40768bad18b29602c",
       "pr": 1170,
       "head_at_audit": "80db39cb95839174c1ea859bce0e49d54449cf1b",
       "source_commits": [
@@ -1334,15 +1421,16 @@
         "7db0ad8e312e00e2693057e272f077c0b5225327": 30,
         "baa9e902a08c397edb1a5a5bf8072872776d8563": 52
       },
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "bc67378efcf1941fa4bcfa839126a12ab00f5f27"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Defer hyper-connection writes and retain CUDA linkage",
       "file": "0001.20-pr1150-deferred-hc-write.patch",
-      "sha256": "12ea120d246cba0ad8def21790e1809b61d3a3d9dac4297a40ed8cf78fb9bd41",
-      "tree": "30f5f606b83c06589b2897205da01b70e0505787",
+      "sha256": "c1778dfedb9a00798627803ac9a5f1a89052908050ce00091a77fa90a0c9be6c",
+      "tree": "d3bd24d9fbb2fc4aadbf57ecf4ece7a985131144",
       "pr": 1150,
       "head_at_audit": "04dbebe768ac00d3144b39363a00244a2117e994",
       "source_commits": [
@@ -1414,7 +1502,8 @@
           ]
         }
       ],
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "8ab3c0cc43f9211c1f5e54f3f825d35ead50e24d"
     },
     {
       "kind": "local",
@@ -1422,7 +1511,7 @@
       "reason": "Glm kda q8 decode shape",
       "file": "0001.21-glm-kda-q8-decode-shape.patch",
       "sha256": "08b8e7d814776875a8dd8f757e5f6b3d7cd5d6498f9a26ae4e0ea56102a7192c",
-      "tree": "48eaea48a8a9e83e00d3154224dd1bb7f846dd8a",
+      "tree": "fa3ccbf1b4a84aa0b3df2d6bc873c976a0561ea5",
       "source_commits": [
         "85d567f542a7981867fcc0846644684bf7799cc1"
       ],
@@ -1457,7 +1546,8 @@
           ]
         }
       ],
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "8b48b10431ba89ed80e5b20315cd3f991f052b9b"
     },
     {
       "kind": "local",
@@ -1465,14 +1555,15 @@
       "reason": "Qwen native bf16 tensors",
       "file": "0001.22-qwen-native-bf16-tensors.patch",
       "sha256": "fe58ad928c4fb5493fb5888ce824a0eb370a75c262c9ea0e2f151ec55def8c8c",
-      "tree": "9d0740afd44a6672ac631ba142705f08391dbb46",
+      "tree": "ee1b0e8f69af7818c2430d383ebfe07550b1ae78",
       "source_commits": [
         "a591c2cab884b08b9eeebe0aa775fd1e638f7e0c"
       ],
       "historical_line_sources": {
         "a591c2cab884b08b9eeebe0aa775fd1e638f7e0c": 222
       },
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "0a0250516212ab207077059d8229fa2010a3d017"
     },
     {
       "kind": "local",
@@ -1480,22 +1571,23 @@
       "reason": "Qwen qsa tensor prefill",
       "file": "0001.23-qwen-qsa-tensor-prefill.patch",
       "sha256": "8c9c0f49889546d38dbe473761e3a6aa0d6176b0468ef5aa5a315519b6cf76a6",
-      "tree": "ec9196839298e7c3902e3acbda63bd725c93ce41",
+      "tree": "92abfeef1da89da1e8209c93485094620e4497c4",
       "source_commits": [
         "5a2724f847b795b839eec15f3bb54a71f453615d"
       ],
       "historical_line_sources": {
         "5a2724f847b795b839eec15f3bb54a71f453615d": 320
       },
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "a49a2f95815c275a663d4d162942045900507c35"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Reconcile local Qwen Metal tuning with upstream",
       "file": "0001.24-pr1056-qwen-metal-tuning.patch",
-      "sha256": "c08dfca2e6a909d5505a1f69ca120127a141fd740f86c01a7b44bbd4feb73e9a",
-      "tree": "469505e72522c9bb009ba2fe6d7e761c1ff5a8f5",
+      "sha256": "6324491c026c68cf424ea26b392d1fbb7b2a091774d29f5b796da8b50fc4cbd8",
+      "tree": "94f9911b4d9dd7330a8e66e91845e54856f1ae1e",
       "pr": 1056,
       "head_at_audit": "9eb4a12f253407719f5a14d5de7b1a46267b0c12",
       "source_commits": [
@@ -1533,15 +1625,16 @@
           ]
         }
       ],
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "7e8877d7f488b06e788ef2f8dfda8f8cf695c027"
     },
     {
       "kind": "local",
       "role": "fix",
       "reason": "Specialize m5 resident moe",
       "file": "0001.25-specialize-m5-resident-moe.patch",
-      "sha256": "c988b768211b0ccb8361b8b45abdfbcc0f2d3196e2185a764cb7ad7c7916886a",
-      "tree": "5c1a56ab5ab168aa8c748fd007627977e5ec3ec6",
+      "sha256": "3d602731a59ca5873c756e64e69a3923c5b13aadf0b945b80b1af8e7f64b80d9",
+      "tree": "9413582ad0ee917a50ed571a909b1859c812513a",
       "source_commits": [
         "8ffe285dbbd379dd83d3ade0488254aa86025f77",
         "c7643ebe23f0323b7a9dc5a26fe5985ace5ac138"
@@ -1579,15 +1672,16 @@
           ]
         }
       ],
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "9d30492767dbd8001574915416fbd104874857a2"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Key tool-conversation KV checkpoints by the visible transcript",
       "file": "0001.26-pr1058-visible-tool-kv-keys.patch",
-      "sha256": "81156f9a1dfbfa764dbab3eeb67321400305f987d70143a1d4c9dd8273ac8e52",
-      "tree": "27a7c918e1e532020aab14a514550a62993d3ee9",
+      "sha256": "d5ed197664613b9ef16ba4ce6a46846f83edf1fa7e235e8b99b693370d3f493c",
+      "tree": "14b909a0cf9d77530af895244cead357587e8619",
       "pr": 1058,
       "head_at_audit": "889b2c0210c730158120a089fb2d39cba372d4aa",
       "source_commits": [
@@ -1662,15 +1756,16 @@
           ]
         }
       ],
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "29ea5872489b480691d27e2d1195810e86771bcc"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Retain bounded Qwen Responses prompt checkpoints",
       "file": "0001.27-pr1200-bounded-prompt-checkpoints.patch",
-      "sha256": "96671996857e2a6f7bb64074b3dcd0dd9096a6627f8351f9bfc96ef952bb7fb3",
-      "tree": "65ccfee3b3c1e5838ec271b793455d5f3f812fae",
+      "sha256": "3d3d7f95beed7e430729a9ece67e0bd6f87132de460c1bb4ebac14c96f60a3e8",
+      "tree": "2245b0570a69394f47510d4e96403e5475f51a2d",
       "pr": 1200,
       "head_at_audit": "06d48c0dcff4a9f47ca7e6722cc7759998d5644b",
       "source_commits": [
@@ -1717,15 +1812,16 @@
           ]
         }
       ],
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "bd70d24728ea3c797a51b8b5974d759cb7d3dbb4"
     },
     {
       "kind": "local",
       "role": "fix",
       "reason": "Validate live tool parent history",
       "file": "0001.28-validate-live-tool-parent-history.patch",
-      "sha256": "f449cf308ef7fc54c4fe18594437ed14777d5c05545c743aa936748a71830336",
-      "tree": "58c2a221304fe162fef0569f41a731367488ae20",
+      "sha256": "1ec8d5bced11155147ac2effdbe2f32fee8038b8bdcf429e7c0aff59e78f0abf",
+      "tree": "82bfaecb3eda7d1bbfb9ddb5edeeb892ef760e7e",
       "source_commits": [
         "c747f239cba3707e47e8ae9494031511856d4ca4"
       ],
@@ -1794,15 +1890,16 @@
           ]
         }
       ],
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "4d0cf42f9aa7142c90db4d41d710cc4312f7f932"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Preserve exact tool-call replay across KV checkpoint restores",
       "file": "0001.29-pr1169-exact-tool-replay.patch",
-      "sha256": "48381cc1f9ca98dc1f1ec09d6e0f9d8da357d1d5bfa8835b1a9499454c95b752",
-      "tree": "57670bca143e9f8c2029decd48298cb6fe5a2b04",
+      "sha256": "04c8a3cde929ad86b0f6179cb51559406fabef2ca32c9cbcca26c9c987a946af",
+      "tree": "a205a60fcebb963eee9eff81ae09625963783d72",
       "pr": 1169,
       "head_at_audit": "83b3e88ab81b160ae5a01c978284430242601535",
       "source_commits": [
@@ -1833,30 +1930,32 @@
           ]
         }
       ],
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "99f4549eb6293474d04d2fa9bf7228364679c72d"
     },
     {
       "kind": "local",
       "role": "fix",
       "reason": "Recover incomplete tool call",
       "file": "0001.30-recover-incomplete-tool-call.patch",
-      "sha256": "4fee7ba1e54328f06596d5bbae482ef6b664f62dcb023f180555ea46f92375ef",
-      "tree": "58546c2786db6ff93c0160ee25e8232861df432e",
+      "sha256": "8f4d4500175eb6aacd406dc547f17dc31db97100e567703342ad6059cb407742",
+      "tree": "04fb62c9c681377799017330b8da0bddd2632ef6",
       "source_commits": [
         "4c8757e8a664f8e88016e9b1564681a5d0877b8d"
       ],
       "historical_line_sources": {
         "4c8757e8a664f8e88016e9b1564681a5d0877b8d": 150
       },
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "9bd0e3b0bd8d325ea9fea7b802e03776f433a50e"
     },
     {
       "kind": "local",
       "role": "fix",
       "reason": "Png and multimodal cache",
       "file": "0001.31-png-and-multimodal-cache.patch",
-      "sha256": "33aaee8c8e13d56c75839a0496235ccd6b535fdad39cbdfc9906b481a43ea2b9",
-      "tree": "167e47c61d08284216b3fe8f580b6214ff51775d",
+      "sha256": "6cee319e352facf285d5795e65a22bfcbacfb18cc2f1fce5ca66d4e628d3036c",
+      "tree": "3ec56703d0ae0e395e231e0c1abc7efde46d964c",
       "source_commits": [
         "a2e700323938fbac43e7407de118b736d25fd6e3"
       ],
@@ -1874,15 +1973,16 @@
           ]
         }
       ],
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "f365b6295611bcaf3c54bdc6b91340b235d3ec30"
     },
     {
       "kind": "local",
       "role": "fix",
       "reason": "Recover text prefixes",
       "file": "0001.32-recover-text-prefixes.patch",
-      "sha256": "0cd27381f3ee960c184e5873d6bb0b004ba1a14109e1d636b3d2d1f448ac4232",
-      "tree": "f96ae4c126790d2e1c7093274f2f9668b4a3bd74",
+      "sha256": "866d5e8cfaf85d1a8f261c2754a78184b6999cc39ae678872900c17dd706103f",
+      "tree": "8b4cf0cea66c41f72f997ffbec986519ab767854",
       "source_commits": [
         "ec3010b85af82483b418721387a926f563850158"
       ],
@@ -1903,22 +2003,24 @@
           ]
         }
       ],
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "2a5f7e459c2882047696eb5fa15a76c3024f208b"
     },
     {
       "kind": "local",
       "role": "fix",
       "reason": "Replace invalid utf8",
       "file": "0001.33-replace-invalid-utf8.patch",
-      "sha256": "c7045d4b25b4ba04fd17cb4ce9af3b310db4a4445e82b31902f898f34661e33a",
-      "tree": "b65b7d678e707b92ead55068e79e4e0159ae4b49",
+      "sha256": "3a07d1670a7de24ec98886070f74df7925ddf8d8b2c9f68d0f63dfbf6888f940",
+      "tree": "fdc8cd3f1848dd19078353b8ed97cca2c8aa011a",
       "source_commits": [
         "4a07ccab61d1d5078767b03445a963c3818f2701"
       ],
       "historical_line_sources": {
         "4a07ccab61d1d5078767b03445a963c3818f2701": 61
       },
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "f1f9ab3e25acabdee6f4a0ce4fa5107c61844520"
     },
     {
       "kind": "local",
@@ -1926,67 +2028,71 @@
       "reason": "Fix quant fit overflow",
       "file": "0001.34-fix-quant-fit-overflow.patch",
       "sha256": "2c5c4a64b9b96746dd1b24f7ad9ae11a61f6898d685f27354bc4b54a404fc64f",
-      "tree": "2e0f4edddcef792c2e48d6ec65f2527aec8aef50",
+      "tree": "e88b7ff06b0109287930408af6612a20a65ab57b",
       "source_commits": [
         "0c2c47cdd28d1f48683129ca22d7db9452bca5ab"
       ],
       "historical_line_sources": {
         "0c2c47cdd28d1f48683129ca22d7db9452bca5ab": 13
       },
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "45d8f5e4cd7552cffe9911579962d339dbd02727"
     },
     {
       "kind": "local",
       "role": "fix",
       "reason": "Preserve bounded cold cache prefix",
       "file": "0001.35-preserve-bounded-cold-cache-prefix.patch",
-      "sha256": "ce0fab4402d964eafe65cc4ee1634352c92b3924126ddd562c689445896b24f5",
-      "tree": "717aaf3240d53a3f7c3dd8da6ee80dc6d124d43b",
+      "sha256": "5285a8f93d3c06f297d7d7add9f81bbd718e251182948c6d1ed24760c2da12ec",
+      "tree": "4f0468caae733dd1fa03e3996837b4eb09ee4e8c",
       "source_commits": [
         "06f5de7bed844e04973c9f19528590d3b029adba"
       ],
       "historical_line_sources": {
         "06f5de7bed844e04973c9f19528590d3b029adba": 22
       },
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "90440470ea095440a7f6a0fc8f732d849e6145a6"
     },
     {
       "kind": "local",
       "role": "fix",
       "reason": "Stop repeated invalid tool calls",
       "file": "0001.36-stop-repeated-invalid-tool-calls.patch",
-      "sha256": "baa260afcdff0b918dd2c8916c85efd57bd2a3aba45379920ea1fec10c152e6a",
-      "tree": "029a47ca3bc05f6a90f4003ca1e6c0267e09d6d4",
+      "sha256": "4f0c29f58002dc05b53455b66b3cd1ce8121fdb1e1777708f4ca534543e968d6",
+      "tree": "1d3ad31d6d27fb42bd0634950b55dc215f8f8e45",
       "source_commits": [
         "7c2b1a3d0fb65e95c937224494470ded2b4cdb67"
       ],
       "historical_line_sources": {
         "7c2b1a3d0fb65e95c937224494470ded2b4cdb67": 11
       },
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "590608961026e784370af25a116283c27e0cdf54"
     },
     {
       "kind": "local",
       "role": "fix",
       "reason": "Link qwen memory darwin",
       "file": "0001.37-link-qwen-memory-darwin.patch",
-      "sha256": "9bca54530ec2df13b2d843333df685fee445511cc592d04a8e4b94199f145ef5",
-      "tree": "088b7c6c60a8630f64cad075abcac8fd57e00a63",
+      "sha256": "5b0dcd17670f17af1b619670c9d749ee8463770b1de8c0a22bb47ba8687a6b70",
+      "tree": "a17463e446117dcc89bd2fec873d0bc44a998a0f",
       "source_commits": [
         "669977dd9f059597428c92ac2b4c22f35ac4f24c"
       ],
       "historical_line_sources": {
         "669977dd9f059597428c92ac2b4c22f35ac4f24c": 1
       },
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "2b3f3f363bc9f91bf96d1fadf5d99c14f2e374ff"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Queue resident V4.1 decode through the logits tail",
       "file": "0001.38-pr1041-queued-v41-decode.patch",
-      "sha256": "3c9f526ef05bd41695f6c1bed81a85452892ead67c6e41587fff774b1441240c",
-      "tree": "a7c0aa3e7e1243abac726550a9643aefcd21a090",
+      "sha256": "6ee266d1cac697e0316d0d4a8873dcc77a280ec07b60db7b4434c3e44596a530",
+      "tree": "52f7a5adf724103d65324b6bd379ae1cf05e170c",
       "pr": 1041,
       "head_at_audit": "fdbf7f27ec074251badbdbb6c21ec9e3c3f09759",
       "source_commits": [
@@ -2046,15 +2152,16 @@
           ]
         }
       ],
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "10f454bb063c9d1e3e8278e5bf7951b0e9724bed"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Wide-tile V4.1 indexer prefill scorer",
       "file": "0001.39-pr830-wide-tile-indexer.patch",
-      "sha256": "ed3310d91f513246a601d66bbb91714f48a1e70f1efcef53f111c336e8cfaa1f",
-      "tree": "d7ae0b962c35bbb17b2324633e52ec145658e0c7",
+      "sha256": "ba81d563f51ed228b376f4e90801c56aecb526384c19014fb91f0f3c70ac481a",
+      "tree": "c933bf5d8cdef88b309eb34251db1d3ff21e05e5",
       "pr": 830,
       "head_at_audit": "55b7103746d578a1ed931fa5c782efcb32a8e7f5",
       "source_commits": [
@@ -2063,15 +2170,16 @@
       "historical_line_sources": {
         "abfdc4f8ffdcffe24fa5a6e258020fd815b34ef2": 124
       },
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "5b3e22d07d118066e3c08b759d5a1602f6b5c72d"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Optimize IQ2_XXS MoE prefill with half LUT and split MPP",
       "file": "0001.40-pr864-iq2-moe-prefill.patch",
-      "sha256": "0f2b022887540ebb8c282ad715b943f65cc692aa2bdd1b1d6e55394914519a1f",
-      "tree": "940c9950cf6eb8cb6023806b3352b9112fa483fe",
+      "sha256": "a97c089ae01fd873bffbd2f680b25c06109b2363bf7da29be9909fccf432a7c0",
+      "tree": "70406f3ef43e033088ff17e60766c64e5cb2d5b1",
       "pr": 864,
       "head_at_audit": "482e246a4479c8bf3a6ebbae93987322f0776e37",
       "source_commits": [
@@ -2080,15 +2188,16 @@
       "historical_line_sources": {
         "5f3c5503a8cd6419db3a6c83ac920ae82df584c7": 325
       },
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "4b9148ff3ac34047c5ea83fa8977b3fe31511267"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Reuse DSpark snapshots for immediate session rewinds",
       "file": "0001.41-pr1003-dspark-rewind.patch",
-      "sha256": "48512c45ddbf676cc7bd151b153750bf5fffe38a4c4be05d0f8afb024b6a4181",
-      "tree": "f9194211dd236ef5fad4d1ac1f75e39b36f44ee8",
+      "sha256": "7cc55512e3085da171b8e793d517de4831b0f239cf62e311d69a2a53ffd88448",
+      "tree": "f5a0d4fe2e5b6545b8aaba57e7ccf206f89e4b4f",
       "pr": 1003,
       "head_at_audit": "4e9574b49db02406bce37ba25c28aac6ee2c96da",
       "source_commits": [
@@ -2099,15 +2208,16 @@
         "59590d4216afcea4cfc243048adf703178446517": 97,
         "cf6fb026813d1fbf92036bf0a37cfb1adacd5d6d": 41
       },
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "15d9a069bed968db53a54b4f76699b9eb628738b"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Follow the engine prefill cap for idle prefill quantum",
       "file": "0001.42-pr827-idle-prefill-quantum.patch",
-      "sha256": "1360319fa5307466cd35036dfccbfad0bdbfe320e02d76e65847961e39d0e08b",
-      "tree": "75e401c6cf5d7f9b373d33d56d107c8746246731",
+      "sha256": "6fc54a92d94dc7a883901b9655af759191eb35a5cd5c5c3c629cc74e172ae073",
+      "tree": "8d1f23c203e5fb504b26dec66a57ee779c3c04fa",
       "pr": 827,
       "head_at_audit": "82569b1002ee2753e9560af37c2a88ab3666cee3",
       "source_commits": [
@@ -2116,15 +2226,16 @@
       "historical_line_sources": {
         "3fcf9b0c07cb936ac9a5bf8e439f2cc64853eb10": 23
       },
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "cb1feeab4df5eb02b99fe2b4e7de80787f5d1445"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Opt-in auto-reduction of over-budget image histories",
       "file": "0001.43-pr971-image-history-reduction.patch",
-      "sha256": "c26b4333e980ca751a788069ca38e4bb248c60b228790aebbf8b53cbd3ea565b",
-      "tree": "e0840de1f1fb98e44819633edfb65d816e9253d3",
+      "sha256": "60a210fd5ba8ce6960016bfafafa884bbf5ce4f0715e414026b731de3746d116",
+      "tree": "169a2af44632eb0a4bb19606624d824664e8bdce",
       "pr": 971,
       "head_at_audit": "787364e9e04a783ad99a361b79b87e40bcf6c6b3",
       "source_commits": [
@@ -2133,15 +2244,16 @@
       "historical_line_sources": {
         "9d856f1af5cb4bc5202f06c07960ae4f97f16386": 101
       },
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "d1a073f37aca6a9989ca576df60e922d0bd6f399"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Retain eviction-victim accounting regression coverage",
       "file": "0001.44-pr765-eviction-regression.patch",
-      "sha256": "b4ebbdc6e6c839aff6f07d588fa4a596eaf78e01e7222d1b0efb8991e4bf0756",
-      "tree": "bb52ee0fda2fa664328b1472c91ebdbcaf3dda17",
+      "sha256": "89078a3d3dd297568ae85fece3fb48bda307eadd22925791a801d01de95b3c30",
+      "tree": "b3a968a5dd4f59d8233cac4f4c4f9488aed47cac",
       "pr": 765,
       "head_at_audit": "6ee3fb53b77daf533c4ced74d01195749e982ac3",
       "source_commits": [
@@ -2151,15 +2263,16 @@
       "historical_line_sources": {
         "cdecef751ce1826e7416cf562a3ca9c61a06b7d3": 18
       },
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "07ed5811ac6e00bd31df6319d091c70059d49b7f"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Defer unterminated Qwen tool calls to parse-failure recovery",
       "file": "0001.45-pr1163-tool-parse-recovery.patch",
-      "sha256": "98512b1e5a867356ecc5e8d627f8ffa635cef6fc9b27a0328d69daf1dfb56589",
-      "tree": "795a2951f732d2ff30a8cbe3edc1ce4bb1557ab0",
+      "sha256": "14fc2d9dbbe0c5b3486f1090d961db51a3f9ac393a667862a59d7f3241d280b4",
+      "tree": "57ba4fe0210c8211ff161750e39a880dd0e25090",
       "pr": 1163,
       "head_at_audit": "115ec4310894ba9b1a9905b71f8e1b2df69e8baf",
       "source_commits": [
@@ -2169,15 +2282,16 @@
       "historical_line_sources": {
         "62efcd9fdfcfe914241f1f1b3a77369f4092f9b5": 61
       },
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "77d749ba48a06529dac4c3eb52ee87f27dc181cd"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Let the memory-text tier survive images",
       "file": "0001.46-pr1221-image-memory-text-tier.patch",
-      "sha256": "07701a3efa16144a8897d8ec1063555c3fd5158323336a60981ce0b90b8c07d7",
-      "tree": "b5daac5f20d831f125b4f63651ec27ecc4576639",
+      "sha256": "ce173d9397e850d52bbac79faba6fe8ceb404984d0693f5629e67c6c5507840c",
+      "tree": "3aa5f2b0a534117123e5d42ee211851b8bf0ace3",
       "pr": 1221,
       "head_at_audit": "4b34fc0df8ac7e2d73d33f420851a5bbc244b2c7",
       "source_commits": [
@@ -2199,15 +2313,16 @@
           ]
         }
       ],
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "9c20c1cfdac74317bc63a7730eed87db3bebb605"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Precompute vision resize tap weights",
       "file": "0001.47-pr1008-vision-resize-taps.patch",
-      "sha256": "386e600e659f9acff9293a11610770181a6610f6e62d0a1c6da4cad3816f952a",
-      "tree": "c87cd76ee19a60eaeaa37ea7fadd0568e471a708",
+      "sha256": "b07955123f67ceaab9d3c62b57713e0c8473d074f4791b706c8a77b334c19104",
+      "tree": "66ac1bc74a430104d23c8324b9f12dc5fe03f42d",
       "pr": 1008,
       "head_at_audit": "7d14832f4d97912e26d8ac6105d8b887c6c6deb5",
       "source_commits": [
@@ -2226,15 +2341,16 @@
           ]
         }
       ],
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "1e6b6e5c0e74f34809ac374c2dffa6781ea7d3a0"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Accept inline images on tool and function role messages",
       "file": "0001.48-pr944-tool-role-images.patch",
-      "sha256": "4cab84c785041419a61357a3a035a9c2a974bd4fb3e84a14edbd23c0cd19364f",
-      "tree": "5a524edae7cb8945f8b15d0d570615fa6368e5b7",
+      "sha256": "28e06982130837b49ef81c1b2e4911bc73d1d7082c6a2f1d79443587fd5742c9",
+      "tree": "26f1db91894bba263e4c3ba2c5b46804731dfb12",
       "pr": 944,
       "head_at_audit": "20a2c50c074f45056de24249ae99763932e8bdd8",
       "source_commits": [
@@ -2243,15 +2359,16 @@
       "historical_line_sources": {
         "54a18d1e2376f8ec5a3c51eb1ec12b09564023ea": 41
       },
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "72d3ae1b8c9695ab55a38b67ebe89140c731f98d"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Use tuned BF16 tensor-unit matmul for the GLM prefill router",
       "file": "0001.49-pr1177-glm-bf16-router.patch",
-      "sha256": "1fd63f8c5b869c9d80b64ed272f1ef106ed8e51f32518216fbf2307531848c0f",
-      "tree": "1cf6dcb91b3ce3d9c7b2dad43ac0656757f622e1",
+      "sha256": "54f1bacae36a5fd3264163be744ae2ad21ae27649a5ced08cbeb1b8c408a988d",
+      "tree": "889ff2ae716124fef1a2685910589d8a307f19fc",
       "pr": 1177,
       "head_at_audit": "71268a1e988bcbbcf71c7cc34683c0986b2ebfe4",
       "source_commits": [
@@ -2260,15 +2377,16 @@
       "historical_line_sources": {
         "169ce44ad829723276ad590820feb08178932345": 42
       },
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "96f29113ed72d71dad51537600375746aa5e47e8"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Fix Qwen tool-turn disk keys for reasoning-echo histories",
       "file": "0001.50-pr1212-qwen-tool-turn-keys.patch",
-      "sha256": "dd751d18e6a7a9d6aa9eda92000959fbafbd8aa094546c31196f338c472059b6",
-      "tree": "e2fcff335200e925dfe04c4bdd7f1fc68d6d6009",
+      "sha256": "38970af0e6eef535b1eb0550626fc82d2cb5f318bbc2e8eb4307e5f5a9539f85",
+      "tree": "5097232d08ae3f42b3fd93e8038117641f10c963",
       "pr": 1212,
       "head_at_audit": "5cc8f274762a61d7088dc414ccf06e110b547f9f",
       "source_commits": [
@@ -2289,15 +2407,16 @@
           ]
         }
       ],
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "908ea26910d85acf5005284c51a2f86563cf1b5b"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Reuse Q8 weight loads for two to eight decode rows",
       "file": "0001.51-pr1286-q8-decode-rows.patch",
-      "sha256": "a51214885306537c426c6ce38fd8c04c7da1b8e0e6e33e0dacb05850f9a4d226",
-      "tree": "8de97902c127a9aa197c1c59851af8a64aede0b0",
+      "sha256": "e6c5e00acc24d74d66ae43aaf0c0a828fd71511676dd24b3a5063a13e264eb04",
+      "tree": "4a6462028c80f492223eab9da629ee07c55be7e4",
       "pr": 1286,
       "head_at_audit": "ecfa7a1e060ef643de055a4a6ed79a6de96cdc41",
       "source_commits": [
@@ -2317,15 +2436,16 @@
           ]
         }
       ],
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "75e07dcc03ae7c2e847062a87865a0651a43c2b4"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Correct IQ1_S and IQ4_NL GGUF block sizes",
       "file": "0001.52-pr1156-gguf-block-sizes.patch",
-      "sha256": "a3f95f74d5267ec02caf28dc1e1b5eec6295cfba8341f1e7a6cea4a45018deff",
-      "tree": "51e6230dcb322cc10d70836b282c0890b0355ac6",
+      "sha256": "610f9eb13de2ee5856dd2ecc2dc78f8bd8d5ea796b2dc7b51bbc0e00d9be16cc",
+      "tree": "e87f06c20faedadf4885923cd5ef7952b783ad5d",
       "pr": 1156,
       "head_at_audit": "f63ae1d8b691e3789ba6e3762cbbc2b26e199451",
       "source_commits": [
@@ -2335,7 +2455,8 @@
       "historical_line_sources": {
         "e70ad9eedf1bd70fda276f46deb25f7331e9b581": 50
       },
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "5f5b4e48d7e275a0b31c581f6538179270b9b4f7"
     },
     {
       "kind": "local",
@@ -2343,29 +2464,31 @@
       "reason": "Ignore local workspace",
       "file": "0001.53-ignore-local-workspace.patch",
       "sha256": "7090c10d78712f86052ba66d0672daabe354337a921bb7a04210711a69d8aae0",
-      "tree": "0d498ed58d9016415d9d25d4362ea82925784d65",
+      "tree": "4b3e2ae3a5bf3a4da0360bb9c92c8fb8239d2466",
       "source_commits": [
         "0813a25e4163ad103abf6b00d731dfe2cc1ce1ee"
       ],
       "historical_line_sources": {
         "0813a25e4163ad103abf6b00d731dfe2cc1ce1ee": 1
       },
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "bb6bd96ec5e68168900a72c07e18782f39e0719d"
     },
     {
       "kind": "local",
       "role": "fix",
       "reason": "Glm prefill selection prefix",
       "file": "0001.54-glm-prefill-selection-prefix.patch",
-      "sha256": "a1f0bdb5e05fe7637d690b00f45c1a9b56cf81ed9390ef40b8f1fb232442cb73",
-      "tree": "2482e8af448a7724f226ac1357fdc9e528a81f0c",
+      "sha256": "7e5e711a360da10008b5e569d9d61b17b6583d1ad7854e25660291b48aa980ad",
+      "tree": "36c20504033a4fb52b8002f870ddce1e81db39a6",
       "source_commits": [
         "2d65a5f643c618004668a8d004011f6d80b38b63"
       ],
       "historical_line_sources": {
         "2d65a5f643c618004668a8d004011f6d80b38b63": 2
       },
-      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded."
+      "scope": "Net changes retained relative to upstream main; shared context and overlapping adaptation hunks are recorded.",
+      "rebased_commit": "87e5969bba1f5464aa7e0248fecb1cf6f357796c"
     },
     {
       "kind": "local",
@@ -2375,58 +2498,63 @@
       "base": "b3f50180ec2c7324892be1f50bc83555ccb8d5e7",
       "commit": "2d48e3b7e1655d3787e099577d907a154f15fd88",
       "head_at_audit": "2d48e3b7e1655d3787e099577d907a154f15fd88",
-      "tree": "d0a8950620b4baaf7ba750471b64ad585fa616cc",
+      "tree": "256d9bcfaded8f7ee2fb9ff56f574228ed0dfbac",
       "file": "0002-integrate-pr1328-streaming-overlap.patch",
-      "sha256": "b3096154e328c3c79a7c32dc5ae37653c1d2f0121973a17161de11c756d07b40"
+      "sha256": "205ec5a2ee46b735022cb3e97c718e28963b0b6997f0662974231facf081d3f4",
+      "rebased_commit": "ec3971974ab20a4173dbe753f535dcce8e925979"
     },
     {
       "kind": "local",
       "role": "integration",
       "reason": "Adapt image disk KV reuse to retained cache and snapshot behavior",
       "file": "0003-integrate-pr1322-image-disk-kv.patch",
-      "sha256": "f6bba03ee10f8f4d8b274674fcf9514231354616f39ec3098078fdec4b1a743f",
-      "tree": "84a91d890f58160fc189e06994e7ec0b2c2b34c7",
+      "sha256": "e3bcc7273d800b0234a51bca3a7ba50060dd40a724d4080da82b1a5b07d40006",
+      "tree": "e26ee74df607a78f1a7cd11d9ac1dd4c1f60762a",
       "upstream_pr": 1322,
       "head_at_audit": "15b721628e9cbe4f061e4bdf0813fd372882d783",
-      "pr": 1322
+      "pr": 1322,
+      "rebased_commit": "282060fefba8064db10d2e4b8143eb995c182916"
     },
     {
       "kind": "local",
       "role": "integration",
       "reason": "Adapt last-user cold KV anchor to retained cache and prompt handling",
       "file": "0004-integrate-pr1323-cold-anchor.patch",
-      "sha256": "05da3a5cdaa08ebc792c44afe56ec5d309671aae69af071ef69e97643d55c0cf",
-      "tree": "3e9646b915437cf4004049dea0a9873ee3fb414d",
+      "sha256": "b5845b0062bc74db643e290cafff5e8fa110bd2ea6bd91a8444d1ab0488ea008",
+      "tree": "95dc534a07460bb5f7590522289bd2fc2cc7fc81",
       "upstream_pr": 1323,
       "head_at_audit": "78ec082e4b5718bb66691111a2007cdb587a70a7",
-      "pr": 1323
+      "pr": 1323,
+      "rebased_commit": "cd9d3ab819416df1ff4e739cb22862346a34fbc3"
     },
     {
       "kind": "local",
       "role": "integration",
       "reason": "Keep the model-free CI gate and add portable coverage from the last PR revision and Edge regressions",
       "file": "0006-integrate-pr1312-ci-gate.patch",
-      "sha256": "f86be1755470d90300916f1eb8c7ca74b6bbc4b09539f7b1bc4ddef9202cc199",
-      "tree": "28fef3f8c4d65679322b6c1ff0d41c41a1ed0167",
+      "sha256": "afb4d511ad12443ece6ce97c7de0ea23e1273fcfd7411432e1078f18a19b42f5",
+      "tree": "f83bf32dc52304e6bbd44e451959e54cefc78372",
       "upstream_pr": 1312,
       "head_at_audit": "c8a953899fea89438a14bde12f20eb378568876c",
-      "pr": 1312
+      "pr": 1312,
+      "rebased_commit": "6e3187fcd916e8e94b0ce09535af49ab4c3f5a61"
     },
     {
       "kind": "local",
       "role": "bug-fix",
       "reason": "Restore the merged Metal Q8, rotated GLM attention, and upstream IQ2_XXS shader paths",
       "file": "0007-repair-merged-metal-shaders.patch",
-      "sha256": "217ff5fe3cd1f5792a58fed192915bdcc9ef4d21cba135c4217ae7b9ff5fa7de",
-      "tree": "6846c466d76bab4ea9d3545310dc24d4742ce786"
+      "sha256": "213ec0867ab857a47844defb1285bc7ee426ca2384d54d62b8abd1a9126ceffa",
+      "tree": "f078e2397150e06f27de71b67e71f8c884c74de5",
+      "rebased_commit": "416494b5b2e5c2a44c931b346f7f4748f4d53e8f"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Add native concurrent embeddings, nonblocking full-GGUF-hash IDs, per-second aggregate metrics, and an optional disable switch that skips the hash",
       "file": "0008-add-native-embeddings.patch",
-      "sha256": "5290af82239b5c6ca5e9a2f4f70c4ae67d390b26dd3a42de1993a435b64469f4",
-      "tree": "9c99d43d596e70ad3c83fa3df080534d13148f62",
+      "sha256": "76e48c90356aaef50139264727d15eb39ea172b70ab21df8d59d08173bbeb2f4",
+      "tree": "59fc4ef2df60a2b0fc397c57af694bb6fe00d341",
       "folded_steps": [
         {
           "file": "0030-disable-embedding-endpoint-and-model-hash.patch",
@@ -2434,7 +2562,8 @@
           "tree": "3def06adc7eee22ee703964e5018f98d6aed1a8c",
           "source_commit": "55023a1c4acaed3b8f3e0fe66f315acdcc097a2a"
         }
-      ]
+      ],
+      "rebased_commit": "c60c971fa557b473864db72a9f4fa95b66891dc4"
     },
     {
       "kind": "local",
@@ -2442,84 +2571,94 @@
       "reason": "Add an image-only batch client for higher vision request throughput",
       "file": "0009-add-vision-batch-client.patch",
       "sha256": "a82b578e2d19c92784f66fc814b65f3cecb029db89d9c3abb2b6ca91866754df",
-      "tree": "fec0e67f6d0a118413d51dc00b5083e770da5f26",
+      "tree": "1ee33dd25ca0ec1c5934aded6c53fab440b2cc38",
       "pr": 1278,
-      "head_at_audit": "deb67646769e337cfc925e161b3b318bdae25cd1"
+      "head_at_audit": "deb67646769e337cfc925e161b3b318bdae25cd1",
+      "rebased_commit": "755ea0be6e8887054b65edf9345517237ac02530"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Add experimental server scheduling, fair shared turns, configurable waits and session limits",
       "file": "0010-add-server-scheduler.patch",
-      "sha256": "c8bb1a0ad3561e003e634ca2e121f1c4742885d1d626bd8a154f861e370054be",
-      "tree": "dcfb67970e72a8323b337de2ec2049811f74b14d"
+      "sha256": "4c915b967ecff17e7748bcf4eaad15ea10215aa92875648dee959504bac7ca14",
+      "tree": "dcb5aa5db3e9a2cf9da1d34da40eaee15616ed9e",
+      "rebased_commit": "dac3474bb7223235d3ac2bec32eef28a7ca9b2b7"
     },
     {
       "kind": "local",
       "role": "integration",
       "reason": "Adapt PR #1343 to persist and restore image-conditioned KV before the shallow text fallback",
       "file": "0011-integrate-pr1343-image-disk-kv.patch",
-      "sha256": "33d971a8497963689aeabb55d20547b503eb4f28575d1c1bf3cb02b637e34ab9",
-      "tree": "0841f9e819f44e39d731a8f764f9c181b15d6fda",
+      "sha256": "a68585500d82db01456e798165957bb5344a32cb1e7658c8f558faa294bd509d",
+      "tree": "83c81e6f1c3925fc3cec77973aaa2326a965e026",
       "upstream_pr": 1343,
       "head_at_audit": "fffc283ef0931743c2b35b0bd268f10a869c2ecb",
-      "pr": 1343
+      "pr": 1343,
+      "rebased_commit": "32effbdebcf85707163fef1d05a9ad1da443926a"
     },
     {
       "kind": "local",
       "role": "bug-fix",
       "reason": "Prefer compatible deeper text disk checkpoints before the slot prefix snapshot",
       "file": "0012-prefer-deeper-text-disk-checkpoints.patch",
-      "sha256": "7428200e5d97198b4a293ef7893528f2860fe14a330e078dd8f5f26b54f1cc85",
-      "tree": "49e9cac7832e094413b3d143ef8a63b9b34c3bd1"
+      "sha256": "a16d118b330d5f66e8bb5567903f4a56f92478b8ea06edfc3758bc7d0d99484d",
+      "tree": "7ea8c8edd7424e4280175aa1cdb93c12f3a3914a",
+      "rebased_commit": "ec7d47fe4c45464d8f5e09846b2dad5a14d0dc3b"
     },
     {
       "kind": "local",
       "role": "bug-fix",
       "reason": "Canonicalize tool definition order so tool-list permutations preserve the cached prompt prefix",
       "file": "0013-stable-tool-sorting.patch",
-      "sha256": "5431de474409daa3d55cab83e9862ac5975782ba4c435fdae3f21001cea23e9a",
-      "tree": "b322f9b75580c7e3cdfe3832b36a51f921a02977"
+      "sha256": "7c7d0da9241b33c4f95423ead7741d7493f6ac5dbb6b776fd89eeea41c922c8b",
+      "tree": "78d05fb5ba180f166000f85f4d8d57f7209af24c",
+      "rebased_commit": "aebdf6423f43f0824632756acea11f4c098936cd"
     },
     {
       "kind": "local",
       "role": "bug-fix",
       "reason": "Preserve system-turn order and literal content across full rendering and live continuation",
       "file": "0014-preserve-system-turn-order.patch",
-      "sha256": "58da3c49807a4aba9f57f0207a644e9dffcab148ad318e8f0a7fb1e53a410746",
-      "tree": "b7e4cd59bd488c2e84c96d07da84113cd43e166c"
+      "sha256": "4821d73ab5a7fd42be19133f6b279d3d52e0fef538ab675c382ab19f8e391941",
+      "tree": "f0ea90d920fa69ac953fa42d982fb1d23b5a68e6",
+      "rebased_commit": "551c36d77561c6f8cb0e6721291a72fb5780a499"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Rotate prefill slices across ready sessions and cap the prompt turn-budget divisor",
       "file": "0015-rotate-prefill-turns.patch",
-      "sha256": "0fc96cbd75d2c9945ddf3d5d2eeb28f2680685710c270d2e7720d8e96b816739",
-      "tree": "cbe8b16945a02b239ceb18a14db2ca3bb2f9afe5"
+      "sha256": "ba587948ad72384ac9834747274165c2b94206e426e8248b7d075ef880621d8a",
+      "tree": "2560b52fffe9dff8a4dc40107dba18fee2653123",
+      "rebased_commit": "6f53863e9ef4d66cecb1c680bcf7cd382b604f60"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Add bounded prefill groups and explicit scheduler defaults",
       "file": "0016-prefill-chunk-defaults.patch",
-      "sha256": "1f51454639516802ee042e78cba36c41ab71ad365689bf672e024a2f37f38ef2",
-      "tree": "ed30bbf5767a933a7d7578bbe92c02cf45726070"
+      "sha256": "973851c6c7e733cdfaa30dc04881883c9bafce75f3e9d11cbca107fea25235b8",
+      "tree": "bc25adaa1f0b9bd79780793cd26dee570afba0c5",
+      "rebased_commit": "18ee2faac971eb521bd10bfa813f67429233f60b"
     },
     {
       "kind": "local",
       "role": "bug-fix",
       "reason": "Yield idle exclusive prefill turns and trace batched requests through the scheduler",
       "file": "0017-exclusive-prefill-and-request-logging.patch",
-      "sha256": "824e3a20cd72b11389d936298d04303271624ec8e5ccd457a094249666ffb3f3",
-      "tree": "1e0f377fd9db6d367b812696a69e49bfc86bcb04"
+      "sha256": "0d5f858e312656ccc6d2edd8d3c510bfee6bbd0fa16d48386841e212f59652da",
+      "tree": "0189ef3bf81595163ca7d5655709107ceaffa3d2",
+      "rebased_commit": "a93eaf38edf4e265863c8396cafb515b1883af5c"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Serve an embedded dashboard for DS4 session and scheduler metrics",
       "file": "0018-add-server-performance-dashboard.patch",
-      "sha256": "914ca7086bde649661155a7746b6a030bfea72d3c8a3a8736130ec2b15b23c6d",
-      "tree": "6d81f79909fc68860b9783c48373d0fa4d40bb26"
+      "sha256": "b82b1ee7c97a052ce84964cacf6332e56440ef89818fd05b9771871887312893",
+      "tree": "e016635fd1cbdd57b449e41326b33e6c0b93c183",
+      "rebased_commit": "9bf6bc7ca672190ccc75f68d409f57a0cbe19e11"
     },
     {
       "kind": "local",
@@ -2527,238 +2666,282 @@
       "reason": "Include Edge research notes, local ignore entries, and executable vision batch client",
       "file": "0019-sync-edge-tree.patch",
       "sha256": "22a943ee1822a5d8c560acff0d4654ca3e07a65bc63bbde1b78268b6c2650620",
-      "tree": "784cc38cf05d1ef3bcd60df0b47140ce78bf23a4"
+      "tree": "64bbd1b9639c62aa2e387b5ccf33a190813dde43",
+      "rebased_commit": "d89107306a6b8ff9d07c688450a463a2ee921af0"
     },
     {
       "kind": "local",
       "role": "bug-fix",
       "reason": "Retry a bounded number of premature Qwen model stop tokens in an open tool call while honoring client stops",
       "file": "0020-recover-qwen-tool-call-stop.patch",
-      "sha256": "30f1aa97e01ddec99cd192f7a9c2c170ff2a71d24fe8b7c09c6e155388d38cf5",
-      "tree": "6b9b70fe13ef1e020121360d7c5707081f4381a1"
+      "sha256": "0eeb23404286d698114ad0bbbcb3fcea32992d1f1c93797c28bc260f409e66e5",
+      "tree": "f3e66b6bde472dafe320eccb8fd7fb7e9c75e884",
+      "rebased_commit": "760273e8bf298308808dbb0862c6c89fb409e6ee"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Cap concurrent in-flight generation requests with a request admission gate (reject/delay/silent policies)",
       "file": "0021-request-admission-gate.patch",
-      "sha256": "db4277b9d39dfafd60b8cfcdf3340da849cb1e7b1adbb623b4ece05fa75d3fdf",
-      "tree": "afa56fb5f26155fcbe0ac30fce495c71e87625ab"
+      "sha256": "3d5aefd783c019ce1c61692f514013a4f7d4352bb44fb39753401b3924cbe767",
+      "tree": "f97686427973d35446f353a1de9fbc3720056159",
+      "rebased_commit": "399ddb96af80d0ffb07b71d3d9bf230ca65b30c2"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Expose the request admission gate counters on /dashboard/stats",
       "file": "0022-dashboard-request-gate-fields.patch",
-      "sha256": "5c60bca1c8cea869fcfe579623eb1ba0d54e68c0d135a49059ad5b7bdd5483d3",
-      "tree": "8265575af05b04dec3905c80545489a37f565b98"
+      "sha256": "191289950c0e918a5d18e338a59ea91c9539299a6b3d6220cf8eac85abdad9e6",
+      "tree": "751507cb773c98909dd24605474e0f1d67ebb70d",
+      "rebased_commit": "b6a0f7fe3f01dad020a0844d16abdcd9fe7469e4"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Report real decode numbers: wall-clock decode t/s, pause-visible batch lines (paused_s, zero-batch parked lines), mid-chunk prefill progress, no log I/O under model_mu",
       "file": "0023-report-real-decode-numbers.patch",
-      "sha256": "089eb062aa0a022bf9f2486aa7e172fbf2aa0393775bebc1875f0ca74957b6ac",
-      "tree": "de9149196e539e089a5659b300af68d87f3fd724"
+      "sha256": "74cb61657833ea81b7e18fca2e29dd8c5780ea3acdfa47239d6f0c0ce6a06173",
+      "tree": "39a41c776e9efe9871e47245810669e73e81636d",
+      "rebased_commit": "59b29fe724d9638d877a787240b350e2f7eccc92"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Bound the decode gap during prefill: active-decode prefill quantum cap (DS4_ACTIVE_DECODE_PREFILL_QUANTUM) and bounded decode grace between prefill chunks (DS4_PREFILL_DECODE_GRACE_MS)",
       "file": "0024-bounded-decode-gaps.patch",
-      "sha256": "5ad49d222f4c9fd961fef31f5bc5ded6bfa5295a300427508595bfafe4a9db05",
-      "tree": "b660f750a3f7d33610e60e166a3104d01eb5d953"
+      "sha256": "6537aa770aed69de47b8da1e6d6c257791e2c7a88dbeba1a7604b9eb2d04401b",
+      "tree": "b8073bd942265e4bf274c8d96a8bde7949b914d1",
+      "rebased_commit": "0cdde0ee10520b4d2d6266ed5b1ce3ca0d0f198a"
     },
     {
       "kind": "local",
       "role": "integration",
       "reason": "Retain Edge project and request admission gate documentation",
       "file": "0025-reconcile-edge-integration.patch",
-      "sha256": "9ae6f13936d842ad42f9c0f44f5cc64ad9480eaf0f835364c669ba639a0f8cce",
-      "tree": "f86971a88f8752d978e3a2afac3f68753da733b6"
+      "sha256": "976d5dfa121760e045f6ced91a0f9c843bf2911f95947331d3bd110f0b928a35",
+      "tree": "e3285c2f6d3f259f4fe6f5145b2f7040c7333070",
+      "rebased_commit": "309b55a4c6ed2a333cc4e8aaa0790783d3acac49"
     },
     {
       "kind": "local",
       "role": "integration",
       "reason": "Restore upstream V4.1 Metal candidate scoring and per-step selection state lost in the collapsed integration",
       "file": "0026-restore-upstream-v41-candidate-scoring.patch",
-      "sha256": "00dcb4bb627159fb4d1538d09f098644fa2ac13882512eabd57c562bcd85fc49",
-      "tree": "718e7915d443f6a1e561c2567e8d3be1c39521ec"
+      "sha256": "4e4ebfb1511247092995232031d228e63b5bd5131f27c39033ee240702ca8006",
+      "tree": "ebf8cea74befd994d4af86af1b75bc118200cb13",
+      "rebased_commit": "03a3dc3385e04de894cb9f961c94e89fd1cd22be"
     },
     {
       "kind": "local",
       "role": "integration",
       "file": "0026.01-edge-integration.patch",
       "reason": "Connect standalone inference to Edge scheduling, tool recovery and checkpoint policies",
-      "tree": "9b60be8a035723da7074b5d0016d3b1db5ce86d7",
-      "sha256": "cd4a1f87f1b2299934a02628f51cd6a8370eaeaf6343b105ddda2b81156ac163"
+      "tree": "0f49acb6037e73d1f84fa83ccd4ea2cedeb9b2ae",
+      "sha256": "755c9857543b6e4a1a81bec8d56097471492a676f74341af9d4eab11efd8a22a",
+      "rebased_commit": "3592269becf6e488851f0d57b3a684a3ff6066ba"
     },
     {
       "kind": "local",
       "role": "documentation",
       "file": "0026.02-edge-mistral-docs.patch",
       "reason": "Document Edge Nano launch settings, measured throughput and output differences",
-      "tree": "6627fae0fb4bd656eb1c3a42bcd76996a3971864",
-      "sha256": "3ddf74a1d317e9dfb2bbd759ddf76a787a86d6653df93529aab37ca239a62240"
+      "tree": "a1878b93768ca97aa8a680a5cd905d5c9d8b2413",
+      "sha256": "4ed773ff2862616f7dcbe4764586042373db2c093cce84b5b39ebf08335563a6",
+      "rebased_commit": "c91e2bcddee09762a1c36bea69a19d8cf4fa9f4b"
     },
     {
       "kind": "local",
       "role": "documentation",
       "file": "0026.03-edge-mistral-performance-comparison.patch",
       "reason": "Document the matched historical Edge backup and current Edge performance comparison",
-      "tree": "6ea30a782066fb7e23799e8041986adacb6fb65c",
-      "sha256": "4a3c708ea9b6b20cb74976ddef44fe68b716aa4b259626e58cc4242fc4284f86"
+      "tree": "24eea18d4932ba6772480ab3475a30ed765973ca",
+      "sha256": "ab9eb7b3a6d9ef9a22e2877933da753c835285349bb3e6405155369ef6b4d9b9",
+      "rebased_commit": "acac37ead3bb9c6eabe2edbce24578caa4a05702"
     },
     {
       "kind": "local",
       "role": "fix",
       "reason": "Match the Nano cancellation fixture's scalar chunk history",
       "file": "0026.04-nano-cancellation-fixture.patch",
-      "sha256": "aff61bbbf2df897d82f2877127a412748b85f34f67532857892ec09277e17369",
-      "tree": "ec0717d21f39fb35af8790c9ff95661d8f449280",
+      "sha256": "e089d6dfe78e46886d03a78af445a43755611c6f51c42841de3a6c334c3224c0",
+      "tree": "b9345f906877c32f7ad3a057c28be0be0d0f8327",
       "source_commits": [
-        "8fbbd181e00296bad4833d55eeeb453aa86df07f"
-      ]
+        "8fbbd181e00296bad4833d55eeeb453aa86df07f",
+        "e5719e5097f8e7d98e59f09f7d1ad1b4989f5304"
+      ],
+      "rebased_commit": "e5719e5097f8e7d98e59f09f7d1ad1b4989f5304"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Add the original width-stable Nano packed-prefill research path",
       "file": "0026.05-nano-packed-width-research.patch",
-      "sha256": "3c78ddffe7874f7bcb269909b27d788ef6f9a77cabeb2a04be406df88b4cc8b8",
-      "tree": "8464e12d3376769d140a01cad6e021145139e734",
+      "sha256": "b9b6a337ea918add9ee1072048c72d1a79315a4eb055092a5670577c1578b652",
+      "tree": "492d98ec36365e511b60f37fadb4ef774dad86ce",
       "source_commits": [
-        "ef030e0756babd3715dab45d495ca3dc48200d7b"
-      ]
+        "ef030e0756babd3715dab45d495ca3dc48200d7b",
+        "06ca3f129d5ddafed83878fe9ea7942f75ebe172"
+      ],
+      "rebased_commit": "06ca3f129d5ddafed83878fe9ea7942f75ebe172"
     },
     {
       "kind": "local",
       "role": "fix",
       "reason": "Guard the validated Nano packed prefill tile schedule",
       "file": "0026.06-nano-packed-tile-guard.patch",
-      "sha256": "038cb0e9fb9e522786cb703a8966e79538a8d09e0f8a2dcabbf68e07133ce74b",
-      "tree": "324a7afbc3fd538b9a08cd91618880990be5a4be",
+      "sha256": "d96912121639926ac7f5287a32866b7f5ba7e2367c3aa49eab062ac07a8f7108",
+      "tree": "cc9412705f5aa5c07e420e6267ba1f9f41612617",
       "source_commits": [
-        "1e9b9f61f92b22cb7ae3998e8a20bbb257d139c6"
-      ]
+        "1e9b9f61f92b22cb7ae3998e8a20bbb257d139c6",
+        "800a178142c18b7865ac1075566e84635bf6b231"
+      ],
+      "rebased_commit": "800a178142c18b7865ac1075566e84635bf6b231"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Make opt-in Nano packed prefill match serial kernel dispatch",
       "file": "0026.07-nano-packed-exact.patch",
-      "sha256": "5ccbae530be415dd5a05ecb9ac826c7981fada7166b54d5c7bf9e64b42704cc6",
-      "tree": "ec2ea0137e8315764151c1d14556653457422f59",
+      "sha256": "9c7bcc045e1afc3d515e9a77dded249a4258d60a62acaa7249847ed7ab31c2d1",
+      "tree": "9bd3d1727d51fa640f608f58f1f675f9e20f9882",
       "source_commits": [
-        "cf70b8a72dd6a4d297c1f272aa915e23b2f9ade6"
-      ]
+        "cf70b8a72dd6a4d297c1f272aa915e23b2f9ade6",
+        "14f0f4c67ab10426520c3ac9013afc5ec1d6536c"
+      ],
+      "rebased_commit": "14f0f4c67ab10426520c3ac9013afc5ec1d6536c"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Add opt-in batched Nano GDP overlap and preserve long scalar prefill at PP=1",
       "file": "0026.08-edge-nano-gdp-overlap.patch",
-      "sha256": "90b773a5e8f49d18a70a43f3b7c664906adc707592869f32512a7e3908d9ec89",
-      "tree": "a6b2d7db0ca1e50f14d5480f4ce41e226ae26633",
+      "sha256": "53a376a03ded3cc07755b32fbe2a3381e84de180d2d4c5114b787817b04108f6",
+      "tree": "b62635732e340528af92916b5c429a21638e409c",
       "source_commits": [
         "5cf0d25aafa8e48f7cf8180e21a31a5dbbd582e3"
-      ]
+      ],
+      "rebased_commit": "06a28832a6df2cc72c4b6fe854ba664590e57b83"
     },
     {
       "kind": "local",
       "role": "fix",
       "reason": "Remove the slower cross-session GDP state overlap while preserving gate overlap and rollback coverage",
       "file": "0026.09-drop-nano-gdp-state-overlap.patch",
-      "sha256": "ba0571f635693b56c130994114c3c7b3fc18d12ebbb5f3223628b1cc7bddd263",
-      "tree": "96f7ccf0132078a2b82880e40ae5fdd2d914358b"
+      "sha256": "18333e44693ee34aa289667c8d5e998bbfefbc0bf9b519394ab1e45b5ea5fac5",
+      "tree": "014926a898a08ae3dd8ff4ad1af3a670e7aa8983",
+      "rebased_commit": "a92a7394ac1f9991a2e795248fefdb5c7fbade1f"
     },
     {
       "kind": "local",
       "role": "test",
       "reason": "Generalize the decode parity fixture to take the optimization setting and label, with per-session logit diff diagnostics",
       "file": "0026.10-decode-parity-helper.patch",
-      "sha256": "4905fd778d5caa53c547c4dfe22a0f9dfc1737ec70c03967aa42182ca1e76e3a",
-      "tree": "2c00efa6f0d6232ad8e9b6dcba75801d926412da",
+      "sha256": "2666dbbf76ec600c38d90bedc123d1f531d18b02f38b80ff8d6b063424452ea3",
+      "tree": "c69a2935a69f8d51b50ea7b9551996e459b33970",
       "source_commits": [
-        "69b97209ed8952ed5463a82132a6d033f32b329b"
-      ]
+        "69b97209ed8952ed5463a82132a6d033f32b329b",
+        "be09766e9f69e70d923072d5895596b476f86228"
+      ],
+      "rebased_commit": "be09766e9f69e70d923072d5895596b476f86228"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Run the small mixer products (GDP decay/beta, DSA index key) inside the concurrent QKV region instead of serially after it",
       "file": "0026.11-mixer-small-overlap.patch",
-      "sha256": "8e992a64d065eeec52574c2a4ea3af045dcf90a1805286fca22f7957d0d4defc",
-      "tree": "a5f0632f2d02297b787ea868216ea930739396d4",
+      "sha256": "2f3f4c3229f055bb9f7319bcf79741f2b706baf334f7eeef9235acdd8a2f4c43",
+      "tree": "c28debc8087ab6d4f168e8a975204057f7ebdaf1",
       "source_commits": [
-        "44b2cc71ad19a8fd0ff8264f9e0c1a7761fefd42"
-      ]
+        "44b2cc71ad19a8fd0ff8264f9e0c1a7761fefd42",
+        "042ee9a81a74cef1cebb0aed524d7015a2cb697c"
+      ],
+      "rebased_commit": "042ee9a81a74cef1cebb0aed524d7015a2cb697c"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Session-batch the GDP conv4 and scan state update: per-channel conv4 dispatches plus one simd scan dispatch per block cover all uniform-width sessions instead of the per-session loop, with per-session buffers as declared kernel parameters",
       "file": "0026.12-gdp-session-batch.patch",
-      "sha256": "66530f430ef8458e5146b2d9d7e698096ce403da8eec50d697c90ef6a90de15e",
-      "tree": "72ff303dfad4a23f61dd50aa6506b9e2a1e8be15",
+      "sha256": "e50290acaa70a83acbb7177c3457937962754a2043693ad81df2841ab90ef427",
+      "tree": "1fd3bbc474cae8d8bb7609b211923e55925e931f",
       "source_commits": [
         "605a2cabff86c4ba1b8a4df8850995089193d690"
-      ]
+      ],
+      "rebased_commit": "3b6e2b9b86eaa1960e70d326edf0208ae9623881"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Opt into the existing 1024-thread exact DSA selector on one- and two-token sparse decode steps below the split-selection threshold; retain the default schedule for other workloads",
       "file": "0026.13-dsa-wide-decode.patch",
-      "sha256": "53d05150219ac678dbfa8d724204c4bb21e97860e2d0c77857715fa48560035c",
-      "tree": "d500da00d1daff69bd1c988d4f7f747f09a14002",
+      "sha256": "ecc6eea027a42b0611dc00f9f9ece3b9c985a190f929fae46a231aecb99804ca",
+      "tree": "e2cde778dc911e41c7b7b2b1c224e182a70f9269",
       "source_commits": [
         "a9b940e6c336a0e519873649368a65264d78ba81"
-      ]
+      ],
+      "rebased_commit": "c0d4f78b393b679256761c9e6420e98f116cde5d"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Extend the opt-in wide DSA selector over the split radix path for 16K to under 32K keys, with capability fallback and real Nano parity at the split boundary",
       "file": "0026.14-dsa-wide-before-split.patch",
-      "sha256": "1393e08cbca1de59114c9e6dd97273a299a72694f57c95334b2e66b761d5004f",
-      "tree": "decf51c93e875fc2ed6237856298892f208e227a",
+      "sha256": "0a9305b81b463615a3592c26525d185169408d587f2726d08523744c58be3706",
+      "tree": "1368f5980016f725d09b11058eb9dd0a75804362",
       "source_commits": [
         "2e80de71f334d9526dd131b1ed1a237c2ccd1844"
-      ]
+      ],
+      "rebased_commit": "e5b921c03a920f4cef469500aacde761feb6b75d"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Opt into concurrent resident M5 Q8 prefill Q/K/V projections; retain serial weight unpack and verify exact Nano cold and continuation logits",
       "file": "0026.15-prefill-qkv-overlap.patch",
-      "sha256": "aba7222295b2fa18282a165437daea99bb01ac94ec195fb94d81cf7c7cdc84f8",
-      "tree": "23d8b913bad5d20ebc12bb479ba7163078946b76",
+      "sha256": "27be6851a221b438cfb1df8e2ee0ceb98673b63e37b4600287a968caa23e7e49",
+      "tree": "66cd876aa0407d929a1b7b437b1f8f233d27e1da",
       "source_commits": [
         "51df0e8088bb56cf5d3eb5e597ff780824722e44"
-      ]
+      ],
+      "rebased_commit": "d0768fe37b4d97950689cf4c1f2e990b20c5bbd2"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Add -fno-finite-math-only to Darwin engine objects for sampler parity with test_sampling.o",
       "file": "0026.16-darwin-sampler-finite-math.patch",
-      "sha256": "d3a0f5deeff218b783858a8d4c8d2f19baa11db15f69c127daa859196e9d621b",
-      "tree": "81fec5e905302a6cb8ab36d9730908261696b020",
+      "sha256": "30872e7aa06ba06b7f053954078fd74d8f8862f01efd40b4b11b0e6af24ddeb9",
+      "tree": "7378e613a22481c002e655d6c5bbd2fc902b6cd3",
       "source_commits": [
         "8036c4ae0a26d2138c7f808d6b11be82f0ebdfee"
-      ]
+      ],
+      "rebased_commit": "aeb87d5c944cff44c1a836a7e86e42b373992ff4"
     },
     {
       "kind": "local",
       "role": "feature",
       "reason": "Fix Metal compiler warnings in GDP wrapper (unused variable, missing return)",
       "file": "0026.17-m5-gdp-wrapper-warning-fixes.patch",
-      "sha256": "064be97ee248e3171c464ccf4df4617848bc48e1f0d3bfee58680996c7c3204a",
-      "tree": "33b175f8e0ea18833ad795e15af0e615ecf1e4ae",
+      "sha256": "0608dd1c7c131e5639370065510605647d1c9916d3939796dfb6b3576e61e8d7",
+      "tree": "ea2332cf916d9ce2c4e90573a103f0f7fc0d5f7d",
       "source_commits": [
         "40cd434d3967d863dc9cd2f26b8c65d4974cec4e"
-      ]
+      ],
+      "rebased_commit": "06debd4c3845db3476eb50feb0122ecf950c3f20"
+    },
+    {
+      "kind": "local",
+      "role": "fix",
+      "reason": "Ignore temporary working files as in the previous Edge checkout",
+      "file": "0026.18-ignore-temp-working-files.patch",
+      "source_commits": [
+        "8051e8f8db79a352535b20b4121e5e4caf536b63",
+        "6316d3326e9bb1fb25a8a326727c4dad67f684ea"
+      ],
+      "sha256": "385557e9a2e5ccda4395ae4532c1488ab23c8f660b4c09974bb509b7bc811393",
+      "tree": "ba7a04cde8fd1f2d240db32d6468bd9a86d535ed",
+      "rebased_commit": "6316d3326e9bb1fb25a8a326727c4dad67f684ea"
     }
   ],
   "tracked_heads": {
@@ -2806,35 +2989,35 @@
     "1065": "d186421d96fb524eb1554897fe7a51da6d1a63cd",
     "489": "b72593f1ddc6cc2d805770783833ff07bd7a89de",
     "1056": "9eb4a12f253407719f5a14d5de7b1a46267b0c12",
-    "1438": "45e10d63c4f5f73b464eb1c7b7d29292fa258769",
-    "1444": "e43a903f5e8631f814265e51a733211b87253daf",
+    "1438": "6a0588b1eec03cd93b8a6d7196dda5b733f5022f",
+    "1444": "e4926bb810c1112a7159218fbc032024e065f944",
     "1453": "78b9adf02340bc1d5450583a0028e49726e252d9",
     "1435": "ad22d167b29c4b47ccadbf87fdc4daf591e6bf62",
     "1454": "3cbfcf0b81cf05ccec236e2618e3817d9deb8a4a",
     "1468": "143256846b4b15a134155f2c0c9e776a522d8f6d",
     "1466": "d45a66a04731b2d94b85f8595cffc0254ea9edd0",
-    "1426": "a5a14917f363420089436d6d9f211f83bc9d44d0",
-    "1447": "d50eae0dc68914da63563444a0deeafe69e46eb4",
-    "1457": "64154f09c85ff82e9b7f73a4836764270b344d98",
-    "1443": "573c36fcd795855e91cfb3fc4ec13c75d9b7c293",
+    "1426": "895bb60b29ac5d1b4dbd170d55e03040a53fdbd6",
+    "1447": "35f302514330d641016c6bd39cb4b2df7b56eff0",
+    "1457": "b506c211854bad2dfd8e43c4db0b66dc8ae72b43",
+    "1443": "e6e7bca75dd097750bf09c0843c702b649255dcb",
     "1475": "2beadec21d697afebe4d589d4aa8b21c0f60fdc2",
-    "1465": "8d096bde187033b5e4a5d57d613de31d556e1c30",
+    "1465": "4caa8c4c450fbda7783e02be308e5ebafff5d7b7",
     "1470": "c09f8d26d27ef4c6791a4f1570b37d6fc812de45",
     "1471": "2ead80184370d79382854e1d21f4e78970b5a5f7",
-    "1430": "8c9ce845e2cfa5ac5500ef06677b88662e56080b",
-    "1464": "b92663016f57009fbe7a431dbdb16cf810943365",
-    "1463": "7cd76fb8ff1c87487304b3ab4a4a82819ad95a51",
+    "1430": "d9daaa6b997cc473410183a27e1ab840171e30d9",
+    "1464": "ee69bb427e3a817801153c3cf95a168abb584373",
+    "1463": "640a04b2736188aa4df1a5d658108754216b1e81",
     "1440": "fa09c824eb735748c79e30509e54554977a328e2",
     "1434": "e3103b296b46af3c03d84b088995bc4ce348e35c",
-    "1477": "661e6c7c13131a06ed233c46b9b4e6a5dafa6947",
+    "1477": "ba1632862b11e1515e7ed60348a6e71501bec418",
     "1439": "751737e51eaba3db79620eb015f655072a61a314",
-    "1456": "50a1764680dc7e561ec0a35308be1e677929895a",
-    "1429": "4221456af38ce7287c797c7212f96a7bb1e4e322",
+    "1456": "65e5594f46bd25076ba8bae0abd1b863dde65cfe",
+    "1429": "6c13dd46a89bad9afc8c2c61049dd5218578d6ca",
     "1446": "f98b224c98e9491e27f4e1817f4091c7988ed2a3",
     "1452": "688d7c17fd0c3157047407b2d7a7db5108d3054f",
     "1472": "8ca3aaa70d0a7cf9f368e2df7d6d4d31d692d6a5",
     "1437": "0b674f4d81de6cfc13d2ec7a86c395ce987db66a",
-    "1431": "d0ac9dae59a1902a2687fde33eaf01876986c3d7"
+    "1431": "396d8fb2b9d84fe61fb66532d5a05c5dec96cb3b"
   },
   "local_fixes": [
     {
@@ -3073,7 +3256,7 @@
       "subject": "Accelerate Mistral Metal prefill kernels"
     }
   ],
-  "rebased_from": "archive/20261226/series.json",
+  "rebased_from": "archive/20270101/series.json",
   "pr_inventory": {
     "489": {
       "github_state": "closed",
@@ -3456,17 +3639,19 @@
       "github_state": "open",
       "integration": "merge-local",
       "historical_source_head": "45e10d63c4f5f73b464eb1c7b7d29292fa258769",
-      "observed_head": "45e10d63c4f5f73b464eb1c7b7d29292fa258769",
+      "observed_head": "6a0588b1eec03cd93b8a6d7196dda5b733f5022f",
       "step": "0000-mistral.patch",
-      "head_review": "Full pinned PR diff integrated. Native session integration adapted where needed. No model-backed benchmark yet."
+      "head_review": "Full pinned PR diff integrated. Native session integration adapted where needed. No model-backed benchmark yet.",
+      "head_review_20270101": "Head includes a test-order correction and upstream merges; convolution/residual regression tests retained."
     },
     "1444": {
       "github_state": "open",
       "integration": "merge-local",
       "historical_source_head": "4651ce5624c76a5fa258f1d99563da75deff0876",
-      "observed_head": "e43a903f5e8631f814265e51a733211b87253daf",
+      "observed_head": "e4926bb810c1112a7159218fbc032024e065f944",
       "step": "0000-mistral.patch",
-      "head_review": "Updated head e43a903f adds Ultra split-selector support through 64 rows; M5 Max remains capped at 16. The 63/64/65 exact selector/cutoff fixture passed on M5 Max. Ultra speed is unmeasured because Ultra hardware is unavailable."
+      "head_review": "Updated head e43a903f adds Ultra split-selector support through 64 rows; M5 Max remains capped at 16. The 63/64/65 exact selector/cutoff fixture passed on M5 Max. Ultra speed is unmeasured because Ultra hardware is unavailable.",
+      "head_review_20270101": "Replaced old DSA integration with e4926bb8 net changes on the tuned upstream M5 selector; F16 read paths adapted in #1443."
     },
     "1453": {
       "github_state": "open",
@@ -3512,33 +3697,37 @@
       "github_state": "open",
       "integration": "merge-local",
       "historical_source_head": "a5a14917f363420089436d6d9f211f83bc9d44d0",
-      "observed_head": "a5a14917f363420089436d6d9f211f83bc9d44d0",
+      "observed_head": "895bb60b29ac5d1b4dbd170d55e03040a53fdbd6",
       "step": "0000-mistral.patch",
-      "head_review": "Metal kernels, Mistral MTP/SSD/snapshot parity and resident 12-request Nano stack passed (201.38 active TG t/s, 0% errors)."
+      "head_review": "Metal kernels, Mistral MTP/SSD/snapshot parity and resident 12-request Nano stack passed (201.38 active TG t/s, 0% errors).",
+      "head_review_20270101": "Force-updated branch carries the existing router overlap/concurrent decode and MTP sections; upstream owns the snapshot sizing fix."
     },
     "1447": {
       "github_state": "open",
       "integration": "merge-local",
       "historical_source_head": "d50eae0dc68914da63563444a0deeafe69e46eb4",
-      "observed_head": "d50eae0dc68914da63563444a0deeafe69e46eb4",
+      "observed_head": "35f302514330d641016c6bd39cb4b2df7b56eff0",
       "step": "0000-mistral.patch",
-      "head_review": "Mistral MTP and SSD generation parity passed; 12-request resident Nano stack passed. Single-session speed not independently measured."
+      "head_review": "Mistral MTP and SSD generation parity passed; 12-request resident Nano stack passed. Single-session speed not independently measured.",
+      "head_review_20270101": "Retained concurrency with the updated single-row Q2 serial guard so upstream tuned kernels remain eligible."
     },
     "1457": {
       "github_state": "open",
       "integration": "partial-local",
       "historical_source_head": "96566febaa4e2a0998553f7bf4b40ddee498280f",
-      "observed_head": "64154f09c85ff82e9b7f73a4836764270b344d98",
+      "observed_head": "b506c211854bad2dfd8e43c4db0b66dc8ae72b43",
       "step": "0000-mistral.patch",
-      "head_review": "Retain 96566febaa4e. New head 64154f09c85f shortens SSD pair workspace lifetime and falls back to single chunks on allocation failure. Not imported."
+      "head_review": "Retain 96566febaa4e. New head 64154f09c85f shortens SSD pair workspace lifetime and falls back to single chunks on allocation failure. Not imported.",
+      "head_review_20270101": "Updated exact-prompt greedy retention is present through the upstream checkpoint guard; local SSD paired-prefill scope retained."
     },
     "1443": {
       "github_state": "open",
       "integration": "merge-local",
       "historical_source_head": "573c36fcd795855e91cfb3fc4ec13c75d9b7c293",
-      "observed_head": "573c36fcd795855e91cfb3fc4ec13c75d9b7c293",
+      "observed_head": "e6e7bca75dd097750bf09c0843c702b649255dcb",
       "step": "0000-mistral.patch",
-      "head_review": "Metal kernels, F16/F32 CPU/Metal parity, cross-mode snapshot compatibility, native MTP and 12-request Nano final stack passed. Full-context KV 1.42\u21920.73 GiB. Final stack 218.50 active TG t/s, zero errors."
+      "head_review": "Metal kernels, F16/F32 CPU/Metal parity, cross-mode snapshot compatibility, native MTP and 12-request Nano final stack passed. Full-context KV 1.42\u21920.73 GiB. Final stack 218.50 active TG t/s, zero errors.",
+      "head_review_20270101": "Retained F16 cache layout, ported tuned Nano/Flash DSA score kernels to the actual cache type and preserved upstream snapshot reset."
     },
     "1475": {
       "github_state": "open",
@@ -3549,12 +3738,14 @@
       "head_review": "Pair and quad typed Metal kernel coverage and Mistral parity passed; actual Nano 12-concurrency final stack passed without errors."
     },
     "1465": {
-      "github_state": "open",
+      "github_state": "merged",
       "integration": "partial-local",
       "historical_source_head": "8d096bde187033b5e4a5d57d613de31d556e1c30",
-      "observed_head": "8d096bde187033b5e4a5d57d613de31d556e1c30",
+      "observed_head": "4caa8c4c450fbda7783e02be308e5ebafff5d7b7",
       "step": "0000-mistral.patch",
-      "head_review": "8,193-token growth and exact same-mode restore/replay passed in F16 and FP32, including native mixed-capacity batch. Nano initial KV 0.12 GiB at 8,192 rows; grows up to 65,000. Final stack 218.50 active TG t/s with 0% request errors."
+      "head_review": "8,193-token growth and exact same-mode restore/replay passed in F16 and FP32, including native mixed-capacity batch. Nano initial KV 0.12 GiB at 8,192 rows; grows up to 65,000. Final stack 218.50 active TG t/s with 0% request errors.",
+      "head_review_20270101": "GitHub merged at f2593ef8; all new upstream tuning is inherited. Upstream restored up-front KV reservation; local opt-in progressive allocation and its tests remain as a residual.",
+      "upstream_merge": "f2593ef8"
     },
     "1470": {
       "github_state": "open",
@@ -3576,25 +3767,28 @@
       "github_state": "open",
       "integration": "merge-local",
       "historical_source_head": "8c9ce845e2cfa5ac5500ef06677b88662e56080b",
-      "observed_head": "8c9ce845e2cfa5ac5500ef06677b88662e56080b",
+      "observed_head": "d9daaa6b997cc473410183a27e1ab840171e30d9",
       "step": "0000-mistral.patch",
-      "head_review": "Actual Nano embedded five image median 28\u201357% lower; corrected F32 precision in #1440 restores CPU parity"
+      "head_review": "Actual Nano embedded five image median 28\u201357% lower; corrected F32 precision in #1440 restores CPU parity",
+      "head_review_20270101": "Updated head adds BF16 F32 vision activation staging, already retained by #1440 and the shared BF16 patch; projection remains local."
     },
     "1464": {
       "github_state": "open",
       "integration": "merge-local",
       "historical_source_head": "b92663016f57009fbe7a431dbdb16cf810943365",
-      "observed_head": "b92663016f57009fbe7a431dbdb16cf810943365",
+      "observed_head": "ee69bb427e3a817801153c3cf95a168abb584373",
       "step": "0000-mistral.patch",
-      "head_review": "Exact reference fixture within 5.61e-7; combined actual Nano image speed 67\u201369% lower"
+      "head_review": "Exact reference fixture within 5.61e-7; combined actual Nano image speed 67\u201369% lower",
+      "head_review_20270101": "Added updated 16-query grouping for 16-head M5 Max vision attention at 2048 or more patches."
     },
     "1463": {
       "github_state": "open",
       "integration": "merge-local",
       "historical_source_head": "7cd76fb8ff1c87487304b3ab4a4a82819ad95a51",
-      "observed_head": "7cd76fb8ff1c87487304b3ab4a4a82819ad95a51",
+      "observed_head": "640a04b2736188aa4df1a5d658108754216b1e81",
       "step": "0000-mistral.patch",
-      "head_review": "27/255/256/259/1531 rows and 2\u201316 heads all pass"
+      "head_review": "27/255/256/259/1531 rows and 2\u201316 heads all pass",
+      "head_review_20270101": "Extended the tail regression fixture for single, full and partial groups including the M5 Max 2048/2049 boundary."
     },
     "1440": {
       "github_state": "open",
@@ -3606,7 +3800,7 @@
     },
     "1434": {
       "github_state": "open",
-      "integration": "merge-local",
+      "integration": "partial-local",
       "historical_source_head": "e3103b296b46af3c03d84b088995bc4ce348e35c",
       "observed_head": "e3103b296b46af3c03d84b088995bc4ce348e35c",
       "step": "0000-mistral.patch",
@@ -3616,9 +3810,10 @@
       "github_state": "open",
       "integration": "merge-local",
       "historical_source_head": "661e6c7c13131a06ed233c46b9b4e6a5dafa6947",
-      "observed_head": "661e6c7c13131a06ed233c46b9b4e6a5dafa6947",
+      "observed_head": "ba1632862b11e1515e7ed60348a6e71501bec418",
       "step": "0000-mistral.patch",
-      "head_review": "Real 47130-token tool prompt: second request cached 40960 to 47222, prefill 6189 to 9, latency 6.27 to 0.562s; server unit tests pass"
+      "head_review": "Real 47130-token tool prompt: second request cached 40960 to 47222, prefill 6189 to 9, latency 6.27 to 0.562s; server unit tests pass",
+      "head_review_20270101": "Updated probe holds the entire visible tool turn and the worker alone restores EOS; the Edge integration already materializes the suffix through the worker helper."
     },
     "1439": {
       "github_state": "open",
@@ -3632,17 +3827,19 @@
       "github_state": "open",
       "integration": "merge-local",
       "historical_source_head": "50a1764680dc7e561ec0a35308be1e677929895a",
-      "observed_head": "50a1764680dc7e561ec0a35308be1e677929895a",
+      "observed_head": "65e5594f46bd25076ba8bae0abd1b863dde65cfe",
       "step": "0000-mistral.patch",
-      "head_review": "Actual repeated 1cc +9.3% and 4cc neutral, all 40 replies exact reference; generic 2x16K all hashes exact but 3% slower, keep opt-in; CPU tests pass"
+      "head_review": "Actual repeated 1cc +9.3% and 4cc neutral, all 40 replies exact reference; generic 2x16K all hashes exact but 3% slower, keep opt-in; CPU tests pass",
+      "head_review_20270101": "Retained the CPU-testable history search and verified GPU draft path, preserving upstream accepted-pair rewind helper."
     },
     "1429": {
       "github_state": "open",
       "integration": "partial-local",
       "historical_source_head": "4221456af38ce7287c797c7212f96a7bb1e4e322",
-      "observed_head": "4221456af38ce7287c797c7212f96a7bb1e4e322",
+      "observed_head": "6c13dd46a89bad9afc8c2c61049dd5218578d6ca",
       "step": "0000-mistral.patch",
-      "head_review": "Actual equal-frontier 4096 cancellation: 0\u21924096 restored tokens, exact cold/restore response, 11.732\u21928.916s. Actual Nano direct fixture passed."
+      "head_review": "Actual equal-frontier 4096 cancellation: 0\u21924096 restored tokens, exact cold/restore response, 11.732\u21928.916s. Actual Nano direct fixture passed.",
+      "head_review_20270101": "Retained partial scalar checkpoint/restart adaptations with upstream logits and predictor reset, plus the server prerequisite. Image payload support follows the local migration path."
     },
     "1446": {
       "github_state": "open",
@@ -3653,12 +3850,14 @@
       "head_review": "Real forced Nano image tool retry 9773\u219218 replay tokens with image identity retained, 17.450\u219211.453s; server tests passed."
     },
     "1452": {
-      "github_state": "open",
-      "integration": "merge-local",
+      "github_state": "closed",
+      "integration": "partial-local",
       "historical_source_head": "688d7c17fd0c3157047407b2d7a7db5108d3054f",
       "observed_head": "688d7c17fd0c3157047407b2d7a7db5108d3054f",
       "step": "0000-mistral.patch",
-      "head_review": "Reference correctness, real Nano relative L2 <=0.000187914; old same-row image checkpoint rejected, new exact repeat hit, changed image missed. Real same-row image median latency +3.5\u20135.3%, retain for correct preprocessing and lower temporary memory, not speed."
+      "head_review": "Reference correctness, real Nano relative L2 <=0.000187914; old same-row image checkpoint rejected, new exact repeat hit, changed image missed. Real same-row image median latency +3.5\u20135.3%, retain for correct preprocessing and lower temporary memory, not speed.",
+      "head_review_20270101": "GitHub closed unmerged; upstream 18495dcc independently implements grid and area resize. Retained and revised the local fingerprint domain to v2 so earlier area-resize image checkpoints miss; tests use the upstream preprocessing API.",
+      "upstream_equivalent": "18495dccf94a1f15c5e3442437dcfc01f1649859"
     },
     "1472": {
       "github_state": "open",
@@ -3680,9 +3879,10 @@
       "github_state": "open",
       "integration": "partial-local",
       "historical_source_head": "d0ac9dae59a1902a2687fde33eaf01876986c3d7",
-      "observed_head": "d0ac9dae59a1902a2687fde33eaf01876986c3d7",
+      "observed_head": "396d8fb2b9d84fe61fb66532d5a05c5dec96cb3b",
       "step": "0000-mistral.patch",
-      "head_review": "Typed CPU/Metal-linked server parser fixtures pass. Real Nano four requests per binary matched visible content, reasoning/usage/finish; model sampled atomic markers inside reasoning, did not reproduce literal BPE case. Scope only server parser, other PR changes are deferred."
+      "head_review": "Typed CPU/Metal-linked server parser fixtures pass. Real Nano four requests per binary matched visible content, reasoning/usage/finish; model sampled atomic markers inside reasoning, did not reproduce literal BPE case. Scope only server parser, other PR changes are deferred.",
+      "head_review_20270101": "Retained local sampled-offset parser, folded in marked nested-header rejection and regression. Upstream-style compaction/deferred-image literal-span changes need separate review under the Edge renderer; they are not imported."
     }
   }
 }

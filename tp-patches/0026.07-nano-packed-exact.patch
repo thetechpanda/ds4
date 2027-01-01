@@ -1,8 +1,8 @@
 diff --git a/ds4.c b/ds4.c
-index 903e7e08ef21a9617689e2a235274506a26a4dd0..2d172be816529b04cfbee33fd803aa7d49a93150 100644
+index 1866e852239d18253648fd1e0b080ac06a9b9395..af74e32ccede9ee373e4a67b8c9d8b9e1f91bd4f 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -75836,27 +75836,26 @@ static bool m5_index_keys_only(uint32_t pos, uint32_t rows) {
+@@ -75846,27 +75846,26 @@ static bool m5_index_keys_only(uint32_t pos, uint32_t rows) {
  }
  
  /* Research switch scoped to one prefill call, so decode uses its existing kernels. */
@@ -38,7 +38,7 @@ index 903e7e08ef21a9617689e2a235274506a26a4dd0..2d172be816529b04cfbee33fd803aa7d
      const uint64_t in_dim = w->dim[0];
      const uint64_t out_dim = w->ndim >= 2 ? w->dim[1] : 1u;
      int rc = 0;
-@@ -75864,12 +75863,6 @@ static bool m5_graph_dense_mm(ds4_gpu_tensor *out, const ds4_model *m, const ds4
+@@ -75874,12 +75873,6 @@ static bool m5_graph_dense_mm(ds4_gpu_tensor *out, const ds4_model *m, const ds4
  #if defined(__APPLE__) || defined(DS4_ROCM_BUILD)
      case DS4_TENSOR_Q8_0:
  #ifdef __APPLE__
@@ -48,10 +48,10 @@ index 903e7e08ef21a9617689e2a235274506a26a4dd0..2d172be816529b04cfbee33fd803aa7d
 -        if (m5_prefill_fixed_q8 == M5_Q8_TILED)
 -            return ds4_gpu_m5_matmul_q8_0_fixed_tensor(out, m->map, m->size,
 -                       w->abs_offset, in_dim, out_dim, x, T) != 0;
-         if (T >= 12 && T < 32 &&
-             ds4_gpu_m5_matmul_q8_0_padded_tensor(out, m->map, m->size,
-                                                  w->abs_offset, in_dim, out_dim, x, T)) {
-@@ -75913,6 +75906,44 @@ static bool m5_graph_dense_mm(ds4_gpu_tensor *out, const ds4_model *m, const ds4
+         // Only pack full blocks. Narrow projections stay on the generic path.
+         if ((T == 2048u || ((T == 4096u || T == 6144u) && (in_dim == 5632u || out_dim == 5632u))) &&
+             ((in_dim == 3072u && (out_dim == 1536u || out_dim == 3072u || out_dim == 4096u ||
+@@ -75943,6 +75936,44 @@ static bool m5_graph_dense_mm(ds4_gpu_tensor *out, const ds4_model *m, const ds4
      return rc != 0;
  }
  
@@ -96,7 +96,7 @@ index 903e7e08ef21a9617689e2a235274506a26a4dd0..2d172be816529b04cfbee33fd803aa7d
  /* Decode sections of independent dispatches (see ds4_gpu_m5_concurrent_begin). */
  #ifdef __APPLE__
  #define M5_CC_BEGIN() ds4_gpu_m5_concurrent_begin()
-@@ -77808,6 +77839,24 @@ static bool m5_graph_forward_session_batch(ds4_m5_gpu_graph **graphs,
+@@ -77951,6 +77982,24 @@ static bool m5_graph_forward_session_batch(ds4_m5_gpu_graph **graphs,
      if (T > g->cap_tokens) return false;
      for (int i = 0; i < count; i++)
          if (!m5_reserve_kv(graphs[i], graphs[i]->pos + widths[i])) return false;
@@ -121,7 +121,7 @@ index 903e7e08ef21a9617689e2a235274506a26a4dd0..2d172be816529b04cfbee33fd803aa7d
      const uint32_t E = DS4_N_EMBD, V = DS4_N_VOCAB;
      const uint32_t WR = g_ds4_m5.wide_residual_count;
      const float forget = g_ds4_m5.wide_residual_max_forget;
-@@ -77874,7 +77923,8 @@ static bool m5_graph_forward_session_batch(ds4_m5_gpu_graph **graphs,
+@@ -78017,7 +78066,8 @@ static bool m5_graph_forward_session_batch(ds4_m5_gpu_graph **graphs,
                   ds4_gpu_m5_sqrelu_tensor(g->ffn_h, T * FE, g_ds4_m5.sqrelu_clamp) &&
                   m5_graph_dense_mm(g->u_sh, m, l->ffn_down_shexp, g->ffn_h, T) &&
                   m5_graph_batch_experts(g, m, l->ffn_up_exps, l->ffn_down_exps,
@@ -131,7 +131,7 @@ index 903e7e08ef21a9617689e2a235274506a26a4dd0..2d172be816529b04cfbee33fd803aa7d
  #ifdef __APPLE__
                                          l->m5_up_order
  #else
-@@ -77914,7 +77964,19 @@ static bool m5_graph_forward_session_batch(ds4_m5_gpu_graph **graphs,
+@@ -78057,7 +78107,19 @@ static bool m5_graph_forward_session_batch(ds4_m5_gpu_graph **graphs,
              row += widths[i];
          }
      }
@@ -152,7 +152,7 @@ index 903e7e08ef21a9617689e2a235274506a26a4dd0..2d172be816529b04cfbee33fd803aa7d
      if (!ds4_gpu_end_commands()) ok = false;
      if (!ok || !ds4_gpu_tensor_read(g->batch_logits, 0, logits_out,
                                     (uint64_t)head_rows * V * sizeof(float))) return false;
-@@ -87256,9 +87318,9 @@ static int ds4_session_sync_internal(ds4_session *s, const ds4_tokens *prompt, c
+@@ -87474,9 +87536,9 @@ static int ds4_session_sync_internal(ds4_session *s, const ds4_tokens *prompt, c
  #ifdef __APPLE__
              if (!e->tp.active && !e->ssd_streaming && !s->sync_image_count &&
                  !getenv("DS4_M5_CALIBRATE_DIR") && m5_prefill_fixed_requested()) {
@@ -165,7 +165,7 @@ index 903e7e08ef21a9617689e2a235274506a26a4dd0..2d172be816529b04cfbee33fd803aa7d
              }
  #endif
              const bool ok = m5_graph_forward_tokens(&s->m5_graph, &e->model, &e->weights,
-@@ -97056,15 +97118,12 @@ int ds4_sessions_prefill_mistral_batch(ds4_prefill_item *items, int count,
+@@ -97284,15 +97346,12 @@ int ds4_sessions_prefill_mistral_batch(ds4_prefill_item *items, int count,
      const bool fixed_q8 = m5_prefill_fixed_requested();
      const bool wide = widths[0] >= M5_PREFILL_WIDE_ROWS;
      if (fixed_q8) {
@@ -184,7 +184,7 @@ index 903e7e08ef21a9617689e2a235274506a26a4dd0..2d172be816529b04cfbee33fd803aa7d
                  widths[i] > cap - starts[i] % cap) return DS4_PREFILL_BATCH_UNSUPPORTED;
          }
      }
-@@ -97087,7 +97146,13 @@ int ds4_sessions_prefill_mistral_batch(ds4_prefill_item *items, int count,
+@@ -97315,7 +97374,13 @@ int ds4_sessions_prefill_mistral_batch(ds4_prefill_item *items, int count,
          memcpy(tokens + row, items[i].prompt->v + starts[i], (size_t)widths[i] * sizeof(*tokens));
          row += widths[i];
      }
@@ -200,10 +200,10 @@ index 903e7e08ef21a9617689e2a235274506a26a4dd0..2d172be816529b04cfbee33fd803aa7d
                                                &e->model, &e->weights, logits, true);
      m5_prefill_fixed_q8 = M5_Q8_DEFAULT;
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index 1186d77ae48aa505968881bf23cb60d5d7de99b9..9f1db7636ffd80fd846a818cd0021a5a907ea68d 100644
+index 8fc66cbe19b6d23142d7984ea6614765253d5b27..c63e55f2e23ff3d37c5648633b010115fa708a86 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
-@@ -4085,9 +4085,7 @@ int ds4_gpu_m5_dense_gemv_tensor(
+@@ -4106,9 +4106,7 @@ int ds4_gpu_m5_dense_gemv_tensor(
  /* M5 TensorOps padded decode tile; returns zero for unsupported shapes. */
  int ds4_gpu_m5_matmul_q8_0_padded_tensor(ds4_gpu_tensor *out, const void *model_map, uint64_t model_size,
          uint64_t weight_offset, uint64_t in_dim, uint64_t out_dim, const ds4_gpu_tensor *x, uint64_t n_tok);
@@ -215,10 +215,10 @@ index 1186d77ae48aa505968881bf23cb60d5d7de99b9..9f1db7636ffd80fd846a818cd0021a5a
   * to ds4_gpu_matmul_f32_tensor. Returns 0 when the shape does not fit. */
  int ds4_gpu_m5_matmul_f32_tok_tensor(ds4_gpu_tensor *out, const void *model_map, uint64_t model_size,
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 554347c2dc5fb85371b547ad204e84038f04d8ab..d96fc85bcbd7c835da4b2b1a29634e3b7682de67 100644
+index 52807776e04b7b32df4740ff3832946ac442ea7f..3fa556053ed337801b81a222f524813237d4f44c 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -20591,14 +20591,6 @@ int ds4_gpu_dsv4_topk_mask_tensor(
+@@ -20620,14 +20620,6 @@ int ds4_gpu_dsv4_topk_mask_tensor(
      return ds4_gpu_dsv4_topk_mask_tensor_impl(mask, topk, n_comp, n_tokens, top_k, n_comp);
  }
  
@@ -233,7 +233,7 @@ index 554347c2dc5fb85371b547ad204e84038f04d8ab..d96fc85bcbd7c835da4b2b1a29634e3b
  static int ds4_gpu_matmul_q8_0_legacy_tensor(
          ds4_gpu_tensor       *out,
          const void             *model_map,
-@@ -20781,14 +20773,7 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
+@@ -20810,14 +20802,7 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
           */
          const bool split_nax_prefix =
              !g_quality_mode && n_tok >= 192u && (n_tok % 32u) != 0u;
@@ -249,7 +249,7 @@ index 554347c2dc5fb85371b547ad204e84038f04d8ab..d96fc85bcbd7c835da4b2b1a29634e3b
              (n_tok % 32u) == 0u ? n_tok :
              (split_nax_prefix ? n_tok - (n_tok % 32u) : 0u);
          uint64_t generic_row0 = 0u;
-@@ -20798,9 +20783,7 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
+@@ -20827,9 +20812,7 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
              (in_dim % 64u) == 0 &&
              (out_dim % 64u) == 0) {
              uint64_t nax_tile_n = 32u;
@@ -260,7 +260,7 @@ index 554347c2dc5fb85371b547ad204e84038f04d8ab..d96fc85bcbd7c835da4b2b1a29634e3b
                  nax_tile_n = 128u;
              } else if ((nax_rows % 64u) == 0) {
                  nax_tile_n = 64u;
-@@ -20829,7 +20812,7 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
+@@ -20858,7 +20841,7 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
                       threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
                  ds4_gpu_end_compute_encoder(cb, enc);
  
@@ -269,7 +269,7 @@ index 554347c2dc5fb85371b547ad204e84038f04d8ab..d96fc85bcbd7c835da4b2b1a29634e3b
                      if (!ds4_gpu_finish_command_buffer(cb, owned, "Q8_0 NAX tensor matmul")) {
                          return 0;
                      }
-@@ -20841,16 +20824,6 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
+@@ -20870,16 +20853,6 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
              if (!pipeline) ds4_gpu_warn_mpp_fallback();
          }
  
@@ -286,7 +286,7 @@ index 554347c2dc5fb85371b547ad204e84038f04d8ab..d96fc85bcbd7c835da4b2b1a29634e3b
          const bool bc_inp = (in_dim % 32u) != 0;
          const bool bc_out = force_tiled ||
              (out_dim % 64u) != 0 || (generic_rows % 32u) != 0;
-@@ -21070,13 +21043,6 @@ int ds4_gpu_qwen4_matmul_q8_0_tensor(
+@@ -21099,13 +21072,6 @@ int ds4_gpu_qwen4_matmul_q8_0_tensor(
          (g_ssd_streaming_mode && n_tok >= 8192u && ds4_gpu_qwen4_legacy_tuning()), true, 0, NULL);
  }
  
@@ -301,10 +301,10 @@ index 554347c2dc5fb85371b547ad204e84038f04d8ab..d96fc85bcbd7c835da4b2b1a29634e3b
   * scratch usually has enough capacity for a full tile even for 12/24 live
   * rows. Each output row is independent, and padded rows are never consumed.
 diff --git a/ds4_server.c b/ds4_server.c
-index 36ca73dc097e029cb01e8d98823a7590e621cdd8..532cf6ea04b7b85c2a6d83af129e36e948d49b0b 100644
+index b5f1f1e41d37b49e0e4b76e2e04f4309c8e36284..fef39177cc23f907761dfb08c2397983f2e6e4e7 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -14582,10 +14582,15 @@ static int server_mistral_prefill_batch_budget(int scheduler_budget, int slot_ca
+@@ -14725,10 +14725,15 @@ static int server_mistral_prefill_batch_budget(int scheduler_budget, int slot_ca
      return scheduler_budget;
  }
  
@@ -322,7 +322,7 @@ index 36ca73dc097e029cb01e8d98823a7590e621cdd8..532cf6ea04b7b85c2a6d83af129e36e9
  }
  
  /* One bounded turn. Return UNSUPPORTED before registering when scalar sync
-@@ -14781,7 +14786,11 @@ static int server_session_sync(server *s, server_slot *slot,
+@@ -14924,7 +14929,11 @@ static int server_session_sync(server *s, server_slot *slot,
      int common = ds4_session_common_prefix(slot->session, prompt);
      int done = common == live && prompt->len >= live ? live : 0;
      bool called = false;
@@ -336,7 +336,7 @@ index 36ca73dc097e029cb01e8d98823a7590e621cdd8..532cf6ea04b7b85c2a6d83af129e36e9
      while (!g_stop_requested && !slot_job_cancelled(slot) &&
             (!called || done < prompt->len)) {
 diff --git a/tests/ds4_test.c b/tests/ds4_test.c
-index 69d1cc390e8cb2522fe5639b9b5f8e901836196f..5e47746ddef0676d785c059c4727179609edfe55 100644
+index 9346b1c51bb12425647de3c7401560d0cbd680ac..5edf8d0e8925c4c9a036a7e8a1cccc7d32d0beb8 100644
 --- a/tests/ds4_test.c
 +++ b/tests/ds4_test.c
 @@ -633,10 +633,74 @@ static void test_m5_prefill_logits(ds4_session *live, ds4_session *reference,
@@ -695,7 +695,7 @@ index 69d1cc390e8cb2522fe5639b9b5f8e901836196f..5e47746ddef0676d785c059c47271796
      ds4_engine_close(e);
      return test_failures != 0;
  }
-@@ -8395,6 +8630,9 @@ int main(int argc, char **argv) {
+@@ -8440,6 +8675,9 @@ int main(int argc, char **argv) {
      if (argc == 3 && !strcmp(argv[1], "--mistral5-kv-growth-quality")) return test_m5_kv_growth(argv[2], true);
      if (argc == 3 && !strcmp(argv[1], "--mistral5-native-prefill")) return test_m5_native_prefill(argv[2], false);
      if (argc == 3 && !strcmp(argv[1], "--mistral5-native-prefill-quality")) return test_m5_native_prefill(argv[2], true);

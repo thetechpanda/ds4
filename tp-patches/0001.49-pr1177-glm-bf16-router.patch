@@ -1,8 +1,8 @@
 diff --git a/ds4.c b/ds4.c
-index cf631f32fb04d2cf07bc87015fa93dec414af38b..b2b5b93a20ffd6030588e70294e78b9e03c6c435 100644
+index 24579b1fe65c3c89844ee6ba4858baf16ae613c7..8f935d3a2a58a3eb2ed4bf825be55254a1597b9e 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -55620,14 +55620,17 @@ static bool glm_graph_encode_ffn_batch(
+@@ -55669,14 +55669,17 @@ static bool glm_graph_encode_ffn_batch(
      (void)up_in;
      (void)down_in;
  
@@ -29,10 +29,10 @@ index cf631f32fb04d2cf07bc87015fa93dec414af38b..b2b5b93a20ffd6030588e70294e78b9e
          fprintf(stderr,
                  "ds4: GLM sparse FFN router projection failed at layer %u "
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index d121504ff59de133d5a63b61100e7c5bcd7be707..e9ce7ed1367b35ab53991d3a4174ffec13d2c1e3 100644
+index 2bd51821378e438cf7fea40da2dbeb68dd406a1f..70a3f20832fafa050839696ec69daa6f62ecf1d0 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
-@@ -3455,6 +3455,26 @@ int ds4_gpu_glm53_matmul_bf16(
+@@ -3456,6 +3456,26 @@ int ds4_gpu_glm53_matmul_bf16(
          const ds4_gpu_tensor *x,
          uint32_t              n_rows);
  

@@ -11,10 +11,10 @@ index e3f2961ab065cea3aff37e5c398963461f4ad097..337ef43d710ad4b5d52b65df54392c54
  /tests/test_tp_rdma
  /tests/test_tp_tcp
 diff --git a/Makefile b/Makefile
-index c96f080deb4717308d39e6bd2cffe0d720f0322b..dd0ea676a3cb6edfda33c9a040952198609eb532 100644
+index 6592230638ffabcd469d0315d47ce7f389c07042..8f4c5ed15a8212fe77b804eeec76bd1768efdb96 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -1393,6 +1393,12 @@ tests/test_session_state.o: tests/test_session_state.c ds4.c ds4.h ds4_gpu.h ds4
+@@ -1405,6 +1405,12 @@ tests/test_session_state.o: tests/test_session_state.c ds4.c ds4.h ds4_gpu.h ds4
  tests/test_session_state: tests/test_session_state.o $(filter-out ds4_cpu.o,$(CPU_CORE_OBJS))
  	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
  
@@ -27,7 +27,7 @@ index c96f080deb4717308d39e6bd2cffe0d720f0322b..dd0ea676a3cb6edfda33c9a040952198
  tests/test_session_state_gpu.o: tests/test_session_state.c ds4.c ds4.h ds4_gpu.h ds4_image.h ds4_tp.h
  	$(CC) $(CFLAGS) -Wno-unused-function -I. -c -o $@ $<
  
-@@ -1438,8 +1444,9 @@ tests/test_tp_tcp: tests/test_tp_tcp.o $(filter-out ds4_tp.o,$(CPU_CORE_OBJS))
+@@ -1450,8 +1456,9 @@ tests/test_tp_tcp: tests/test_tp_tcp.o $(filter-out ds4_tp.o,$(CPU_CORE_OBJS))
  	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
  
  .PHONY: test-session-state
@@ -38,7 +38,7 @@ index c96f080deb4717308d39e6bd2cffe0d720f0322b..dd0ea676a3cb6edfda33c9a040952198
  	./tests/test_tp_commands
  	./tests/test_tp_rdma
  	./tests/test_tp_tcp
-@@ -1607,7 +1614,7 @@ test-quality-api: tests/test_quality_api.c gguf-tools/quality-testing/score_offi
+@@ -1619,7 +1626,7 @@ test-quality-api: tests/test_quality_api.c gguf-tools/quality-testing/score_offi
  ds4.o ds4_cpu.o ds4_agent.o ds4_agent_cpu.o ds4_server.o ds4_server_cpu.o \
  ds4_test.o ds4_agent_test.o \
  ds4_cpu_test_hooks.o ds4_cuda_test_hooks.o tests/test_session_state.o \
@@ -47,7 +47,7 @@ index c96f080deb4717308d39e6bd2cffe0d720f0322b..dd0ea676a3cb6edfda33c9a040952198
  
  clean:
  	rm -f tests/test_mmvq_cuda tests/test_mmvq_rocm
-@@ -1668,7 +1675,7 @@ clean:
+@@ -1680,7 +1687,7 @@ clean:
  	rm -f tests/test_glm_attention tests/test_glm_attention_rocm tests/test_cuda_tokentile
  	rm -f tests/test_ssd_cache tests/test_engram
  	rm -f tests/test_metal_device_policy
@@ -57,10 +57,10 @@ index c96f080deb4717308d39e6bd2cffe0d720f0322b..dd0ea676a3cb6edfda33c9a040952198
  	rm -f tests/test_tp_rdma tests/test_tp_link tests/test_tp_tcp tests/test_cuda_tp_link
  	rm -f tests/test_metal_tp_spec
 diff --git a/ds4.c b/ds4.c
-index f20c0c5773b6299684e0f92a83a60cf3cfeecef4..3c2866a9a24578462b2489f2f8e41ecf2f335d26 100644
+index 252f9749f84ab78b7fa9bb896ba143ede272a9d4..d7302ec196cfc6dbaa30d25c38e1208048ae4149 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -42133,9 +42133,23 @@ void ds4_tokens_free(ds4_tokens *tv) {
+@@ -42160,9 +42160,23 @@ void ds4_tokens_free(ds4_tokens *tv) {
      token_vec_free(tv);
  }
  
@@ -85,7 +85,7 @@ index f20c0c5773b6299684e0f92a83a60cf3cfeecef4..3c2866a9a24578462b2489f2f8e41ecf
  }
  
  bool ds4_tokens_starts_with(const ds4_tokens *tokens, const ds4_tokens *prefix) {
-@@ -46093,6 +46107,20 @@ static bool ds41_graph_short_prefill(ds41_gpu_graph *g, const ds4_model *m,
+@@ -46141,6 +46155,20 @@ static bool ds41_graph_short_prefill(ds41_gpu_graph *g, const ds4_model *m,
  #undef DS41_CARRY_ROWS
  #endif
  
@@ -106,7 +106,7 @@ index f20c0c5773b6299684e0f92a83a60cf3cfeecef4..3c2866a9a24578462b2489f2f8e41ecf
  struct ds4_vocab {
      ds4_str *token;
      int n_vocab;
-@@ -46126,7 +46154,10 @@ struct ds4_vocab {
+@@ -46174,7 +46202,10 @@ struct ds4_vocab {
      int tiktoken_bpe_max_id;
      char (*reserved_tokens)[32];
      str_i32_table token_to_id;
@@ -118,7 +118,7 @@ index f20c0c5773b6299684e0f92a83a60cf3cfeecef4..3c2866a9a24578462b2489f2f8e41ecf
  };
  
  /* Engine-side tensor-parallel state.  The transport context is owned by the
-@@ -46578,20 +46609,35 @@ static void utf8_put(char **p, uint32_t cp) {
+@@ -46627,20 +46658,35 @@ static void utf8_put(char **p, uint32_t cp) {
      }
  }
  
@@ -166,7 +166,7 @@ index f20c0c5773b6299684e0f92a83a60cf3cfeecef4..3c2866a9a24578462b2489f2f8e41ecf
  }
  
  /* GPT-2 byte-level BPE first maps raw bytes to printable Unicode codepoints
-@@ -46608,14 +46654,6 @@ static char *byte_encode(ds4_str in, uint64_t *out_len) {
+@@ -46657,14 +46703,6 @@ static char *byte_encode(ds4_str in, uint64_t *out_len) {
      return out;
  }
  
@@ -181,7 +181,7 @@ index f20c0c5773b6299684e0f92a83a60cf3cfeecef4..3c2866a9a24578462b2489f2f8e41ecf
  typedef struct {
      char *ptr;
      uint64_t len;
-@@ -46629,37 +46667,42 @@ static owned_str owned_copy(const char *ptr, uint64_t len) {
+@@ -46678,37 +46716,42 @@ static owned_str owned_copy(const char *ptr, uint64_t len) {
      return s;
  }
  
@@ -244,7 +244,7 @@ index f20c0c5773b6299684e0f92a83a60cf3cfeecef4..3c2866a9a24578462b2489f2f8e41ecf
      }
  
      int n_sym = 0;
-@@ -46682,7 +46725,7 @@ static void bpe_emit_piece(const ds4_vocab *vocab, ds4_str raw_piece, token_vec
+@@ -46731,7 +46774,7 @@ static void bpe_emit_piece(const ds4_vocab *vocab, ds4_str raw_piece, token_vec
          int best_rank = INT32_MAX;
  
          for (int i = 0; i + 1 < n_sym; i++) {
@@ -253,7 +253,7 @@ index f20c0c5773b6299684e0f92a83a60cf3cfeecef4..3c2866a9a24578462b2489f2f8e41ecf
              if (rank >= 0 && rank < best_rank) {
                  best_rank = rank;
                  best_i = i;
-@@ -46725,6 +46768,149 @@ static void bpe_emit_piece(const ds4_vocab *vocab, ds4_str raw_piece, token_vec
+@@ -46774,6 +46817,149 @@ static void bpe_emit_piece(const ds4_vocab *vocab, ds4_str raw_piece, token_vec
      free(encoded);
  }
  
@@ -403,7 +403,7 @@ index f20c0c5773b6299684e0f92a83a60cf3cfeecef4..3c2866a9a24578462b2489f2f8e41ecf
  static uint64_t next_utf8_char(const char *s, uint64_t len, uint64_t pos) {
      int n = utf8_len_from_first_byte((uint8_t)s[pos]);
      if (pos + (uint64_t)n > len) n = 1;
-@@ -46934,8 +47120,8 @@ static uint32_t ascii_tolower_cp(uint32_t cp) {
+@@ -46983,8 +47169,8 @@ static uint32_t ascii_tolower_cp(uint32_t cp) {
  
  /* ChatGLM4/GLM pre-tokenization.  GLM GGUFs use tokenizer.ggml.pre="glm4",
   * which shares the llama3-style split shape used by llama.cpp's CHATGLM4 path. */
@@ -414,7 +414,7 @@ index f20c0c5773b6299684e0f92a83a60cf3cfeecef4..3c2866a9a24578462b2489f2f8e41ecf
      uint64_t pos = 0;
  
      while (pos < len) {
-@@ -47084,6 +47270,14 @@ static qwen4_char_info qwen4_char_at(const char *s, uint64_t len, uint64_t pos)
+@@ -47133,6 +47319,14 @@ static qwen4_char_info qwen4_char_at(const char *s, uint64_t len, uint64_t pos)
      if (pos >= len) return c;
      c.valid = true;
      c.cp = utf8_peek_one(s, len, pos, &c.next);
@@ -429,7 +429,7 @@ index f20c0c5773b6299684e0f92a83a60cf3cfeecef4..3c2866a9a24578462b2489f2f8e41ecf
      c.letter = DS4_QWEN4_CLASS(letter, c.cp);
      c.mark = DS4_QWEN4_CLASS(mark, c.cp);
      c.number = DS4_QWEN4_CLASS(number, c.cp);
-@@ -47133,10 +47327,12 @@ static uint64_t tekken_word(const char *text, uint64_t len, uint64_t pos, qwen4_
+@@ -47182,10 +47376,12 @@ static uint64_t tekken_word(const char *text, uint64_t len, uint64_t pos, qwen4_
   * alternation
   *   (?i:'s|'t|'re|'ve|'m|'ll|'d) | [^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+ | \p{N} |
   *    ?[^\s\p{L}\p{M}\p{N}]+[\r\n]* | \s*[\r\n]+ | \s+(?!\S) | \s+
@@ -445,7 +445,7 @@ index f20c0c5773b6299684e0f92a83a60cf3cfeecef4..3c2866a9a24578462b2489f2f8e41ecf
      uint64_t pos = 0;
  
      while (pos < len) {
-@@ -47287,17 +47483,17 @@ static void bpe_tokenize_tiktoken(const ds4_vocab *vocab, const char *text, toke
+@@ -47336,17 +47532,17 @@ static void bpe_tokenize_tiktoken(const ds4_vocab *vocab, const char *text, toke
   * word (for example ">;\n").  Splitting those newlines separately changes the
   * token stream for code prompts and produces wrong long-context logits.
   */
@@ -467,7 +467,7 @@ index f20c0c5773b6299684e0f92a83a60cf3cfeecef4..3c2866a9a24578462b2489f2f8e41ecf
      uint64_t pos = 0;
  
      while (pos < len) {
-@@ -47366,6 +47562,10 @@ static void bpe_tokenize_text(const ds4_vocab *vocab, const char *text, token_ve
+@@ -47415,6 +47611,10 @@ static void bpe_tokenize_text(const ds4_vocab *vocab, const char *text, token_ve
      }
  }
  
@@ -478,7 +478,7 @@ index f20c0c5773b6299684e0f92a83a60cf3cfeecef4..3c2866a9a24578462b2489f2f8e41ecf
  static int vocab_lookup(const ds4_vocab *vocab, const char *text) {
      int token = -1;
      if (!table_get(&vocab->token_to_id, text, strlen(text), &token)) {
-@@ -47381,8 +47581,115 @@ static int vocab_lookup_optional(const ds4_vocab *vocab, const char *text) {
+@@ -47430,8 +47630,115 @@ static int vocab_lookup_optional(const ds4_vocab *vocab, const char *text) {
      return token;
  }
  
@@ -595,7 +595,7 @@ index f20c0c5773b6299684e0f92a83a60cf3cfeecef4..3c2866a9a24578462b2489f2f8e41ecf
  static void vocab_load(ds4_vocab *vocab, const ds4_model *model) {
      memset(vocab, 0, sizeof(*vocab));
  
-@@ -47422,13 +47729,14 @@ static void vocab_load(ds4_vocab *vocab, const ds4_model *model) {
+@@ -47471,13 +47778,14 @@ static void vocab_load(ds4_vocab *vocab, const ds4_model *model) {
          table_put(&vocab->token_to_id, vocab->token[i], i);
      }
  
@@ -614,7 +614,7 @@ index f20c0c5773b6299684e0f92a83a60cf3cfeecef4..3c2866a9a24578462b2489f2f8e41ecf
      vocab->im_start_id = -1;
      vocab->im_end_id = -1;
      vocab->endoftext_id = -1;
-@@ -47553,7 +47861,9 @@ static void vocab_free(ds4_vocab *vocab) {
+@@ -47602,7 +47910,9 @@ static void vocab_free(ds4_vocab *vocab) {
      free(vocab->token);
      free(vocab->reserved_tokens);
      table_free(&vocab->token_to_id);
@@ -625,7 +625,7 @@ index f20c0c5773b6299684e0f92a83a60cf3cfeecef4..3c2866a9a24578462b2489f2f8e41ecf
      memset(vocab, 0, sizeof(*vocab));
  }
  
-@@ -47775,8 +48085,11 @@ void ds4_tokenize_text(ds4_engine *e, const char *text, ds4_tokens *out) {
+@@ -47824,8 +48134,11 @@ void ds4_tokenize_text(ds4_engine *e, const char *text, ds4_tokens *out) {
  }
  
  static bool special_token_at(const ds4_vocab *vocab, const char *p, int *token, size_t *len) {
@@ -639,7 +639,7 @@ index f20c0c5773b6299684e0f92a83a60cf3cfeecef4..3c2866a9a24578462b2489f2f8e41ecf
      if (ds4_model_is_mistral5()) {
          if (c != '[' && c != '<') return false;
          const char close = c == '[' ? ']' : '>';
-@@ -47842,11 +48155,7 @@ int ds4_mistral5_control_at(ds4_engine *e, const char *text) {
+@@ -47891,11 +48204,7 @@ int ds4_mistral5_control_at(ds4_engine *e, const char *text) {
  
  static void tokenize_span(const ds4_vocab *vocab, const char *p, size_t n, token_vec *out) {
      if (!n) return;
@@ -652,7 +652,7 @@ index f20c0c5773b6299684e0f92a83a60cf3cfeecef4..3c2866a9a24578462b2489f2f8e41ecf
  }
  
  static void tokenize_rendered_chat_vocab(const ds4_vocab *vocab, const char *text,
-@@ -47920,7 +48229,7 @@ static void bpe_tokenize_wrapped_payload_text(ds4_vocab *vocab, const char *cont
+@@ -47969,7 +48278,7 @@ static void bpe_tokenize_wrapped_payload_text(ds4_vocab *vocab, const char *cont
      const char *p = span;
      while (*p) {
          if (ds4_tool_text_needs_escape(p, end)) {
@@ -661,7 +661,7 @@ index f20c0c5773b6299684e0f92a83a60cf3cfeecef4..3c2866a9a24578462b2489f2f8e41ecf
              bpe_tokenize_text(vocab, *p == '<' ? "&lt;" : "&amp;", out);
              p++;
              span = p;
-@@ -47928,7 +48237,7 @@ static void bpe_tokenize_wrapped_payload_text(ds4_vocab *vocab, const char *cont
+@@ -47977,7 +48286,7 @@ static void bpe_tokenize_wrapped_payload_text(ds4_vocab *vocab, const char *cont
              p++;
          }
      }
@@ -670,7 +670,7 @@ index f20c0c5773b6299684e0f92a83a60cf3cfeecef4..3c2866a9a24578462b2489f2f8e41ecf
  }
  
  static void bpe_tokenize_tool_result_text(ds4_vocab *vocab, const char *content, token_vec *out) {
-@@ -48084,86 +48393,21 @@ static void dump_tokens(const ds4_vocab *vocab, const token_vec *tokens) {
+@@ -48133,86 +48442,21 @@ static void dump_tokens(const ds4_vocab *vocab, const token_vec *tokens) {
      dump_tokens_fp(stdout, vocab, tokens);
  }
  
@@ -768,10 +768,10 @@ index f20c0c5773b6299684e0f92a83a60cf3cfeecef4..3c2866a9a24578462b2489f2f8e41ecf
      if (len) *len = n;
      return out;
 diff --git a/ds4.h b/ds4.h
-index e9cf74ff417e471170165a037b3e19c4c0abe74c..b06822b1befe5a1a70c882cd9540d806a5359b6b 100644
+index d0161edb22bc4d0ccc4f50f94ac5fe40256bdff9..9888a09343b0494a9873fd9a9df3bd7f23f9a854 100644
 --- a/ds4.h
 +++ b/ds4.h
-@@ -385,6 +385,7 @@ int ds4_engine_metal_graph_prompt_test(ds4_engine *e, const ds4_tokens *prompt,
+@@ -393,6 +393,7 @@ int ds4_engine_metal_graph_prompt_test(ds4_engine *e, const ds4_tokens *prompt,
  void ds4_tokens_push(ds4_tokens *tv, int token);
  void ds4_tokens_free(ds4_tokens *tv);
  void ds4_tokens_copy(ds4_tokens *dst, const ds4_tokens *src);
@@ -779,7 +779,7 @@ index e9cf74ff417e471170165a037b3e19c4c0abe74c..b06822b1befe5a1a70c882cd9540d806
  bool ds4_tokens_starts_with(const ds4_tokens *tokens, const ds4_tokens *prefix);
  
  void ds4_tokenize_text(ds4_engine *e, const char *text, ds4_tokens *out);
-@@ -401,6 +402,9 @@ void ds4_chat_append_think_prefix(ds4_engine *e, ds4_tokens *tokens, ds4_think_m
+@@ -409,6 +410,9 @@ void ds4_chat_append_think_prefix(ds4_engine *e, ds4_tokens *tokens, ds4_think_m
  void ds4_chat_append_message(ds4_engine *e, ds4_tokens *tokens, const char *role, const char *content);
  void ds4_chat_append_assistant_prefix(ds4_engine *e, ds4_tokens *tokens, ds4_think_mode think_mode);
  
@@ -790,10 +790,10 @@ index e9cf74ff417e471170165a037b3e19c4c0abe74c..b06822b1befe5a1a70c882cd9540d806
  int ds4_token_eos(ds4_engine *e);
  bool ds4_token_is_stop(ds4_engine *e, int token);
 diff --git a/ds4_kvstore.c b/ds4_kvstore.c
-index e8e8790fde597849273657f9c803852584741aed..4eb3022ae5631a662f2b68979ba16a5abbbface0 100644
+index 53843c306e3cef7d86b959f36462af6b11965fc9..a590ebded0e23eb1f35801bb04c35bc5a844f5cc 100644
 --- a/ds4_kvstore.c
 +++ b/ds4_kvstore.c
-@@ -681,12 +681,12 @@ void ds4_kvstore_tokens_copy_prefix(ds4_tokens *dst, const ds4_tokens *src, int
+@@ -697,12 +697,12 @@ void ds4_kvstore_tokens_copy_prefix(ds4_tokens *dst, const ds4_tokens *src, int
      dst->len = 0;
      if (!src) return;
      if (n > src->len) n = src->len;
@@ -809,10 +809,10 @@ index e8e8790fde597849273657f9c803852584741aed..4eb3022ae5631a662f2b68979ba16a5a
  
  void ds4_kvstore_build_prompt_from_exact_prefix_and_text_suffix(
 diff --git a/ds4_server.c b/ds4_server.c
-index ad335c2e113a9bde6462945e9b9dc654b496ef78..5cce184ee227ea743a70456636e0162ca007394f 100644
+index bdc0e8754534966a682b119d4d5265fa6786ba3b..d90314b4a1f71acf684b524652b25a312faecfc3 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -12075,10 +12075,9 @@ static void trace_write_token(FILE *fp, ds4_engine *engine, int token) {
+@@ -12215,10 +12215,9 @@ static void trace_write_token(FILE *fp, ds4_engine *engine, int token) {
          return;
      }
      size_t len = 0;
@@ -825,10 +825,10 @@ index ad335c2e113a9bde6462945e9b9dc654b496ef78..5cce184ee227ea743a70456636e0162c
  
  static void trace_write_cache_diag(
 diff --git a/tests/test_session_state.c b/tests/test_session_state.c
-index 7fd12c140c13c0246e31b9fa49bd0281368bd94d..1454f1e7466520280a43a9d3ed2703f9f1179171 100644
+index f27c9bb2a2b1d06897a10940229e8550d1c03c61..1843a6bcec65b0d3c880223741609ce0ac016c0b 100644
 --- a/tests/test_session_state.c
 +++ b/tests/test_session_state.c
-@@ -511,7 +511,6 @@ static void test_text_observations(void) {
+@@ -633,7 +633,6 @@ static void test_text_observations(void) {
      v->token = calloc((size_t)v->n_vocab, sizeof(*v->token));
      assert(v->token);
      table_init(&v->token_to_id, v->n_vocab);
@@ -836,7 +836,7 @@ index 7fd12c140c13c0246e31b9fa49bd0281368bd94d..1454f1e7466520280a43a9d3ed2703f9
      for (int i = 0; i < 256; i++) {
          char *p = bytes[i];
          utf8_put(&p, gpt2_byte_to_codepoint((uint8_t)i));
-@@ -525,6 +524,7 @@ static void test_text_observations(void) {
+@@ -647,6 +646,7 @@ static void test_text_observations(void) {
          v->token[256+i] = (ds4_str){special[i], strlen(special[i])};
          table_put(&v->token_to_id, v->token[256+i], 256+i);
      }

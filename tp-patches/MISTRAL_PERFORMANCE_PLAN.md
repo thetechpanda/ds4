@@ -334,3 +334,18 @@ V41 flush-interval sweep does not apply to Nano.
 ```text
 /goal Execute tp-patches/MISTRAL_PERFORMANCE_PLAN.md end to end on Apple M5 Max. Take ownership of every phase, implement and benchmark each feasible avenue (including local bugs and new upstream PRs), iterate after regressions, apply and commit every validated improvement immediately using the canonical TP-patches recipe, and update the plan and audit as you go. Use Luna agents whenever available for parallel investigation and implementation; serialize GPU benchmarks. Do not stop at a plan, code review, partial phase, failed experiment, permission request for routine work, or microbenchmark alone. Continue while measured actionable improvements remain. Complete only when every phase has an evidence-backed outcome, integrated 12-concurrency and long-context benchmarks and correctness tests pass, all patches replay on current main with verified tree/history and PR refs, and the final binary is rebuilt with results and patch/PR provenance recorded. Follow the plan's explicit feasibility and blocker rules.
 ```
+
+## Status — 27 December 2026
+
+**Current action:** Independent edge-vs-upstream concurrency benchmark completed (8 cells, c1 and c4, A/B+B/A order). Results recorded in [ACTIVE_PR_AUDIT.md](ACTIVE_PR_AUDIT.md) under "Mistral 5 Nano (27 December 2026)" and in `PR-TEST-RESULTS.txt`.
+
+**Key findings:**
+- Edge c1: ~25% lower TTFT (795–917 ms vs 1063–1114 ms), ~10% higher output throughput (49–53 tok/s vs 47–48 tok/s) over upstream.
+- Edge c4: all 16 requests complete at 76 tok/s aggregate; upstream c4 fails 15/16 requests (only 1 completes at ~10 tok/s). The upstream tree's c4 batched-session path is broken for this model.
+- No c4 ctx fallback (2048) was triggered; all cells ran at ctx 4096.
+
+**Resume:** The edge-vs-upstream baseline is now established. Next: investigate the upstream c4 failure mode (15/16 request failures) to determine whether it is a batched-session configuration issue, a model-specific scheduling bug, or a resource limitation. Continue phase work per the execution contract.
+
+## Status — 1 January 2027
+
+The upstream refresh targets `18495dccf94a`. The matched Mistral Nano concurrency run is complete in A/B+B/A order. Edge completed 8/8 c1 and 32/32 c4 requests, averaging 53.73 and 91.84 output tok/s. Current upstream completed 8/8 c1 and 1/32 c4 requests. See the [1 January audit](ACTIVE_PR_AUDIT.md) for the exact measurements, PR revisions and verification gates. The local correctness checks, recipe history, CI and Metal gates passed. The final image-cache identity v2 regression passed. Delivery review remains pending the unavailable-backend approval.

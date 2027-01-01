@@ -1,8 +1,8 @@
 diff --git a/ds4.c b/ds4.c
-index dbb598f119922ca93a8f8249c07864bb8033c3dd..903e7e08ef21a9617689e2a235274506a26a4dd0 100644
+index 9ac8996588915d49bf2e67c12fcc0f47e05eec64..1866e852239d18253648fd1e0b080ac06a9b9395 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -75840,6 +75840,15 @@ typedef enum { M5_Q8_DEFAULT, M5_Q8_EXACT_ROWS, M5_Q8_TILED } m5_prefill_q8_mode
+@@ -75850,6 +75850,15 @@ typedef enum { M5_Q8_DEFAULT, M5_Q8_EXACT_ROWS, M5_Q8_TILED } m5_prefill_q8_mode
  static __thread m5_prefill_q8_mode m5_prefill_fixed_q8;
  #define M5_PREFILL_WIDE_ROWS 64u
  #ifdef __APPLE__
@@ -18,7 +18,7 @@ index dbb598f119922ca93a8f8249c07864bb8033c3dd..903e7e08ef21a9617689e2a235274506
  static bool m5_prefill_grouped_allowed(void) {
      const char *setting = getenv("DS4_M5_BATCH_GROUPED_MOE");
      return !setting || strcmp(setting, "0") != 0;
-@@ -87245,8 +87254,12 @@ static int ds4_session_sync_internal(ds4_session *s, const ds4_tokens *prompt, c
+@@ -87463,8 +87472,12 @@ static int ds4_session_sync_internal(ds4_session *s, const ds4_tokens *prompt, c
              const bool head = last || checkpoint;
              s->m5_argmax_valid = false;
  #ifdef __APPLE__
@@ -33,7 +33,7 @@ index dbb598f119922ca93a8f8249c07864bb8033c3dd..903e7e08ef21a9617689e2a235274506
  #endif
              const bool ok = m5_graph_forward_tokens(&s->m5_graph, &e->model, &e->weights,
                                                      prompt->v + i, step, false, head ? s->logits : NULL);
-@@ -97040,14 +97053,18 @@ int ds4_sessions_prefill_mistral_batch(ds4_prefill_item *items, int count,
+@@ -97268,14 +97281,18 @@ int ds4_sessions_prefill_mistral_batch(ds4_prefill_item *items, int count,
          }
          return 0;
      }
@@ -54,10 +54,10 @@ index dbb598f119922ca93a8f8249c07864bb8033c3dd..903e7e08ef21a9617689e2a235274506
          }
      }
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index 61fbb9dbf850b2bdebd0ed713c780d355dbb2bf3..1186d77ae48aa505968881bf23cb60d5d7de99b9 100644
+index 7e235d4a7972dc9d2e1042997d46c8fc1dfe5a63..8fc66cbe19b6d23142d7984ea6614765253d5b27 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
-@@ -4087,6 +4087,7 @@ int ds4_gpu_m5_matmul_q8_0_padded_tensor(ds4_gpu_tensor *out, const void *model_
+@@ -4108,6 +4108,7 @@ int ds4_gpu_m5_matmul_q8_0_padded_tensor(ds4_gpu_tensor *out, const void *model_
          uint64_t weight_offset, uint64_t in_dim, uint64_t out_dim, const ds4_gpu_tensor *x, uint64_t n_tok);
  int ds4_gpu_m5_matmul_q8_0_fixed_tensor(ds4_gpu_tensor *out, const void *model_map, uint64_t model_size,
          uint64_t weight_offset, uint64_t in_dim, uint64_t out_dim, const ds4_gpu_tensor *x, uint32_t n_rows);
@@ -66,10 +66,10 @@ index 61fbb9dbf850b2bdebd0ed713c780d355dbb2bf3..1186d77ae48aa505968881bf23cb60d5
   * to ds4_gpu_matmul_f32_tensor. Returns 0 when the shape does not fit. */
  int ds4_gpu_m5_matmul_f32_tok_tensor(ds4_gpu_tensor *out, const void *model_map, uint64_t model_size,
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 8f5a5569f5d90c2928aa9ecfac17b279919b2807..554347c2dc5fb85371b547ad204e84038f04d8ab 100644
+index 4c28b3a4556dded3f278a74689b304de00248725..52807776e04b7b32df4740ff3832946ac442ea7f 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -20591,6 +20591,14 @@ int ds4_gpu_dsv4_topk_mask_tensor(
+@@ -20620,6 +20620,14 @@ int ds4_gpu_dsv4_topk_mask_tensor(
      return ds4_gpu_dsv4_topk_mask_tensor_impl(mask, topk, n_comp, n_tokens, top_k, n_comp);
  }
  
@@ -84,7 +84,7 @@ index 8f5a5569f5d90c2928aa9ecfac17b279919b2807..554347c2dc5fb85371b547ad204e8403
  static int ds4_gpu_matmul_q8_0_legacy_tensor(
          ds4_gpu_tensor       *out,
          const void             *model_map,
-@@ -20773,14 +20781,11 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
+@@ -20802,14 +20810,11 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
           */
          const bool split_nax_prefix =
              !g_quality_mode && n_tok >= 192u && (n_tok % 32u) != 0u;
@@ -102,7 +102,7 @@ index 8f5a5569f5d90c2928aa9ecfac17b279919b2807..554347c2dc5fb85371b547ad204e8403
              ds4_gpu_tensor_bytes(x) / sizeof(float) / in_dim >= padded_rows &&
              ds4_gpu_tensor_bytes(out) / sizeof(float) / out_dim >= padded_rows;
          const uint64_t nax_rows = fixed_nax ? padded_rows : force_tiled ? 0 :
-@@ -20836,6 +20841,16 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
+@@ -20865,6 +20870,16 @@ static int ds4_gpu_matmul_q8_0_legacy_tensor(
              if (!pipeline) ds4_gpu_warn_mpp_fallback();
          }
  
@@ -120,7 +120,7 @@ index 8f5a5569f5d90c2928aa9ecfac17b279919b2807..554347c2dc5fb85371b547ad204e8403
          const bool bc_out = force_tiled ||
              (out_dim % 64u) != 0 || (generic_rows % 32u) != 0;
 diff --git a/tests/ds4_test.c b/tests/ds4_test.c
-index d2538fc7e8467158d768ee3f0ef0556553e884d5..69d1cc390e8cb2522fe5639b9b5f8e901836196f 100644
+index a3e4d985a3ad2db604d9cd2d5d1a9834a107fd28..9346b1c51bb12425647de3c7401560d0cbd680ac 100644
 --- a/tests/ds4_test.c
 +++ b/tests/ds4_test.c
 @@ -758,8 +758,9 @@ static bool test_m5_prefill_cancelled(void *ud) { return *(bool *)ud; }

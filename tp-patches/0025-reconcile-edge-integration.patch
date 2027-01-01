@@ -1,5 +1,5 @@
 diff --git a/README.md b/README.md
-index 89391cc2..60130c2c 100644
+index 99a5ecae430eab3f6e349e2f020cc8b3648f4ca2..d3327210736a5696c748094612623892a1a16475 100644
 --- a/README.md
 +++ b/README.md
 @@ -19,6 +19,46 @@ We test things in integration: model loading, prompt rendering,
@@ -75,7 +75,7 @@ index 89391cc2..60130c2c 100644
  | [One or more CUDA cards, including Ada/L40S](docs/CUDA_MULTI_GPU.md) | `make cuda-generic` |
  
  For a first run on a 96 or 128 GB machine, download DeepSeek V4 Flash Q2:
-@@ -181,13 +221,13 @@ stay on disk after exit and are readable only by your user by default.
+@@ -201,13 +241,13 @@ stay on disk after exit and are readable only by your user by default.
  
  Sessions are stored in `~/.ds4/kvcache`:
  
@@ -95,8 +95,8 @@ index 89391cc2..60130c2c 100644
 +| `/strip <sha>`  | Keep text and title, removing the large KV payload |
  
  Compatible local KV snapshots avoid rebuilding the prompt. Stripped sessions
- and network TP restores require prefill. Sessions containing images cannot yet
-@@ -225,11 +265,11 @@ development. We fed it the first 8,192 tokens of *I promessi sposi* and let
+ and network TP restores require prefill. When the current context contains
+@@ -294,11 +334,11 @@ development. We fed it the first 8,192 tokens of *I promessi sposi* and let
  it write another 96. We used greedy decoding and a warm disk cache.
  Speeds are in tokens/s.
  
@@ -115,7 +115,7 @@ index 89391cc2..60130c2c 100644
  ./download_model.sh qwen4-35b-q4k
 diff --git a/docs/research/request-gate/REQUEST-GATE.md b/docs/research/request-gate/REQUEST-GATE.md
 new file mode 100644
-index 00000000..b748d5c2
+index 0000000000000000000000000000000000000000..b748d5c2e62c21bad28c50c2ef0bf41450a5521f
 --- /dev/null
 +++ b/docs/research/request-gate/REQUEST-GATE.md
 @@ -0,0 +1,441 @@

@@ -1,5 +1,5 @@
 diff --git a/tests/ds4_test.c b/tests/ds4_test.c
-index dbdd382c419a9459cc8329da89587c223ee046d2..7a491732b00928c40be2d8e4ec5a901ca9c4ee05 100644
+index 385cfacc363e8555bcc1c10eb6e1f270b6f10504..0712e8c2dd7d266c37fec67d0fa7f31ef02f7432 100644
 --- a/tests/ds4_test.c
 +++ b/tests/ds4_test.c
 @@ -808,6 +808,10 @@ static int test_m5_native_prefill(const char *path, bool quality) {

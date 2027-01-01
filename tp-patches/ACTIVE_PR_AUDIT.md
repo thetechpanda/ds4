@@ -1,5 +1,46 @@
 # PR status inventory
 
+## 1 January 2027 — upstream refresh
+
+Fetched `antirez/ds4` main at `18495dccf94a1f15c5e3442437dcfc01f1649859` and all 73 tracked pull-request heads.
+Previous recipe base `3386db4074203644fe089be721aa20a4c8069b7a` and Edge `8051e8f8db79a352535b20b4121e5e4caf536b63`. Rebased source commit
+`6316d3326e9bb1fb25a8a326727c4dad67f684ea`, source tree `ba7a04cde8fd1f2d240db32d6468bd9a86d535ed`. The isolated history retains all 197
+old commit subjects in order, including 149 source-changing commits. Recipe
+replay now has 102 steps and 48 individual Mistral review components. The
+previous recipe omitted the final tracked `.gitignore` change, which is now
+step 0026.18. The superseded recipe material is archived in `archive/20270101/`.
+
+### Tracked PR status and changed heads
+
+The refreshed inventory contains 64 open, 7 closed, and
+2 merged PRs. The GitHub pull list sorted by last update covered all
+changes since 27 December (100 entries, oldest update 19 December); all 73 head
+refs were fetched and checked independently. Fourteen heads changed. PR #1465
+was merged through `f2593ef8`; PR #1452 closed unmerged, with implementation
+subsequently provided by upstream `18495dcc`. PR #1056 was already merged at
+the previous audit. See `series.json` for all 73 per-PR state and integration
+entries, including historical sources and the latest observed heads. Changes
+and retained overlapping adaptations are listed here.
+
+| PR | GitHub state change | Local integration | Previous head | Observed head | Review |
+| --- | --- | --- | --- | --- | --- |
+| [#1426](https://github.com/antirez/ds4/pull/1426) | open → open | merge-local | `a5a14917f363` | `895bb60b29ac` | Force-updated branch carries the existing router overlap/concurrent decode and MTP sections; upstream owns the snapshot sizing fix. |
+| [#1429](https://github.com/antirez/ds4/pull/1429) | open → open | partial-local | `4221456af38c` | `6c13dd46a89b` | Retained partial scalar checkpoint/restart adaptations with upstream logits and predictor reset, plus the server prerequisite. Image payload support follows the local migration path. |
+| [#1430](https://github.com/antirez/ds4/pull/1430) | open → open | merge-local | `8c9ce845e2cf` | `d9daaa6b997c` | Updated head adds BF16 F32 vision activation staging, already retained by #1440 and the shared BF16 patch; projection remains local. |
+| [#1431](https://github.com/antirez/ds4/pull/1431) | open → open | partial-local | `d0ac9dae59a1` | `396d8fb2b9d8` | Retained local sampled-offset parser, folded in marked nested-header rejection and regression. Upstream-style compaction/deferred-image literal-span changes need separate review under the Edge renderer; they are not imported. |
+| [#1434](https://github.com/antirez/ds4/pull/1434) | open → open | partial-local | `e3103b296b46` | `e3103b296b46` | Upstream greedy score materialization absorbed; retained local reader failure invalidation, fast paths and tests. |
+| [#1438](https://github.com/antirez/ds4/pull/1438) | open → open | merge-local | `45e10d63c4f5` | `6a0588b1eec0` | Head includes a test-order correction and upstream merges; convolution/residual regression tests retained. |
+| [#1443](https://github.com/antirez/ds4/pull/1443) | open → open | merge-local | `573c36fcd795` | `e6e7bca75dd0` | Retained F16 cache layout, ported tuned Nano/Flash DSA score kernels to the actual cache type and preserved upstream snapshot reset. |
+| [#1444](https://github.com/antirez/ds4/pull/1444) | open → open | merge-local | `e43a903f5e86` | `e4926bb810c1` | Replaced old DSA integration with e4926bb8 net changes on the tuned upstream M5 selector; F16 read paths adapted in #1443. |
+| [#1447](https://github.com/antirez/ds4/pull/1447) | open → open | merge-local | `d50eae0dc689` | `35f302514330` | Retained concurrency with the updated single-row Q2 serial guard so upstream tuned kernels remain eligible. |
+| [#1452](https://github.com/antirez/ds4/pull/1452) | open → closed | partial-local | `688d7c17fd0c` | `688d7c17fd0c` | GitHub closed unmerged; upstream 18495dcc independently implements grid and area resize. Retained and revised the local fingerprint domain to v2 so earlier area-resize image checkpoints miss; tests use the upstream preprocessing API. |
+| [#1456](https://github.com/antirez/ds4/pull/1456) | open → open | merge-local | `50a1764680dc` | `65e5594f46bd` | Retained the CPU-testable history search and verified GPU draft path, preserving upstream accepted-pair rewind helper. |
+| [#1457](https://github.com/antirez/ds4/pull/1457) | open → open | partial-local | `64154f09c85f` | `b506c211854b` | Updated exact-prompt greedy retention is present through the upstream checkpoint guard; local SSD paired-prefill scope retained. |
+| [#1463](https://github.com/antirez/ds4/pull/1463) | open → open | merge-local | `7cd76fb8ff1c` | `640a04b27361` | Extended the tail regression fixture for single, full and partial groups including the M5 Max 2048/2049 boundary. |
+| [#1464](https://github.com/antirez/ds4/pull/1464) | open → open | merge-local | `b92663016f57` | `ee69bb427e3a` | Added updated 16-query grouping for 16-head M5 Max vision attention at 2048 or more patches. |
+| [#1465](https://github.com/antirez/ds4/pull/1465) | open → merged | partial-local | `8d096bde1870` | `4caa8c4c450f` | GitHub merged at f2593ef8; all new upstream tuning is inherited. Upstream restored up-front KV reservation; local opt-in progressive allocation and its tests remain as a residual. |
+| [#1477](https://github.com/antirez/ds4/pull/1477) | open → open | merge-local | `661e6c7c1313` | `ba1632862b11` | Updated probe holds the entire visible tool turn and the worker alone restores EOS; the Edge integration already materializes the suffix through the worker helper. |
+
 ## 22 December 2026 — Mistral submission branch
 
 All 29 source PRs were open at review. The standalone candidate retains 28.
@@ -802,6 +843,77 @@ One server batch per configuration limits confidence. Main failed multi-slot
 generation. [Correctness and missing coverage](validation-20261223/README.md)
 remain separate. The [#1457](https://github.com/antirez/ds4/pull/1457)
 partial-local revision remains pinned at 96566febaa4e.
+
+### Mistral 5 Nano (1 January 2027)
+
+Measured on Apple M5 Max, 128 GiB, Metal, resident
+NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4 (58,510,837,120 bytes). Rebased Edge
+`55ae2af8c031` versus upstream `18495dccf94a`. The previous 27 December
+Edge results below are the historical comparison. Matched protocol uses ctx
+4096, port 8100, 8 CPU threads, four resident batched sessions, warm weights,
+MTP off, requested 1024 prompt and 256 output tokens, greedy `--no-think`
+with `--ignore-eos`, isolated 4096 MiB disk caches, sequential A/B+B/A.
+Driver SHA-256 `9adf26a093ade64fc7822ea9040e09357715a3a7ca5daaa26f11c32fe1d0dd1f`.
+Corpus first 10000 bytes SHA-256 `62feef8fc918d028ecdefa2777dec9b370d73a3a370efadc890595c3ee425fb3`.
+Ablated early-EOS run was interrupted and excluded. All fixed-output cells use
+256 generated tokens for each successful request; request text varies by trial.
+
+| Cell | Done/Fail | TTFT p50/p90 ms | ITL p50/p90 ms | TPOT p50/p90 ms | E2E p50/p90 ms | Output tok/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| edge-c1-ab | 4/0 | 769.9 / 800.8 | 15.7 / 16.1 | 15.8 / 15.9 | 4790.0 / 4849.9 | 53.61 |
+| upstream-c1-ab | 4/0 | 878.0 / 943.9 | 15.4 / 15.5 | 15.4 / 15.4 | 4805.0 / 4880.4 | 53.47 |
+| upstream-c1-ba | 4/0 | 845.4 / 863.7 | 15.3 / 15.7 | 15.5 / 15.5 | 4799.6 / 4810.5 | 53.61 |
+| edge-c1-ba | 4/0 | 767.8 / 770.2 | 15.6 / 16.1 | 15.8 / 15.9 | 4746.6 / 4789.1 | 53.85 |
+| edge-c4-ab | 16/0 | 2439.6 / 4241.7 | 24.4 / 25.6 | 35.6 / 39.2 | 11838.6 / 12910.3 | 88.94 |
+| upstream-c4-ab | 0/16 | — | — | — | — | 0.00 |
+| upstream-c4-ba | 1/15 | 3707.0 / 3707.0 | 15.3 / 15.5 | 15.3 / 15.3 | 7618.3 / 7618.3 | 13.81 |
+| edge-c4-ba | 16/0 | 3392.7 / 3776.1 | 24.3 / 25.3 | 30.0 / 31.7 | 10899.6 / 11419.0 | 94.74 |
+
+Mean of the two measured cells for each tree and concurrency. Edge c1 output
+throughput is 53.73 tok/s compared with current upstream 53.54 tok/s
+(+0.4%) and previous Edge 51.42 tok/s (+4.5%).
+Mean c1 TTFT p50 768.9 ms versus upstream 861.7 ms (-10.8%).
+Edge c4 finished 32/32 requests at 91.84 tok/s versus previous Edge
+76.47 tok/s (+20.1%). Current upstream completed 1/32 requests;
+its server logged `metal batched decode failed`. The failed-cell throughput is
+recorded for completeness and cannot support a comparative speed ratio.
+
+The final source differs from the measured commit only in the Mistral image-cache identity domain and its regression fixture. The text-only serving path is identical.
+Raw benchmark JSON is retained in [validation-20270101](validation-20270101/). Server/driver logs remain at `/private/tmp/ds4-tp-refresh.rhhPOM/bench-fixed/`.
+The comparison measures end-to-end serving. Quality and numerical parity gates
+are recorded separately in the refresh verification below.
+
+### Mistral 5 Nano (27 December 2026)
+
+Independent edge-vs-upstream concurrency benchmark on M5 Max 128 GiB, resident
+NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4 (58.5 GB). Edge `8051e8f8` vs upstream
+`3386db40`. Protocol: port 8100, ctx 4096 (c4 fallback 2048 not triggered),
+1024 prompt tokens / 256 max tokens, MTP off, 8 threads, batched-session 4,
+warm-weights, A/B+B/A order. Driver: serve_concurrency_bench.py
+(SHA-256 9adf26a093ade64f...). Corpus: 10000-byte prefix of
+speed-bench/promessi_sposi.txt (SHA-256 62feef8fc918d028...). c1=4 requests,
+c4=16 requests.
+
+| Cell | Tree | Ctx | Done/Fail | TTFT p50/p90 (ms) | ITL p50/p90 (ms) | TPOT p50/p90 (ms) | E2E p50/p90 (ms) | Out tok/s | Loadavg |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| edge-c1-ab | edge 8051e8f8 | 4096 | 4/0 | 795.1 / 798.6 | 15.7 / 16.1 | 15.8 / 15.9 | 4823.9 / 4840.2 | 53.38 | 1.49 |
+| upstream-c1-ab | upstream 3386db40 | 4096 | 4/0 | 1063.0 / 1078.8 | 16.7 / 17.2 | 16.7 / 17.1 | 5335.4 / 5374.6 | 48.02 | 1.16 |
+| upstream-c1-ba | upstream 3386db40 | 4096 | 4/0 | 1114.4 / 1146.6 | 16.9 / 17.8 | 17.3 / 17.6 | 5518.5 / 5633.0 | 47.05 | 3.94 |
+| edge-c1-ba | edge 8051e8f8 | 4096 | 4/0 | 916.7 / 967.4 | 16.7 / 17.4 | 16.9 / 16.9 | 5200.4 / 5272.8 | 49.45 | 3.59 |
+| edge-c4-ab | edge 8051e8f8 | 4096 | 16/0 | 3070.6 / 5054.0 | 27.7 / 30.5 | 40.9 / 45.7 | 13840.8 / 15030.1 | 76.84 | 1.95 |
+| upstream-c4-ab | upstream 3386db40 | 4096 | 1/15 | 2481.3 / 2481.3 | 17.4 / 17.9 | 17.4 / 17.4 | 6907.9 / 6907.9 | 10.15 | 2.32 |
+| upstream-c4-ba | upstream 3386db40 | 4096 | 1/15 | 4730.8 / 4730.8 | 17.7 / 17.9 | 17.7 / 17.7 | 9231.8 / 9231.8 | 10.33 | 1.90 |
+| edge-c4-ba | edge 8051e8f8 | 4096 | 16/0 | 2676.4 / 4749.9 | 28.1 / 30.1 | 41.3 / 46.0 | 13933.0 / 14780.1 | 76.11 | 3.07 |
+
+Notes:
+- edge-c1-ab data is from the infrastructure rerun (first attempt failed on a
+  harness calibration bug: 5465-token sample exceeded ctx 4096).
+- upstream-c4-ab and upstream-c4-ba: documented-failed (1/16 completed). The
+  upstream tree's c4 batched-session path fails 15/16 requests for this model.
+  Metrics shown are from the single completed request only.
+- Edge c1 advantage: ~25% lower TTFT, ~10% higher output throughput.
+- Edge c4: all 16 requests complete at 76 tok/s aggregate; upstream c4 fails
+  15/16 requests.
 
 ### Mistral 5 (21 December 2026)
 
@@ -2511,3 +2623,66 @@ trellis-aware `m5_stage8` under `#ifdef DS4_TRELLIS_H`, mirroring the legacy
 `m5_expert_tile` kernel's pattern. Folded into the owning component per the
 rebase checklist (step 4). 21 patches regenerated, 78 retained. No speed,
 large-inference, CUDA, or distributed claims.
+
+## 27 December 2026 — DeepSeek V4 Flash ds4f-q2 edge vs upstream performance
+
+Measured on Apple M5 Max, 128 GiB, macOS 26.7.3 arm64, Metal backend.
+Model: DeepSeek-V4-Flash-IQ2XXS-w2Q2K-AProjQ8-SExpQ8-OutQ8-chat-v2-imatrix-0731.gguf (86.7 GB), ID deepseek-chat, think disabled.
+Tree SHAs: edge `8051e8f8db79a352535b20b4121e5e4caf536b63`, upstream `3386db4074203644fe089be721aa20a4c8069b7a`.
+
+Protocol: port 8100, ctx 4096 (no c4 fallback triggered), 1024 prompt tokens / 256 max tokens,
+8 threads, batched-session 4, warm-weights, MTP off, A/B+B/A order.
+Requests: c1=4, c4=16. Driver: `serve_concurrency_bench.py`.
+
+| Cell | Tree | Ctx | Done/Fail | TTFT p50/p90 (ms) | ITL p50/p90 (ms) | TPOT p50/p90 (ms) | E2E p50/p90 (ms) | Out tok/s |
+|---|---|---|---|---|---|---|---|---:|
+| edge-c1-ab | edge | 4096 | 4/0 | 2030.7 / 2074.4 | 22.3 / 22.7 | 22.3 / 22.5 | 7768.6 / 7771.8 | 33.37 |
+| upstream-c1-ab | upstream | 4096 | 4/0 | 1945.9 / 2062.5 | 22.1 / 23.3 | 22.2 / 23.2 | 7601.6 / 7979.0 | 33.40 |
+| upstream-c1-ba | upstream | 4096 | 4/0 | 2409.7 / 2522.8 | 25.8 / 27.1 | 25.8 / 25.8 | 8976.7 / 9083.0 | 28.55 |
+| edge-c1-ba | edge | 4096 | 4/0 | 2164.3 / 2183.9 | 22.8 / 25.5 | 23.4 / 24.5 | 8150.2 / 8345.3 | 31.62 |
+| edge-c4-ab | edge | 4096 | 16/0 | 5752.3 / 12330.6 | 102.7 / 106.9 | 131.8 / 140.2 | 40761.2 / 44293.8 | 25.69 |
+| upstream-c4-ab | upstream | 4096 | 16/0 | 9202.4 / 12775.0 | 101.1 / 104.9 | 130.4 / 137.0 | 42591.9 / 43705.5 | 25.10 |
+| upstream-c4-ba | upstream | 4096 | 16/0 | 9649.0 / 12146.5 | 96.7 / 102.1 | 120.7 / 125.8 | 41060.8 / 42022.7 | 25.94 |
+| edge-c4-ba | edge | 4096 | 16/0 | 6565.7 / 11560.7 | 95.3 / 101.2 | 122.8 / 129.9 | 38487.5 / 40408.3 | 27.49 |
+
+All 8 cells passed. No c4 ctx fallback triggered. No reruns needed.
+Log paths: `$BASE/logs/ds4f/<cell>-{server,driver}.log` where `$BASE` is the
+harness directory under `/private/var/folders/.../edge-main-perf/`.
+
+## 27 December 2026 — GLM 5.3 Flash glm53-q2 edge vs upstream performance
+
+Measured on Apple M5 Max, 128 GiB, macOS 26.7.3 arm64, Metal backend.
+Model: GLM-5.3-Flash-Q2.gguf (96 GB), ID glm-5.3-flash.
+Tree SHAs: edge `8051e8f8db79a352535b20b4121e5e4caf536b63`, upstream `3386db4074203644fe089be721aa20a4c8069b7a`.
+
+Protocol: port 8100, ctx 4096 (no c4 fallback triggered), 1024 prompt tokens / 256 max tokens,
+8 threads, batched-session 4, warm-weights, MTP off, A/B+B/A order.
+Requests: c1=4, c4=16. Driver: `serve_concurrency_bench.py`.
+
+| Cell | Tree | Ctx | Done/Fail | TTFT p50/p90 (ms) | ITL p50/p90 (ms) | TPOT p50/p90 (ms) | E2E p50/p90 (ms) | Out tok/s |
+|---|---|---|---|---|---|---|---|---:|
+| edge-c1-ab | edge | 4096 | 4/0 | 2664.6 / 2811.4 | 29.7 / 31.4 | 29.9 / 31.1 | 10186.5 / 10739.5 | 25.04 |
+| upstream-c1-ab | upstream | 4096 | 4/0 | 2498.7 / 2577.3 | 28.9 / 29.2 | 28.9 / 29.0 | 9880.5 / 9962.8 | 26.04 |
+| upstream-c1-ba | upstream | 4096 | 4/0 | 2815.3 / 2894.9 | 28.9 / 29.9 | 29.2 / 29.3 | 10278.9 / 10339.0 | 25.02 |
+| edge-c1-ba | edge | 4096 | 4/0 | 2472.1 / 2474.0 | 29.0 / 29.6 | 29.2 / 29.2 | 9899.5 / 9913.0 | 26.08 |
+| edge-c4-ab | edge | 4096 | 16/0 | 2977.1 / 9638.0 | 71.0 / 73.3 | 96.5 / 97.6 | 27632.0 / 31515.3 | 37.07 |
+| upstream-c4-ab | upstream | 4096 | 16/0 | 3383.3 / 10284.5 | 71.5 / 73.5 | 98.2 / 100.8 | 28464.0 / 33020.2 | 35.92 |
+| upstream-c4-ba | upstream | 4096 | 16/0 | 5287.4 / 10244.9 | 71.8 / 73.6 | 89.6 / 99.5 | 28076.3 / 32923.4 | 36.17 |
+| edge-c4-ba | edge | 4096 | 16/0 | 4680.1 / 9774.2 | 71.9 / 74.1 | 90.0 / 98.7 | 27823.5 / 31887.1 | 36.94 |
+
+All 8 cells passed. No c4 ctx fallback triggered. No reruns needed.
+Log paths: `$BASE/logs/glm53/<cell>-{server,driver}.log` where `$BASE` is the
+harness directory under `/private/var/folders/.../edge-main-perf/`.
+
+## 1 January 2027 — refresh verification
+
+- Apple M5 Max, 128 GiB, arm64 Metal. Trial `build.py --base origin/main` reported 14 moved PR heads before replay. The repinned `maintain.py --offline` rebuilt all 102 steps and verified every intermediate tree, all 48 Mistral review trees, all 73 PR refs, and the complete source history; server and Qwen memory tests passed.
+- Clean `make -j4`, clean model-free `tests/ci_gate.sh`, and `make cpu` passed. The clean CI run included 92/92 GPU argument CLI cases, 114/114 placement checks and sampler parity. Final source changes after the measured run consist of the Mistral vision cache domain v2 and its regression test; the final incremental full build, session state and image decode tests passed. A second clean CI gate and Metal vision regression on the final independent recipe rebuild also passed.
+- `make test-mistral5-vision-metal` passed all 11 shapes, including 2048/2049 rows with 16 heads. Largest absolute error 1.03e-06.
+- Mistral synthetic parity passed 9 Metal/CPU, four grouped expert, two live generation and four SSD streaming fixtures. SSD streaming initially had a harness error because fixture directories were separate; rerun using a shared directory passed all four. SSD read-ahead and paired prefill, progressive F16/F32 KV growth and restore at 8193 rows, server snapshot roundtrip (18 snapshots, exact restore), speculative MTP, packed/serial prompt and cancellation parity, vision multimodal fixtures, ignore-EOS and stream tool retry also passed.
+- `python3 tests/test_agent_api.py` passed the new upstream remote API fixtures using local mock servers. The upstream agent API header is unchanged, the #1061 shared Metal `dsv41_mma_coord` definition is unique, and the server/agent image trailer bit is disambiguated by the session-title flag while preserving existing disk layouts.
+- Original Edge checkout, its previously modified performance records and ignored model files are verified against the saved inventory. CUDA, Linux runtime, distributed model inference, and real-model DeepSeek numerical regression were not run. The delivery branch requires the unavailable-check approval specified by `tp-patches/AGENTS.md`.
+
+Logs: `/private/tmp/ds4-tp-refresh.rhhPOM/maintain.log`, `maintain-final.log`, `ci.log`, `cpu-build.log`,
+`metal-final.log`, `ci-final.log`, `parity.log`, `parity-ssd-rerun.log`, `agent-api.log`,
+`final-incremental.log` in the same directory.

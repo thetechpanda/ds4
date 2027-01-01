@@ -1,8 +1,8 @@
 diff --git a/Makefile b/Makefile
-index 5119a848ddafe189327c02c55e716fd87c4c1509..c96f080deb4717308d39e6bd2cffe0d720f0322b 100644
+index eabd4ed53db291e0fc1824b53dfa45017937f938..6592230638ffabcd469d0315d47ce7f389c07042 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -25,7 +25,8 @@ DS4_DSPARK_MODEL ?= $(DS4_TEST_MODEL)
+@@ -37,7 +37,8 @@ DS4_DSPARK_MODEL ?= $(DS4_TEST_MODEL)
  DS4_DSPARK_SUPPORT ?= gguf/DeepSeek-V4-Flash-DSpark-support-0731.gguf
  
  ifeq ($(UNAME_S),Darwin)
@@ -12,7 +12,7 @@ index 5119a848ddafe189327c02c55e716fd87c4c1509..c96f080deb4717308d39e6bd2cffe0d7
  CORE_OBJS = ds4.o ds4_image.o ds4_distributed.o ds4_tp.o ds4_ssd.o ds4_metal.o ds4_layer_pack.o ds4_engram.o
  CPU_CORE_OBJS = ds4_cpu.o ds4_image.o ds4_distributed.o ds4_tp.o ds4_ssd.o ds4_layer_pack.o
  else
-@@ -975,10 +976,10 @@ ds4_web.o: ds4_web.c ds4_web.h
+@@ -987,10 +988,10 @@ ds4_web.o: ds4_web.c ds4_web.h
  ds4_kvstore.o: ds4_kvstore.c ds4_kvstore.h ds4.h ds4_ssd.h
  	$(CC) $(CFLAGS) -c -o $@ ds4_kvstore.c
  
@@ -20,16 +20,16 @@ index 5119a848ddafe189327c02c55e716fd87c4c1509..c96f080deb4717308d39e6bd2cffe0d7
 +ds4_test.o: tests/ds4_test.c tests/vocab_fixture.h ds4_server.c ds4.h ds4_image.h ds4_ssd.h ds4_distributed.h ds4_help.h ds4_kvstore.h rax.h ds4_prompt_prefix.h ds4_json.h
  	$(CC) $(CFLAGS) -Wno-unused-function -c -o $@ tests/ds4_test.c
  
--ds4_agent_test.o: tests/ds4_agent_test.c ds4_agent.c ds4.h ds4_ssd.h ds4_distributed.h ds4_tp.h ds4_help.h ds4_prompt_prefix.h ds4_kvstore.h ds4_web.h linenoise.h ds4_json.h
-+ds4_agent_test.o: tests/ds4_agent_test.c tests/vocab_fixture.h ds4_agent.c ds4.h ds4_ssd.h ds4_distributed.h ds4_tp.h ds4_help.h ds4_prompt_prefix.h ds4_kvstore.h ds4_web.h linenoise.h ds4_json.h
- 	$(CC) $(CFLAGS) -Wno-unused-function -c -o $@ tests/ds4_agent_test.c
+-ds4_agent_test.o: tests/ds4_agent_test.c ds4_agent.c ds4.h ds4_image.h ds4_ssd.h ds4_distributed.h ds4_tp.h ds4_help.h ds4_prompt_prefix.h ds4_kvstore.h ds4_web.h linenoise.h ds4_json.h ds4_agent_api.h
++ds4_agent_test.o: tests/ds4_agent_test.c tests/vocab_fixture.h ds4_agent.c ds4.h ds4_image.h ds4_ssd.h ds4_distributed.h ds4_tp.h ds4_help.h ds4_prompt_prefix.h ds4_kvstore.h ds4_web.h linenoise.h ds4_json.h ds4_agent_api.h
+ 	$(CC) $(CFLAGS) $(AGENT_API_FLAGS) -Wno-unused-function -c -o $@ tests/ds4_agent_test.c
  
  tests/cuda_long_context_smoke.o: tests/cuda_long_context_smoke.c ds4_gpu.h
 diff --git a/ds4.c b/ds4.c
-index 7eef9673dd4cee7d0fbaa641abe8963152e98b9c..f20c0c5773b6299684e0f92a83a60cf3cfeecef4 100644
+index 37eb3a0b3a51437fe69bd4fe026fd3def489a306..252f9749f84ab78b7fa9bb896ba143ede272a9d4 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -1196,11 +1196,7 @@ static bool ds4_m5_is_moe(uint32_t il) {
+@@ -1197,11 +1197,7 @@ static bool ds4_m5_is_moe(uint32_t il) {
      return ds4_model_is_mistral5() && il < g_ds4_m5.n_blocks && g_ds4_m5.block[il].ffn == 'E';
  }
  
@@ -42,7 +42,7 @@ index 7eef9673dd4cee7d0fbaa641abe8963152e98b9c..f20c0c5773b6299684e0f92a83a60cf3
  
  /* A query needs sparse selection only after its complete four-token blocks
   * exceed the budget. Share this boundary between query preparation and its
-@@ -1431,6 +1427,11 @@ static ds4_context_memory mistral5_context_memory_estimate(ds4_backend backend,
+@@ -1436,6 +1432,11 @@ static ds4_context_memory mistral5_context_memory_estimate(ds4_backend backend,
  
  static int g_ds4_lock_fd = -1;
  
@@ -54,7 +54,7 @@ index 7eef9673dd4cee7d0fbaa641abe8963152e98b9c..f20c0c5773b6299684e0f92a83a60cf3
  
  /* Preparing the draft history costs prefill time. With streamed experts,
   * a better draft can also save disk reads during generation. */
-@@ -42366,7 +42367,6 @@ typedef struct {
+@@ -42393,7 +42394,6 @@ typedef struct {
      ds4_gpu_tensor *previous_kv[4], *previous_score[4];
      ds4_gpu_tensor *verify_previous_kv[4], *verify_previous_score[4];
      bool verify_prefix;
@@ -62,7 +62,7 @@ index 7eef9673dd4cee7d0fbaa641abe8963152e98b9c..f20c0c5773b6299684e0f92a83a60cf3
      ds4_gpu_tensor *engram_q_norm[2], *engram_k_norm[2];
      ds41_prefill_row batch, *rows_view;
      ds41_prefill_row carry;
-@@ -44817,13 +44817,6 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
+@@ -44847,13 +44847,6 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
  #endif
      g->tp_gate_fused = g->tp_world == 2 && !ds41_tp_gate_expand_off() &&
          !getenv("DS4_METAL_DISABLE_V41_TP_SHARED_OWNER");
@@ -76,7 +76,7 @@ index 7eef9673dd4cee7d0fbaa641abe8963152e98b9c..f20c0c5773b6299684e0f92a83a60cf3
      for (uint32_t il = 0; ok && il < DS4_N_LAYER; il++) {
          const ds4_layer_weights *l = &w->layer[il];
          if (layer_resident)
-@@ -44871,10 +44864,11 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
+@@ -44901,10 +44894,11 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
      g->rope_tab_pos = 0;
      g->tp_gate_fused = false;
      for (uint32_t i = 0; i < 2; i++)
@@ -89,7 +89,7 @@ index 7eef9673dd4cee7d0fbaa641abe8963152e98b9c..f20c0c5773b6299684e0f92a83a60cf3
      if (ok && logits) ok = queued_head ?
          ds4_gpu_tensor_read(g->logits, 0, logits, (uint64_t)DS4_N_VOCAB * sizeof(float)) != 0 :
          ds41_graph_logits(g, m, w, logits);
-@@ -47784,8 +47778,8 @@ static bool special_token_at(const ds4_vocab *vocab, const char *p, int *token,
+@@ -47833,8 +47827,8 @@ static bool special_token_at(const ds4_vocab *vocab, const char *p, int *token,
      /* Match only this vocabulary's control tokens. In particular a code
       * example containing <think> is ordinary text for Tekken. */
      if (ds4_model_is_mistral5()) {
@@ -100,7 +100,7 @@ index 7eef9673dd4cee7d0fbaa641abe8963152e98b9c..f20c0c5773b6299684e0f92a83a60cf3
          size_t n = 1;
          while (n < 32 && p[n] && p[n] != close) n++;
          if (n == 32 || p[n] != close) return false;
-@@ -63033,7 +63027,6 @@ static bool qwen4_graph_moe_impl(ds4_qwen4_gpu_graph *g, const ds4_model *m, con
+@@ -63082,7 +63076,6 @@ static bool qwen4_graph_moe_impl(ds4_qwen4_gpu_graph *g, const ds4_model *m, con
          qwen4_graph_dense_ok(l->ffn_gate_shexp) && qwen4_graph_dense_ok(l->ffn_up_shexp) &&
          qwen4_graph_dense_ok(l->ffn_down_shexp);
  #ifdef DS4_HAS_QWEN4_METAL
@@ -108,7 +108,7 @@ index 7eef9673dd4cee7d0fbaa641abe8963152e98b9c..f20c0c5773b6299684e0f92a83a60cf3
      const bool shared_dense = T > 8u &&
          qwen4_graph_dense_ok(l->ffn_gate_shexp) && qwen4_graph_dense_ok(l->ffn_up_shexp) &&
          qwen4_graph_dense_ok(l->ffn_down_shexp);
-@@ -68057,10 +68050,6 @@ static int qwen4_session_load_payload(ds4_session *s, FILE *fp, const uint32_t *
+@@ -68112,10 +68105,6 @@ static int qwen4_session_load_payload(ds4_session *s, FILE *fp, const uint32_t *
          payload_set_err(err, errlen, "KV checkpoint predictor prefix or pending row is invalid");
          rc = 1;
      }
@@ -119,7 +119,7 @@ index 7eef9673dd4cee7d0fbaa641abe8963152e98b9c..f20c0c5773b6299684e0f92a83a60cf3
      uint8_t *buf = xmalloc(DS4_SESSION_IO_CHUNK);
      if (!rc && tail) rc = payload_read_tensor_span(fp, g->mtp_tail_R, 0,
          (uint64_t)DS4_N_EMBD * DS4_N_HC * sizeof(float), buf, DS4_SESSION_IO_CHUNK, remaining, err, errlen);
-@@ -68114,9 +68103,7 @@ static int qwen4_session_load_payload(ds4_session *s, FILE *fp, const uint32_t *
+@@ -68169,9 +68158,7 @@ static int qwen4_session_load_payload(ds4_session *s, FILE *fp, const uint32_t *
          return 1;
      }
      g->pos = rows;
@@ -130,7 +130,7 @@ index 7eef9673dd4cee7d0fbaa641abe8963152e98b9c..f20c0c5773b6299684e0f92a83a60cf3
      g->mtp_tail_valid = tail != 0;
      g->mtp_tail_pos = rows ? rows - 1u : 0u;
      g->mtp_tail_cached = false;
-@@ -85694,7 +85681,6 @@ bool ds4_session_vision_prefix_matches(
+@@ -85897,7 +85884,6 @@ bool ds4_session_vision_prefix_matches(
          const ds4_vision_span *images,
          size_t                 image_count) {
      if (!s || (image_count != 0 && !images)) return false;
@@ -138,27 +138,11 @@ index 7eef9673dd4cee7d0fbaa641abe8963152e98b9c..f20c0c5773b6299684e0f92a83a60cf3
      if (s->checkpoint_image_count > image_count) return false;
      for (size_t i = 0; i < s->checkpoint_image_count; i++) {
          const ds4_vision_identity *old = &s->checkpoint_images[i];
-diff --git a/ds4_agent.c b/ds4_agent.c
-index fb901c76301ac0b4355d6dcbdf7a10b4f48e88fa..9ccdf32d1734eec613061ba1a25a0e170574d1db 100644
---- a/ds4_agent.c
-+++ b/ds4_agent.c
-@@ -1707,8 +1707,10 @@ static void agent_worker_maybe_append_system_prompt_reminder(agent_worker *w) {
-     agent_publish_system_status(w, "Re-injecting system prompt reminder...");
-     agent_trace(w, "system prompt reminder injected at transcript=%d",
-                 w->transcript.len);
-+    /* Qwen and Mistral 5 take the reminder as plain system content; GLM's
-+     * reminder is control text, tokenized as a rendered chat below. */
-     if (ds4_engine_is_mistral5(w->engine) ||
--        agent_syntax_is_xml_tool_call(agent_tool_syntax_for_engine(w->engine))) {
-+        agent_tool_syntax_for_engine(w->engine) == AGENT_TOOL_SYNTAX_QWEN) {
-         ds4_chat_append_message(w->engine, &w->transcript, "system", reminder);
-     } else {
-         ds4_tokenize_rendered_chat(w->engine, reminder, &w->transcript);
 diff --git a/ds4_image.c b/ds4_image.c
-index 1f639c7ba6d3e25c616e3235971831f419ad8fa2..719c720b66d4c3e589ed065ed018f151e93713c0 100644
+index 1cab6549e13d3b915f8340e26d91a86cd57b4d06..c0d2730351f4005a2d6f2faac40bce296d2348fa 100644
 --- a/ds4_image.c
 +++ b/ds4_image.c
-@@ -462,8 +462,6 @@ static void *ds4_resize_bicubic_rows(void *context) {
+@@ -472,8 +472,6 @@ static void *ds4_resize_bicubic_rows(void *context) {
              }
          }
      }
@@ -168,10 +152,10 @@ index 1f639c7ba6d3e25c616e3235971831f419ad8fa2..719c720b66d4c3e589ed065ed018f151
  static void ds4_resize_rgb_bicubic(
          const uint8_t *src,
 diff --git a/ds4_server.c b/ds4_server.c
-index a6433e7b5df3f985afde45f7923e035e7ffa99a2..ad335c2e113a9bde6462945e9b9dc654b496ef78 100644
+index 120bc9cc8d55bf09e7f393e0df1a0766aaaaf353..bdc0e8754534966a682b119d4d5265fa6786ba3b 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -4602,8 +4602,6 @@ static bool parse_anthropic_request(ds4_engine *e, server *s, const char *body,
+@@ -4617,8 +4617,6 @@ static bool parse_anthropic_request(ds4_engine *e, server *s, const char *body,
          return false;
      }
      kv_cache_restore_tool_memory_for_messages(s, &msgs);
@@ -180,7 +164,7 @@ index a6433e7b5df3f985afde45f7923e035e7ffa99a2..ad335c2e113a9bde6462945e9b9dc654
      const char *active_tool_schemas = r->has_tools ? tool_schemas : NULL;
      r->prompt_preserves_reasoning =
          chat_history_uses_tool_context(&msgs, active_tool_schemas);
-@@ -5619,7 +5617,6 @@ static bool parse_responses_request(ds4_engine *e, server *s, const char *body,
+@@ -5634,7 +5632,6 @@ static bool parse_responses_request(ds4_engine *e, server *s, const char *body,
      tool_memory_attach_to_messages(s, &msgs, &r->tool_replay);
      r->prompt_preserves_reasoning =
          chat_history_uses_tool_context(&msgs, active_tool_schemas);
@@ -188,7 +172,7 @@ index a6433e7b5df3f985afde45f7923e035e7ffa99a2..ad335c2e113a9bde6462945e9b9dc654
      render_request_chat(e, r, &msgs, active_tool_schemas);
      if (!request_tokenize_multimodal_prompt(e, s, r, &msgs, err, errlen)) {
          chat_msgs_free(&msgs);
-@@ -10135,7 +10132,7 @@ typedef struct {
+@@ -10240,7 +10237,7 @@ typedef struct {
  static char *visible_prompt_key(const request *req, const char *text,
                                   visible_image_key *images) {
      memset(images, 0, sizeof(*images));
@@ -197,7 +181,7 @@ index a6433e7b5df3f985afde45f7923e035e7ffa99a2..ad335c2e113a9bde6462945e9b9dc654
          (req->image_count && !req->image_markers)) return NULL;
      char *key = xstrdup(text);
      const char *cursor = text;
-@@ -11671,8 +11668,8 @@ static bool build_live_prompt_suffix(server *s, server_slot *slot,
+@@ -11811,8 +11808,8 @@ static bool build_live_prompt_suffix(server *s, server_slot *slot,
                                        const request *req, const char *suffix,
                                        ds4_tokens *out) {
      const ds4_tokens *live = ds4_session_tokens(slot->session);
@@ -916,10 +900,10 @@ index ca31ba6edbf6d6e7c3e3043c1e5e4571f4baf613..fb298c13c8e4094a35328249a0441141
      const char *argmax_env = getenv("DS4_QWEN4_MTP_GPU_ARGMAX");
      const bool gpu_argmax = want_logits && draft_out && !logits_out &&
 diff --git a/tests/test_server_vision_live_state.py b/tests/test_server_vision_live_state.py
-index bfa5dca7e781cc7156d340d1aa8cde1a5d6e510c..67391588a30cb8a5f2fb00f9aaec0f05f8b7026c 100644
+index 3dd66f92a528287cd4dd7c25ec18c1c8a1f62299..db9762569affa6123b237718e2953530339112c8 100644
 --- a/tests/test_server_vision_live_state.py
 +++ b/tests/test_server_vision_live_state.py
-@@ -25,7 +25,9 @@ Sections:
+@@ -30,7 +30,9 @@ Sections:
              its live frontier cannot be rebuilt the server must answer 409
              instead of generating from a context-free prompt.
  

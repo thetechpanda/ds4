@@ -1,8 +1,8 @@
 diff --git a/ds4_server.c b/ds4_server.c
-index 8e7cfbe9ed833f7d9bea6783e07d2086afc91617..723497f1aa7c5003e0186e7f3779a6685fa583ee 100644
+index 32cb30c6b09497bf2ec3ce5fbbefd2c4f717c0ce..975930ced14c97fdb0563fe84b8a69e8413c436b 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -13802,7 +13802,7 @@ static char *build_qwen_tool_turn_visible_text(const request *r,
+@@ -13996,7 +13996,7 @@ static char *build_qwen_tool_turn_visible_text(const request *r,
                                                 const char *content,
                                                 const tool_calls *calls) {
      if (!r || !calls || calls->len == 0) return NULL;
@@ -11,7 +11,7 @@ index 8e7cfbe9ed833f7d9bea6783e07d2086afc91617..723497f1aa7c5003e0186e7f3779a668
      if (r->api == API_RESPONSES || r->api == API_ANTHROPIC) return NULL;
      if (r->model_syntax != SERVER_MODEL_SYNTAX_QWEN) return NULL;
      if (!r->prompt_text || !r->prompt_text[0]) return NULL;
-@@ -20818,8 +20818,10 @@ static void test_qwen_tool_visible_checkpoint_boundary(void) {
+@@ -21189,8 +21189,10 @@ static void test_qwen_tool_visible_checkpoint_boundary(void) {
              TEST_ASSERT(build_qwen_tool_turn_visible_text(
                  &r, "tool_calls", true, assistant.content, &assistant.calls) == NULL);
              r.image_count = 1;
@@ -24,7 +24,7 @@ index 8e7cfbe9ed833f7d9bea6783e07d2086afc91617..723497f1aa7c5003e0186e7f3779a668
              r.image_count = 0;
              r.api = API_RESPONSES;
              TEST_ASSERT(build_qwen_tool_turn_visible_text(
-@@ -20855,6 +20857,81 @@ static void test_qwen_tool_visible_checkpoint_boundary(void) {
+@@ -21226,6 +21228,81 @@ static void test_qwen_tool_visible_checkpoint_boundary(void) {
      }
  }
  
@@ -106,7 +106,7 @@ index 8e7cfbe9ed833f7d9bea6783e07d2086afc91617..723497f1aa7c5003e0186e7f3779a668
  static void test_render_qwen_tool_round_trip(void) {
      chat_msgs msgs = {0};
      chat_msg user = {0};
-@@ -27592,6 +27669,8 @@ static void ds4_server_unit_tests_run(void) {
+@@ -28055,6 +28132,8 @@ static void ds4_server_unit_tests_run(void) {
      test_render_qwen_chat_prompt_text();
      test_render_qwen_tool_round_trip();
      test_qwen_tool_visible_checkpoint_boundary();

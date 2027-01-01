@@ -1,5 +1,5 @@
 diff --git a/metal/moe.metal b/metal/moe.metal
-index e36092ec..8fd569b6 100644
+index e36092ec4ba32ec5d4a7e9dbec96b517eac08599..8fd569b6def186d6640ab6468a2a6454f5d45f77 100644
 --- a/metal/moe.metal
 +++ b/metal/moe.metal
 @@ -3359,12 +3359,36 @@ void mmv_fn(
@@ -350,7 +350,7 @@ index e36092ec..8fd569b6 100644
          constant ds4_metal_args_mul_mv_id & args,
          device const char * src00,
 diff --git a/speed-bench/README.md b/speed-bench/README.md
-index 53c8342e..926293e4 100644
+index 53c8342e719136e64434978a875f0fb89328892a..926293e4b04b7a94d93daeef362b55ea7f5cbfd9 100644
 --- a/speed-bench/README.md
 +++ b/speed-bench/README.md
 @@ -44,6 +44,107 @@ row is bit-identical and, with `--include-selection`, both variants select the
@@ -463,7 +463,7 @@ index 53c8342e..926293e4 100644
  
 diff --git a/tests/test_metal_q2_decode_exact.c b/tests/test_metal_q2_decode_exact.c
 new file mode 100644
-index 00000000..e0660153
+index 0000000000000000000000000000000000000000..e06601537843843fade99d80900444cb17f0128d
 --- /dev/null
 +++ b/tests/test_metal_q2_decode_exact.c
 @@ -0,0 +1,362 @@

@@ -1,5 +1,5 @@
 diff --git a/ds4_server.c b/ds4_server.c
-index 3761e18a..ad4400c8 100644
+index 4f6cc2efbce179fadc5e96010acdd4a29bb73be9..90e8b766a4fa50fa32880136e145c0e31db27156 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
 @@ -644,6 +644,7 @@ typedef struct {
@@ -689,7 +689,7 @@ index 3761e18a..ad4400c8 100644
          buf_printf(&in, "[%s,%s,%s]", user_list_anthropic,
                     pending_anthropic, result_anthropic);
          prepare_qwen_anthropic_turn(&replay, in.ptr, "You are terse.", tools_a);
-@@ -22958,6 +22890,42 @@ static void test_mistral5_chat_tool_visible_checkpoint(void) {
+@@ -22974,6 +22906,42 @@ static void test_mistral5_chat_tool_visible_checkpoint(void) {
      pthread_mutex_destroy(&s.tool_mu);
  }
  
@@ -732,7 +732,7 @@ index 3761e18a..ad4400c8 100644
  static void test_render_qwen_chat_prompt_text(void) {
      chat_msgs msgs = {0};
      chat_msg sys = {0};
-@@ -24854,20 +24822,13 @@ static void test_anthropic_live_tail_renders_tool_results_only(void) {
+@@ -24870,20 +24838,13 @@ static void test_anthropic_live_tail_renders_tool_results_only(void) {
      chat_msg_add_tool_call_id(&user, "toolu_live");
      chat_msgs_push(&msgs, user);
  
@@ -755,7 +755,7 @@ index 3761e18a..ad4400c8 100644
      TEST_ASSERT(r.tool_parent_key != NULL);
      TEST_ASSERT(strstr(r.tool_parent_key, "You are terse.") != NULL);
      TEST_ASSERT(r.full_input_key != NULL);
-@@ -30434,6 +30395,7 @@ static void ds4_server_unit_tests_run(void) {
+@@ -30450,6 +30411,7 @@ static void ds4_server_unit_tests_run(void) {
      test_mistral5_committed_end_token();
      test_mistral5_chat_tool_visible_checkpoint();
      test_render_qwen_chat_prompt_text();

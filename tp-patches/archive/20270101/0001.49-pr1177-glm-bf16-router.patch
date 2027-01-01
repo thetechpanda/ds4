@@ -1,0 +1,85 @@
+diff --git a/ds4.c b/ds4.c
+index cf631f32fb04d2cf07bc87015fa93dec414af38b..b2b5b93a20ffd6030588e70294e78b9e03c6c435 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -55620,14 +55620,17 @@ static bool glm_graph_encode_ffn_batch(
+     (void)up_in;
+     (void)down_in;
+ 
+-    ok = ds4_gpu_matmul_f32_tensor(g->batch_router_logits,
+-                                   model->map,
+-                                   model->size,
+-                                   l->ffn_gate_inp->abs_offset,
+-                                   DS4_N_EMBD,
+-                                   DS4_N_EXPERT,
+-                                   g->batch_ffn_norm,
+-                                   n_tokens) != 0;
++    ok = false;
++    if (!ok) {
++        ok = ds4_gpu_matmul_f32_tensor(g->batch_router_logits,
++                                       model->map,
++                                       model->size,
++                                       l->ffn_gate_inp->abs_offset,
++                                       DS4_N_EMBD,
++                                       DS4_N_EXPERT,
++                                       g->batch_ffn_norm,
++                                       n_tokens) != 0;
++    }
+     if (!ok) {
+         fprintf(stderr,
+                 "ds4: GLM sparse FFN router projection failed at layer %u "
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index d121504ff59de133d5a63b61100e7c5bcd7be707..e9ce7ed1367b35ab53991d3a4174ffec13d2c1e3 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -3455,6 +3455,26 @@ int ds4_gpu_glm53_matmul_bf16(
+         const ds4_gpu_tensor *x,
+         uint32_t              n_rows);
+ 
++/* GLM-5.3-Flash prefill router on the tuned BF16 tensor-unit matmul.
++ * prepare() converts one layer's F32 router matrix into a resident BF16 slab
++ * (idempotent per slot); the matmul only runs once the slot is prepared.
++ * Both return 0 when DS4_METAL_DISABLE_GLM53_PREFILL_ROUTER_TENSOR is set,
++ * letting callers fall back to the generic F32 matmul. */
++int ds4_gpu_glm53_router_weights_bf16_prepare(
++        uint32_t        slot,
++        const void     *model_map,
++        uint64_t        model_size,
++        uint64_t        weight_offset,
++        uint64_t        elems);
++
++int ds4_gpu_glm53_router_matmul_bf16_prepared(
++        ds4_gpu_tensor       *out,
++        uint32_t              slot,
++        uint32_t              in_dim,
++        uint32_t              out_dim,
++        const ds4_gpu_tensor *x,
++        uint32_t              n_rows);
++
+ int ds4_gpu_glm53_matmul_bf16_qkv(
+         ds4_gpu_tensor       *out_q,
+         ds4_gpu_tensor       *out_k,
+diff --git a/metal/glm53_bf16.metal b/metal/glm53_bf16.metal
+index adae7d35d2d035629bec10c91268d52d5ea67184..5448a7940eb6a22314619dd6685ee3389c005707 100644
+--- a/metal/glm53_bf16.metal
++++ b/metal/glm53_bf16.metal
+@@ -143,3 +143,19 @@ kernel glm53_mul_mm_bf16_t kernel_mul_mm<
+         float, float2x4, simdgroup_float8x8,
+         glm53_bf16_block16, 1, glm53_dequantize_bf16,
+         float, float4x4, float, float2x4>;
++
++// One-time F32 -> BF16 conversion of a GLM-5.3-Flash layer's router
++// projection so the prefill router can run on the tuned BF16 tensor-unit
++// matmul.  Round-to-nearest even on the discarded low half; router weights
++// are finite.
++kernel void kernel_glm53_cvt_f32_bf16(
++        device const float  *src,
++        device ushort       *dst,
++        constant uint       &count,
++        uint gid [[thread_position_in_grid]],
++        uint tit [[threads_per_grid]]) {
++    for (uint i = gid; i < count; i += tit) {
++        const uint u = as_type<uint>(src[i]);
++        dst[i] = (ushort)((u + 0x7fffu + ((u >> 16) & 1u)) >> 16);
++    }
++}

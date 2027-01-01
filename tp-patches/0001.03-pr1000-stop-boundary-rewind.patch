@@ -1,8 +1,8 @@
 diff --git a/ds4.c b/ds4.c
-index 8c65994c1e7e5859b82e5e4865c2ed5d22159304..fe8f285a17f57a283962218a7acf21658ec041c2 100644
+index 64557c8b2b45f9cce580cffddde269d63166d8d3..e8b1bba0bedf26e6bb7c507fd9a73c8480e50488 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -86087,6 +86087,15 @@ bool ds4_session_vision_prefix_matches(
+@@ -86290,6 +86290,15 @@ bool ds4_session_vision_prefix_matches(
          size_t                 image_count) {
      if (!s || (image_count != 0 && !images)) return false;
      if (s->checkpoint_image_count > image_count) return false;
@@ -18,7 +18,7 @@ index 8c65994c1e7e5859b82e5e4865c2ed5d22159304..fe8f285a17f57a283962218a7acf2165
      for (size_t i = 0; i < s->checkpoint_image_count; i++) {
          const ds4_vision_identity *old = &s->checkpoint_images[i];
          const ds4_vision_span *current = &images[i];
-@@ -86130,8 +86139,13 @@ bool ds4_session_vision_fingerprint_prefix_matches(
+@@ -86333,8 +86342,13 @@ bool ds4_session_vision_fingerprint_prefix_matches(
  
  bool ds4_session_rebase_vision_state(const ds4_session *s,
                                       ds4_vision_span *images, size_t image_count) {
@@ -34,10 +34,10 @@ index 8c65994c1e7e5859b82e5e4865c2ed5d22159304..fe8f285a17f57a283962218a7acf2165
          if (images[i].embedding.token_count != s->checkpoint_images[i].token_count ||
              memcmp(images[i].embedding.fingerprint, s->checkpoint_images[i].fingerprint,
 diff --git a/ds4_server.c b/ds4_server.c
-index ca87c32284fa8090abc3fb23d6cfe07036c8c26a..677ae668c3684924db15977b2c53eb75ea37646d 100644
+index a76f692d3b0fe1f1f407bd5c6e79c6476c48b442..53800fe7d6e5fc290c54c8f159deea95c7a896a1 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -14721,7 +14721,35 @@ decode_again:
+@@ -14920,7 +14920,35 @@ decode_again:
                              kept, ntok - kept, resample, (now_sec() - rewind_t0) * 1000.0);
              }
          }
@@ -75,10 +75,10 @@ index ca87c32284fa8090abc3fb23d6cfe07036c8c26a..677ae668c3684924db15977b2c53eb75
      /* A visible Mistral checkpoint includes </s>. Ordinary sampling stops
       * before evaluating EOS, while a speculative block may already own it. */
 diff --git a/tests/test_session_state.c b/tests/test_session_state.c
-index 1454f1e7466520280a43a9d3ed2703f9f1179171..6a4d717b223be5193fbd83d33e33efca667699e3 100644
+index 1843a6bcec65b0d3c880223741609ce0ac016c0b..14ab4ae42d531ebcc0b8989fe6893e20e4eb4489 100644
 --- a/tests/test_session_state.c
 +++ b/tests/test_session_state.c
-@@ -1409,6 +1409,50 @@ static void test_qwen4_sampling(void) {
+@@ -1550,6 +1550,50 @@ static void test_qwen4_sampling(void) {
      g_ds4_shape = saved;
  }
  
@@ -127,13 +127,13 @@ index 1454f1e7466520280a43a9d3ed2703f9f1179171..6a4d717b223be5193fbd83d33e33efca
 +}
 +
  int main(void) {
+     test_mistral5_sampling();
      test_m5_mixer_aux_layout();
-     test_qwen4_sampling();
-@@ -1417,6 +1461,7 @@ int main(void) {
+@@ -1559,6 +1603,7 @@ int main(void) {
      test_mistral5_area_patches();
      test_vision_prefix();
      test_vision_fingerprint_prefix();
 +    test_text_only_continuation_after_rewind();
      test_rewind();
-     test_session_memory();
-     test_payload_tokens();
+     test_m5_mtp_rewind();
+ #ifdef DS4_HAS_MISTRAL5_GPU

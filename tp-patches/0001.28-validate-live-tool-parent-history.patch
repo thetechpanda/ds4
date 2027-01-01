@@ -1,5 +1,5 @@
 diff --git a/ds4_server.c b/ds4_server.c
-index 2dfaa0ea..bcf5e2e0 100644
+index 104ebcb04a04c58e8b819ae3964d20324125ab26..9b1ca0f4909b50a39fa01d82017ec0bf6485205c 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
 @@ -605,6 +605,16 @@ typedef struct {
@@ -941,7 +941,7 @@ index 2dfaa0ea..bcf5e2e0 100644
  }
  
  /* Vision tiers: image appends must reuse, pixel mismatches must not, and
-@@ -21944,9 +22633,16 @@ static void test_anthropic_live_tail_renders_tool_results_only(void) {
+@@ -21960,9 +22649,16 @@ static void test_anthropic_live_tail_renders_tool_results_only(void) {
      system.content = xstrdup("You are terse.");
      chat_msgs_push(&msgs, system);
  
@@ -959,7 +959,7 @@ index 2dfaa0ea..bcf5e2e0 100644
      TEST_ASSERT(r.anthropic_live_suffix_text != NULL);
      TEST_ASSERT(!strncmp(r.anthropic_live_suffix_text,
                           "<｜end▁of▁sentence｜><｜User｜><tool_result>",
-@@ -22124,9 +22820,17 @@ static void test_responses_live_tail_renders_tool_outputs_only(void) {
+@@ -22140,9 +22836,17 @@ static void test_responses_live_tail_renders_tool_outputs_only(void) {
      tool.content = xstrdup("/tmp");
      chat_msgs_push(&msgs, tool);
  
@@ -978,7 +978,7 @@ index 2dfaa0ea..bcf5e2e0 100644
      TEST_ASSERT(r.responses_live_suffix_text != NULL);
      TEST_ASSERT(!strncmp(r.responses_live_suffix_text,
                           "<｜end▁of▁sentence｜><｜User｜><tool_result>",
-@@ -26245,11 +26949,70 @@ static void test_visible_image_key(void) {
+@@ -26261,11 +26965,70 @@ static void test_visible_image_key(void) {
      free(a);
      TEST_ASSERT(visible_prompt_key(&req, "marker missing", &next) == NULL);
  
@@ -1049,7 +1049,7 @@ index 2dfaa0ea..bcf5e2e0 100644
  }
  
  static void test_anthropic_tool_image_output(void) {
-@@ -26531,8 +27294,8 @@ static void test_deepseek41_live_result_order(void) {
+@@ -26547,8 +27310,8 @@ static void test_deepseek41_live_result_order(void) {
              "{\"role\":\"tool\",\"tool_call_id\":\"a\",\"content\":\"FIRST\"}]";
          chat_msgs msgs = {0};
          TEST_ASSERT(anthropic ? parse_anthropic_messages(&json, &msgs) : parse_messages(&json, &msgs));

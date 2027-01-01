@@ -10,10 +10,10 @@ index ad987ac003a5c81031ee7334d0b51a3b3cd8c31f..7387638d882b9f5905a3206431d8d033
 +/tests/test_qwen4_prompt_checkpoint
 +/tests/test_q8_row_batch
 diff --git a/Makefile b/Makefile
-index 5310bc58b1c38b7fae0950e70e330c14bf22df82..c655aec35ed27cf28cefe31b9c8efa7b4d615774 100644
+index 37b1c0fc6614405ebe213a34f2ca4c70dfdc83f9..74c384ac3f5759c205cea143ab3747d6f026f5ae 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -1576,6 +1576,32 @@ test-frontends: ds4_test ds4_agent_test test-web-recovery
+@@ -1588,6 +1588,32 @@ test-frontends: ds4_test ds4_agent_test test-web-recovery
  	./ds4_test --server
  	./ds4_agent_test
  
@@ -46,7 +46,7 @@ index 5310bc58b1c38b7fae0950e70e330c14bf22df82..c655aec35ed27cf28cefe31b9c8efa7b
  .PHONY: test-web-recovery
  test-web-recovery: tests/test_web_recovery
  	python3 tests/test_web_recovery.py ./tests/test_web_recovery
-@@ -1585,7 +1611,7 @@ tests/test_web_recovery: tests/test_web_recovery.c ds4_web.c ds4_web.h
+@@ -1597,7 +1623,7 @@ tests/test_web_recovery: tests/test_web_recovery.c ds4_web.c ds4_web.h
  
  test: ds4_test ds4_agent_test ds4-eval q4k-dot-test mxfp4-dot-test test-session-state test-linux-memory test-engram test-web-recovery \
  	tests/test_layer_pack tests/test_engine_mgpu_placement tests/test_gpu_args \
@@ -55,7 +55,7 @@ index 5310bc58b1c38b7fae0950e70e330c14bf22df82..c655aec35ed27cf28cefe31b9c8efa7b
  	./ds4-eval --validate-cases
  	./ds4-eval --self-test-extractors
  	./ds4_agent_test
-@@ -1665,6 +1691,8 @@ ds4_cpu_test_hooks.o ds4_cuda_test_hooks.o tests/test_session_state.o \
+@@ -1677,6 +1703,8 @@ ds4_cpu_test_hooks.o ds4_cuda_test_hooks.o tests/test_session_state.o \
  tests/test_session_state_gpu.o tests/test_tokenizer.o: ds4_tool_text.h
  
  clean:
@@ -65,7 +65,7 @@ index 5310bc58b1c38b7fae0950e70e330c14bf22df82..c655aec35ed27cf28cefe31b9c8efa7b
  	rm -f tests/test_metal_q2_decode_exact
  	rm -f tests/test_metal_q8_decode_shape
 diff --git a/ds4_kvstore.c b/ds4_kvstore.c
-index 478bc85c7615c89e8afbfcf4a7bc8b67cc843778..06efa3e7ff9f152cf1d806babb2682d72f2d74b7 100644
+index 82a0d39341472137c2299bdbe5c0b548f1b7caa9..ecb403233d876e9506f2bd239488616935057488 100644
 --- a/ds4_kvstore.c
 +++ b/ds4_kvstore.c
 @@ -183,6 +183,7 @@ uint8_t ds4_kvstore_reason_code(const char *reason) {
@@ -94,7 +94,7 @@ index 478bc85c7615c89e8afbfcf4a7bc8b67cc843778..06efa3e7ff9f152cf1d806babb2682d7
      (void)live;
      double effective_hits = (double)e->hits;
      uint64_t used_at = e->last_used ? e->last_used : e->created_at;
-@@ -1004,6 +1007,101 @@ static void kv_cache_rewrite_trailer(ds4_kvstore *kc, const char *path,
+@@ -1020,6 +1023,101 @@ static void kv_cache_rewrite_trailer(ds4_kvstore *kc, const char *path,
      (void)ok;
  }
  
@@ -196,7 +196,7 @@ index 478bc85c7615c89e8afbfcf4a7bc8b67cc843778..06efa3e7ff9f152cf1d806babb2682d7
  bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
                                          ds4_engine *engine,
                                          ds4_session *session,
-@@ -1079,9 +1177,33 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
+@@ -1095,9 +1193,33 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
      char *path = ds4_kvstore_path_for_sha(kc, sha);
      const uint8_t reason_code = ds4_kvstore_reason_code(reason);
  
@@ -231,7 +231,7 @@ index 478bc85c7615c89e8afbfcf4a7bc8b67cc843778..06efa3e7ff9f152cf1d806babb2682d7
          kv_cache_rewrite_trailer(kc, path, text, hooks);
          free(text);
          free(path);
-@@ -1089,6 +1211,21 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
+@@ -1105,6 +1227,21 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
          return true;
      }
  
@@ -253,7 +253,7 @@ index 478bc85c7615c89e8afbfcf4a7bc8b67cc843778..06efa3e7ff9f152cf1d806babb2682d7
      ds4_session_payload_file staged = {0};
      if (ds4_session_stage_payload(session, &staged,
                                    save_err, sizeof(save_err)) != 0) {
-@@ -1135,7 +1272,23 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
+@@ -1151,7 +1288,23 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
          .reject_different_quant = kc->reject_different_quant,
          .protect_text = protect_text,
      };
@@ -278,7 +278,7 @@ index 478bc85c7615c89e8afbfcf4a7bc8b67cc843778..06efa3e7ff9f152cf1d806babb2682d7
  
      kv_buf tmpb = {0};
      kv_buf_printf(&tmpb, "%s.tmp.%ld", path, (long)getpid());
-@@ -1185,23 +1338,27 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
+@@ -1201,23 +1354,27 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
          if (!saved_errno && !save_err[0]) saved_errno = errno;
          ok = false;
      }
@@ -323,10 +323,10 @@ index 478bc85c7615c89e8afbfcf4a7bc8b67cc843778..06efa3e7ff9f152cf1d806babb2682d7
      const double save_ms = (kv_now_sec() - save_t0) * 1000.0;
      if (!ok) {
 diff --git a/ds4_kvstore.h b/ds4_kvstore.h
-index 2f8973c1c12972fe193a9f2d6360d3c9d4b98b8f..a4b40077fa44b5ac06c5b13d6fc209b51808ce05 100644
+index 5f3294a89cc6649fe092f49611723cbceaccc958..858e9fade24208c9cb15caef8c1d5b10c4d0be24 100644
 --- a/ds4_kvstore.h
 +++ b/ds4_kvstore.h
-@@ -25,6 +25,7 @@ typedef enum {
+@@ -26,6 +26,7 @@ typedef enum {
      DS4_KVSTORE_REASON_SHUTDOWN  = 4,
      DS4_KVSTORE_REASON_AGENT_SYSTEM  = 5,
      DS4_KVSTORE_REASON_AGENT_SESSION = 6,
@@ -335,10 +335,10 @@ index 2f8973c1c12972fe193a9f2d6360d3c9d4b98b8f..a4b40077fa44b5ac06c5b13d6fc209b5
  
  typedef enum {
 diff --git a/ds4_server.c b/ds4_server.c
-index 30f79762c2d01bfe7fe41957c017f75820be7a3a..6d3babea456afe0e424bea832ab7f22865f1a10d 100644
+index c90455e9af9b6a08c540094aceb7ce4c589a166f..104ebcb04a04c58e8b819ae3964d20324125ab26 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -10461,6 +10461,7 @@ struct server {
+@@ -10588,6 +10588,7 @@ struct server {
      bool model_busy;
      bool qwen4_batch_mtp;
      bool mistral5_batch_mtp;
@@ -346,7 +346,7 @@ index 30f79762c2d01bfe7fe41957c017f75820be7a3a..6d3babea456afe0e424bea832ab7f228
      bool model_stopping;
      /* A bounded prefill quantum must hand the next model turn to an already
       * active generator. Without an explicit handoff, the prefill worker can
-@@ -11609,9 +11610,36 @@ static bool kv_cache_store_live_prefix(server *s, server_slot *slot,
+@@ -11749,9 +11750,36 @@ static bool kv_cache_store_live_prefix(server *s, server_slot *slot,
                                         const ds4_tokens *tokens,
                                         int store_len, const char *reason) {
      return kv_cache_store_live_prefix_text(s, slot, tokens, store_len, reason,
@@ -386,7 +386,7 @@ index 30f79762c2d01bfe7fe41957c017f75820be7a3a..6d3babea456afe0e424bea832ab7f228
  static void kv_cache_store_current(server *s, server_slot *slot,
                                     const char *reason,
                                     const char *protect_text) {
-@@ -14563,6 +14591,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+@@ -14761,6 +14789,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
      ds4_session_set_progress(slot->session, server_progress_cb, &progress);
      ds4_session_set_display_progress(slot->session, server_progress_cb, &progress);
  
@@ -394,7 +394,7 @@ index 30f79762c2d01bfe7fe41957c017f75820be7a3a..6d3babea456afe0e424bea832ab7f228
      int cold_store_len = 0;
      if (!multimodal && cached == 0 &&
          s->kv.enabled &&
-@@ -14614,6 +14643,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+@@ -14812,6 +14841,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
          }
          if (kv_cache_store_live_prefix(s, slot, prompt_for_sync,
                                         cold_store_len, "cold")) {
@@ -402,7 +402,7 @@ index 30f79762c2d01bfe7fe41957c017f75820be7a3a..6d3babea456afe0e424bea832ab7f228
              kv_cache_slot_note_store(slot, cold_store_len);
              suppressed_continued_last = -1;
          } else {
-@@ -14709,6 +14739,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+@@ -14907,6 +14937,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
      if (cold_store_len == prompt_for_sync->len) {
          if (!multimodal && kv_cache_store_live_prefix(s, slot, prompt_for_sync,
                                         cold_store_len, "cold")) {
@@ -410,7 +410,7 @@ index 30f79762c2d01bfe7fe41957c017f75820be7a3a..6d3babea456afe0e424bea832ab7f228
              kv_cache_slot_note_store(slot, cold_store_len);
              suppressed_continued_last = -1;
          } else {
-@@ -14716,6 +14747,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+@@ -14914,6 +14945,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
                                               cold_store_len);
          }
      }
@@ -418,7 +418,7 @@ index 30f79762c2d01bfe7fe41957c017f75820be7a3a..6d3babea456afe0e424bea832ab7f228
      char id[96];
      responses_random_id(id, sizeof(id),
                          j->req.kind == REQ_CHAT ? "chatcmpl-" : "cmpl-");
-@@ -16952,6 +16984,7 @@ int main(int argc, char **argv) {
+@@ -17173,6 +17205,7 @@ int main(int argc, char **argv) {
      s.ctx_size = cfg.ctx_size;
      s.slot_count = slot_count;
      s.batched_mode = cfg.batched_sessions > 0;

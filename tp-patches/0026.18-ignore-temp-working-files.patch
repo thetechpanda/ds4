@@ -1,0 +1,14 @@
+diff --git a/.gitignore b/.gitignore
+index 6a69018c4ebf20c297f38730fd12f7daa336c1bf..825aa03bbed6a4bb3e36b56283456bb6864f74e7 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -154,6 +154,9 @@ __pycache__/
+ /tests/test_kvstore_near_tail
+ /tests/test_qwen4_prompt_checkpoint
+ /tests/test_q8_row_batch
++init.d*
++PR-TEST-RESULTS.txt
++PR-VALIDATION-JOURNAL.md
+ 
+ # disable commit internal tools
+ minispec/

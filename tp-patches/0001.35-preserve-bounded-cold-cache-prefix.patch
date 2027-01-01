@@ -1,8 +1,8 @@
 diff --git a/ds4_help.c b/ds4_help.c
-index 7e7579b84a96eba292a283e1de66c4e6eb85e5bb..f9a7263f925150c595b89b527954bbcff8d629b8 100644
+index 7c11f499c66b6d718ba6435c12b3f3224c6eefa4..01f6e8ff48de59df51105f868cbfba2a73da9659 100644
 --- a/ds4_help.c
 +++ b/ds4_help.c
-@@ -379,7 +379,7 @@ static void print_kv_cache(FILE *fp, const help_colors *c) {
+@@ -391,7 +391,7 @@ static void print_kv_cache(FILE *fp, const help_colors *c) {
      opt(fp, c, "--kv-disk-dir DIR", "Enable disk KV checkpoints in DIR.");
      opt(fp, c, "--kv-disk-space-mb N", "Disk budget. Default when enabled: 4096");
      opt(fp, c, "--kv-cache-min-tokens N", "Do not save/load checkpoints shorter than N. Default: 512");
@@ -12,10 +12,10 @@ index 7e7579b84a96eba292a283e1de66c4e6eb85e5bb..f9a7263f925150c595b89b527954bbcf
      opt(fp, c, "--kv-cache-boundary-trim-tokens N", "Trim tail tokens for cold boundary saves. Default: 32");
      opt(fp, c, "--kv-cache-boundary-align-tokens N", "Align cold boundary saves to this multiple. Default: 2048");
 diff --git a/ds4_server.c b/ds4_server.c
-index b5bc2b597b80407d6e6738873c18e4486955b32c..e2165b0ed9fbb278d4e3ad286d5888f12ea8fd27 100644
+index 8f825afe78afc83cee18984369675d6c641727e4..9dc9e135528f96e83c21bd9ca0b90c9c50c5394c 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -11836,6 +11836,24 @@ static int kv_cache_chat_anchor_pos(const kv_disk_cache *kc,
+@@ -11976,6 +11976,24 @@ static int kv_cache_chat_anchor_pos(const kv_disk_cache *kc,
      return ds4_kvstore_chat_anchor_pos(kc, prompt, user_token_id, assistant_token_id);
  }
  
@@ -40,7 +40,7 @@ index b5bc2b597b80407d6e6738873c18e4486955b32c..e2165b0ed9fbb278d4e3ad286d5888f1
  
  static int kv_cache_continued_store_target(const kv_disk_cache *kc, int live_tokens) {
      return ds4_kvstore_continued_store_target(kc, live_tokens);
-@@ -14973,17 +14991,10 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+@@ -15171,17 +15189,10 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
  
      bool cold_saved = false;
      int cold_store_len = 0;

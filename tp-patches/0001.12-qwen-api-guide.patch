@@ -1,8 +1,8 @@
 diff --git a/docs/QWEN38_FLASH_NEXT.md b/docs/QWEN38_FLASH_NEXT.md
-index fd3d92070694700382fe324214c677d7a5ab4183..8ed6827f1a05d2e090d7055ddfde1194aee36228 100644
+index 9979a93b2546c133e9b1e1b81bb7807ec558db02..3143ce31cd8212c474616b511a19a804f1a62b1d 100644
 --- a/docs/QWEN38_FLASH_NEXT.md
 +++ b/docs/QWEN38_FLASH_NEXT.md
-@@ -236,6 +236,80 @@ about 7% more decode throughput after widening the decode gates, with matching
+@@ -235,6 +235,80 @@ about 7% more decode throughput after widening the decode gates, with matching
  outputs; it did not validate M2/M3, other M4 variants, or SSD performance.
  See the [M4 Max test report](https://github.com/antirez/ds4/pull/1056#issuecomment-5922543210).
  Device eligibility therefore does not imply a measured speedup on every chip.

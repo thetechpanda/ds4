@@ -1,8 +1,8 @@
 diff --git a/ds4_server.c b/ds4_server.c
-index 677ae668c3684924db15977b2c53eb75ea37646d..b183787a0da7bf0336e912745d76dc467c7a8b81 100644
+index 53800fe7d6e5fc290c54c8f159deea95c7a896a1..2af182340fd9f3dcccabe8046e0c3c5cf3dcad32 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -10155,6 +10155,8 @@ static void server_log(ds4_log_type type, const char *fmt, ...) {
+@@ -10260,6 +10260,8 @@ static void server_log(ds4_log_type type, const char *fmt, ...) {
  
  typedef struct job job;
  typedef struct server_slot server_slot;
@@ -11,7 +11,7 @@ index 677ae668c3684924db15977b2c53eb75ea37646d..b183787a0da7bf0336e912745d76dc46
  
  typedef ds4_kvstore_entry kv_entry;
  typedef ds4_kvstore_options kv_cache_options;
-@@ -10436,6 +10438,11 @@ struct server {
+@@ -10563,6 +10565,11 @@ struct server {
      bool qwen4_batch_mtp;
      bool mistral5_batch_mtp;
      bool model_stopping;
@@ -23,7 +23,7 @@ index 677ae668c3684924db15977b2c53eb75ea37646d..b183787a0da7bf0336e912745d76dc46
      int decode_pending;
      int active_generations;
      int mixed_prefill_quantum;
-@@ -11617,6 +11624,20 @@ static void kv_cache_store_current(server *s, server_slot *slot,
+@@ -11757,6 +11764,20 @@ static void kv_cache_store_current(server *s, server_slot *slot,
      }
  }
  
@@ -44,7 +44,7 @@ index 677ae668c3684924db15977b2c53eb75ea37646d..b183787a0da7bf0336e912745d76dc46
  #ifdef DS4_SERVER_TEST
  static int kv_cache_suppress_continued_store(kv_disk_cache *kc, int tokens) {
      return ds4_kvstore_suppress_continued_store(kc, tokens);
-@@ -11711,7 +11732,7 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
+@@ -11851,7 +11872,7 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
      if (loaded_ext_flags_out) *loaded_ext_flags_out = 0;
      ds4_kvstore_load_result lr = {0};
      ds4_kvstore_trailer_hooks hooks = kv_cache_tool_map_hooks(s, NULL);
@@ -53,7 +53,7 @@ index 677ae668c3684924db15977b2c53eb75ea37646d..b183787a0da7bf0336e912745d76dc46
      /* Disk payloads intentionally carry no image identity. If this slot held
       * vision state, discard it before restoring a text-only checkpoint so the
       * next sync does not reject the fresh payload as a stale image match. */
-@@ -11723,7 +11744,7 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
+@@ -11863,7 +11884,7 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
                                             prompt_text, effective_prompt, &lr,
                                             &hooks, responses_protocol);
      pthread_mutex_unlock(&s->kv_mu);
@@ -62,7 +62,7 @@ index 677ae668c3684924db15977b2c53eb75ea37646d..b183787a0da7bf0336e912745d76dc46
      if (loaded > 0) {
          if (loaded_path_out && lr.path) *loaded_path_out = xstrdup(lr.path);
          if (loaded_ext_flags_out) *loaded_ext_flags_out = lr.ext_flags;
-@@ -12685,7 +12706,7 @@ static bool server_prefill_enter(server *s, server_slot *slot) {
+@@ -12825,7 +12846,7 @@ static bool server_prefill_enter(server *s, server_slot *slot) {
      slot->prefill_waiting = true;
      pthread_cond_broadcast(&s->model_cv);
      while (!g_stop_requested && !slot_job_cancelled(slot) &&
@@ -71,7 +71,7 @@ index 677ae668c3684924db15977b2c53eb75ea37646d..b183787a0da7bf0336e912745d76dc46
              server_next_prefill_slot_locked(s) != slot->id)) {
          pthread_cond_wait(&s->model_cv, &s->model_mu);
      }
-@@ -12709,7 +12730,20 @@ static void server_prefill_leave(server *s) {
+@@ -12849,7 +12870,20 @@ static void server_prefill_leave(server *s) {
      if (!s->batched_mode) return;
      pthread_mutex_lock(&s->model_mu);
      s->model_busy = false;
@@ -92,7 +92,7 @@ index 677ae668c3684924db15977b2c53eb75ea37646d..b183787a0da7bf0336e912745d76dc46
      pthread_mutex_unlock(&s->model_mu);
  }
  
-@@ -12746,10 +12780,8 @@ static int server_session_sync(server *s, server_slot *slot,
+@@ -12886,10 +12920,8 @@ static int server_session_sync(server *s, server_slot *slot,
          return rc;
      }
  
@@ -103,7 +103,7 @@ index 677ae668c3684924db15977b2c53eb75ea37646d..b183787a0da7bf0336e912745d76dc46
      int done = common == live && prompt->len >= live ? live : 0;
      bool called = false;
  
-@@ -13501,6 +13533,11 @@ static void server_generation_enter(server *s) {
+@@ -13695,6 +13727,11 @@ static void server_generation_enter(server *s) {
      if (!s || !s->batched_mode) return;
      pthread_mutex_lock(&s->model_mu);
      s->active_generations++;
@@ -115,7 +115,7 @@ index 677ae668c3684924db15977b2c53eb75ea37646d..b183787a0da7bf0336e912745d76dc46
      pthread_cond_broadcast(&s->model_cv);
      pthread_mutex_unlock(&s->model_mu);
  }
-@@ -13509,6 +13546,7 @@ static void server_generation_leave(server *s) {
+@@ -13703,6 +13740,7 @@ static void server_generation_leave(server *s) {
      if (!s || !s->batched_mode) return;
      pthread_mutex_lock(&s->model_mu);
      if (s->active_generations > 0) s->active_generations--;
@@ -123,7 +123,7 @@ index 677ae668c3684924db15977b2c53eb75ea37646d..b183787a0da7bf0336e912745d76dc46
      pthread_cond_broadcast(&s->model_cv);
      pthread_mutex_unlock(&s->model_mu);
  }
-@@ -13777,6 +13815,7 @@ static void *decode_worker_main(void *arg) {
+@@ -13971,6 +14009,7 @@ static void *decode_worker_main(void *arg) {
  
          pthread_mutex_lock(&s->model_mu);
          s->model_busy = false;
@@ -131,7 +131,7 @@ index 677ae668c3684924db15977b2c53eb75ea37646d..b183787a0da7bf0336e912745d76dc46
          for (int i = 0; i < count; i++) {
              server_slot *slot = members[i];
              slot->decode_in_flight = false;
-@@ -14020,7 +14059,11 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+@@ -14218,7 +14257,11 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
          /* Loading a disk snapshot replaces the live Metal session.  Persist the
           * current checkpoint first, otherwise a cache hit for an older prefix
           * would silently discard the newer conversation state. */
@@ -144,7 +144,7 @@ index 677ae668c3684924db15977b2c53eb75ea37646d..b183787a0da7bf0336e912745d76dc46
      }
      if (!multimodal && cached == 0) {
          disk_cached = kv_cache_try_load(s, slot, &j->req, &effective_prompt,
-@@ -17259,6 +17302,101 @@ static void test_multimodal_prefill_resume_frontier(void) {
+@@ -17480,6 +17523,101 @@ static void test_multimodal_prefill_resume_frontier(void) {
      TEST_ASSERT(server_multimodal_resume_frontier(160, 160, 170, false) == 0);
  }
  
@@ -246,7 +246,7 @@ index 677ae668c3684924db15977b2c53eb75ea37646d..b183787a0da7bf0336e912745d76dc46
  static void test_batched_live_continuation_slot_binding(void) {
      server s = {0};
      server_slot slots[3] = {0};
-@@ -24663,6 +24801,7 @@ static void ds4_server_unit_tests_run(void) {
+@@ -25108,6 +25246,7 @@ static void ds4_server_unit_tests_run(void) {
      test_batched_prefill_round_robin();
      test_mixed_prefill_quantum_option();
      test_multimodal_prefill_resume_frontier();

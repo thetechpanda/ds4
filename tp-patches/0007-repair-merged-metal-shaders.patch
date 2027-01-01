@@ -603,7 +603,7 @@ index a85fe2bad7dcb6e8bed1d1ef8cadac1d7eae9962..014afe46045e8f6a21669a964d8205c1
  // Q8_0 matvec whose output is this rank's TP partial in its slab slot: same
  // K walk and reduction tree as kernel_mul_mv_q8_0_f32_impl, plus the checked
 diff --git a/metal/dsv4_misc.metal b/metal/dsv4_misc.metal
-index da61af133d1af1e2942f86532835a3f68d7ea45a..ee31a6d27dc6b373f34521635585b581d76cd3bc 100644
+index 436db2f6507eced4786b0a41057daeda7365c0be..1b51f9c49189d18ab679da130e70c08599eb16f4 100644
 --- a/metal/dsv4_misc.metal
 +++ b/metal/dsv4_misc.metal
 @@ -4475,7 +4475,7 @@ kernel void kernel_glm_attention_indexed_batch_group2(

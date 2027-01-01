@@ -1,8 +1,8 @@
 diff --git a/ds4.c b/ds4.c
-index 4c529801c1968cd867c116aa3e0e5aca3cc43273..dca06ace96cea7ddc4b7900c101fd62953356f74 100644
+index 91c3c6d19a1b833461a81b049668b814d3585238..6e0866b9febcd82158764430ec0e3d49f18b3e8b 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -75993,6 +75993,13 @@ static bool m5_mixer_input(ds4_m5_gpu_graph *g, const ds4_model *m,
+@@ -76023,6 +76023,13 @@ static bool m5_mixer_input(ds4_m5_gpu_graph *g, const ds4_model *m,
      bool gate_done = false;
  #ifdef __APPLE__
      const char *overlap = getenv("DS4_M5_BATCH_QKV_OVERLAP");
@@ -16,7 +16,7 @@ index 4c529801c1968cd867c116aa3e0e5aca3cc43273..dca06ace96cea7ddc4b7900c101fd629
      /* The direct padded Q8 products write different buffers and only read
       * the shared input. Other formats can use global scratch, so restrict
       * the concurrent region to these three proven independent launches. */
-@@ -76008,6 +76015,16 @@ static bool m5_mixer_input(ds4_m5_gpu_graph *g, const ds4_model *m,
+@@ -76038,6 +76045,16 @@ static bool m5_mixer_input(ds4_m5_gpu_graph *g, const ds4_model *m,
          if (first == 3 && gdp && overlap_gdp_gate && w[5]->type == DS4_TENSOR_Q8_0)
              gate_done = ds4_gpu_m5_matmul_q8_0_padded_tensor(out[5], m->map, m->size,
                          w[5]->abs_offset, w[5]->dim[0], w[5]->dim[1], g->normed, T) != 0;
@@ -34,7 +34,7 @@ index 4c529801c1968cd867c116aa3e0e5aca3cc43273..dca06ace96cea7ddc4b7900c101fd629
      }
  #else
 diff --git a/tests/ds4_test.c b/tests/ds4_test.c
-index 8b40a31d0980455a90c6ba14bd856c925f3e5359..f222c73b67262bb3c11cd868f21faabbb34e91d9 100644
+index 53fbbf8529264821e75ee1d74cb1ca632b66a413..b62adec927a0a51ae3de96b371a975167e4d58c4 100644
 --- a/tests/ds4_test.c
 +++ b/tests/ds4_test.c
 @@ -1112,6 +1112,14 @@ static int test_m5_gdp_gate_overlap(const char *path) {
@@ -52,7 +52,7 @@ index 8b40a31d0980455a90c6ba14bd856c925f3e5359..f222c73b67262bb3c11cd868f21faabb
  /* The server's serial trial decodes the 1024-phase token scalar (count=1)
   * while the packed trial decodes it batched (count=2). The prefill is
   * bit-exact under M5_Q8_EXACT, so any residual divergence must come from the
-@@ -8727,6 +8735,8 @@ int main(int argc, char **argv) {
+@@ -8772,6 +8780,8 @@ int main(int argc, char **argv) {
          return test_m5_gdp_gate_overlap(argv[2]);
      if (argc == 3 && !strcmp(argv[1], "--mistral5-decode-batch-vs-scalar"))
          return test_m5_decode_batch_vs_scalar(argv[2]);

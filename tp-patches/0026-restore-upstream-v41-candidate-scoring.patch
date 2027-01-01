@@ -1,8 +1,8 @@
 diff --git a/ds4.c b/ds4.c
-index 6537352a3344beee530828275575998f5d670f78..46e7571331a1a58ed8eb1e9b9a6b8a6aba093258 100644
+index eaa59180406d2d1d5b3c588cddd2773a36dafaab..0e7a52aa6af42f2cc0c8ff74c013cf8914519af0 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -42439,6 +42439,7 @@ typedef struct {
+@@ -42466,6 +42466,7 @@ typedef struct {
      ds4_gpu_tensor *previous_kv[4], *previous_score[4];
      ds4_gpu_tensor *verify_previous_kv[4], *verify_previous_score[4];
      bool verify_prefix;
@@ -10,7 +10,7 @@ index 6537352a3344beee530828275575998f5d670f78..46e7571331a1a58ed8eb1e9b9a6b8a6a
      ds4_gpu_tensor *engram_q_norm[2], *engram_k_norm[2];
      ds41_prefill_row batch, *rows_view;
      ds41_prefill_row carry;
-@@ -43282,13 +43283,6 @@ static bool ds41_attention_publish(ds41_gpu_graph *g, const ds4_model *m,
+@@ -43310,13 +43311,6 @@ static bool ds41_attention_publish(ds41_gpu_graph *g, const ds4_model *m,
      return true;
  }
  
@@ -24,7 +24,7 @@ index 6537352a3344beee530828275575998f5d670f78..46e7571331a1a58ed8eb1e9b9a6b8a6a
  static bool ds41_attention_candidates(ds41_gpu_graph *g, uint32_t il) {
      const uint32_t pos = g->pos, ratio = ds4_layer_compress_ratio(il);
      const uint32_t n_comp = ratio ? (pos + 1u) / ratio : 0u;
-@@ -43356,14 +43350,19 @@ static bool ds41_attention_select_published(ds41_gpu_graph *g, const ds4_model *
+@@ -43384,14 +43378,19 @@ static bool ds41_attention_select_published(ds41_gpu_graph *g, const ds4_model *
              !ds41_index_q_rope_quantize(g, il, pos) ||
              !ds41_matmul(g->index_weights, m, l->indexer_proj, g->norm, true)) return false;
  #ifdef __APPLE__
@@ -52,7 +52,7 @@ index 6537352a3344beee530828275575998f5d670f78..46e7571331a1a58ed8eb1e9b9a6b8a6a
  #else
  #ifndef DS4_ROCM_BUILD
          /* The later reindex layers can skip rejected eight-key blocks.
-@@ -44931,6 +44930,13 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
+@@ -44961,6 +44960,13 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
  #endif
      g->tp_gate_fused = g->tp_world == 2 && !ds41_tp_gate_expand_off() &&
          !getenv("DS4_METAL_DISABLE_V41_TP_SHARED_OWNER");
@@ -66,7 +66,7 @@ index 6537352a3344beee530828275575998f5d670f78..46e7571331a1a58ed8eb1e9b9a6b8a6a
      for (uint32_t il = 0; ok && il < DS4_N_LAYER; il++) {
          const ds4_layer_weights *l = &w->layer[il];
          if (layer_resident)
-@@ -44990,6 +44996,7 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
+@@ -45020,6 +45026,7 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
          ok = ds41_graph_logits(g, m, w, logits);
          logits = NULL;
      }

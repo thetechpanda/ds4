@@ -1,8 +1,8 @@
 diff --git a/ds4.c b/ds4.c
-index 543ca43bb32331cf8cc1962deb27eeff03e2e67b..be0cdefdcfe8eabf10ad55485c1e6f6ba9989d46 100644
+index 373a28ab81e5fb42e3977d57cdc478b02a94edfe..862fc78071c144cba2c2d5bb9ab0da6f58c317c8 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -48416,6 +48416,62 @@ static void sample_heap_sift_down(sample_candidate *heap, uint32_t n, uint32_t i
+@@ -48465,6 +48465,62 @@ static void sample_heap_sift_down(sample_candidate *heap, uint32_t n, uint32_t i
      }
  }
  
@@ -65,7 +65,7 @@ index 543ca43bb32331cf8cc1962deb27eeff03e2e67b..be0cdefdcfe8eabf10ad55485c1e6f6b
  /* Materialize the exact distribution represented by the public sampling
   * knobs. Speculative decoding needs probabilities, rather than only a sampled
   * token, for the p/q acceptance test and the corrected rejection sample. */
-@@ -48448,7 +48504,7 @@ static bool sample_build_probabilities(
+@@ -48497,7 +48553,7 @@ static bool sample_build_probabilities(
      uint32_t heap_n = 0;
      float max_logit = DS4_NEG_INF;
      for (uint32_t i = 0; i < n_vocab; i++) {
@@ -74,7 +74,7 @@ index 543ca43bb32331cf8cc1962deb27eeff03e2e67b..be0cdefdcfe8eabf10ad55485c1e6f6b
          finite++;
          if (logits[i] > max_logit) max_logit = logits[i];
      }
-@@ -48461,7 +48517,7 @@ static bool sample_build_probabilities(
+@@ -48510,7 +48566,7 @@ static bool sample_build_probabilities(
      float heap_sum = 0.0f;
      for (uint32_t i = 0; i < n_vocab; i++) {
          const float v = logits[i];
@@ -83,7 +83,7 @@ index 543ca43bb32331cf8cc1962deb27eeff03e2e67b..be0cdefdcfe8eabf10ad55485c1e6f6b
          const float raw = expf((v - max_logit) / temperature);
          full_sum += raw;
          sample_candidate cand = {.id = (int)i, .logit = v, .prob = raw};
-@@ -48477,7 +48533,7 @@ static bool sample_build_probabilities(
+@@ -48526,7 +48582,7 @@ static bool sample_build_probabilities(
              sample_heap_sift_down(heap, heap_n, 0);
          }
      }
@@ -92,7 +92,7 @@ index 543ca43bb32331cf8cc1962deb27eeff03e2e67b..be0cdefdcfe8eabf10ad55485c1e6f6b
          probs[sample_argmax(logits, n_vocab)] = 1.0f;
          return true;
      }
-@@ -48516,7 +48572,7 @@ static bool sample_build_probabilities(
+@@ -48565,7 +48621,7 @@ static bool sample_build_probabilities(
          cand_n = 0;
          for (uint32_t i = 0; i < n_vocab; i++) {
              const float v = logits[i];
@@ -101,7 +101,7 @@ index 543ca43bb32331cf8cc1962deb27eeff03e2e67b..be0cdefdcfe8eabf10ad55485c1e6f6b
              cand[cand_n++] = (sample_candidate){
                  .id = (int)i,
                  .logit = v,
-@@ -48537,7 +48593,7 @@ static bool sample_build_probabilities(
+@@ -48586,7 +48642,7 @@ static bool sample_build_probabilities(
          owned = true;
      }
  
@@ -110,7 +110,7 @@ index 543ca43bb32331cf8cc1962deb27eeff03e2e67b..be0cdefdcfe8eabf10ad55485c1e6f6b
          probs[cand[0].id] = 1.0f;
      } else {
          const float inv_sum = 1.0f / filtered_sum;
-@@ -48557,17 +48613,17 @@ static int sample_probabilities(const float *probs, uint32_t n_vocab,
+@@ -48606,17 +48662,17 @@ static int sample_probabilities(const float *probs, uint32_t n_vocab,
      float best_p = probs[0];
      for (uint32_t i = 0; i < n_vocab; i++) {
          const float p = probs[i];
@@ -131,7 +131,7 @@ index 543ca43bb32331cf8cc1962deb27eeff03e2e67b..be0cdefdcfe8eabf10ad55485c1e6f6b
          r -= p;
          if (r <= 0.0f) return (int)i;
      }
-@@ -48592,11 +48648,11 @@ static int sample_residual_probabilities(float *target_probs,
+@@ -48641,11 +48697,11 @@ static int sample_residual_probabilities(float *target_probs,
              target_best = (int)i;
          }
          float residual = target_probs[i] - draft_probs[i];
@@ -145,7 +145,7 @@ index 543ca43bb32331cf8cc1962deb27eeff03e2e67b..be0cdefdcfe8eabf10ad55485c1e6f6b
      return sample_probabilities(target_probs, n_vocab, rng);
  }
  #endif
-@@ -48625,7 +48681,7 @@ static bool sample_fast_top_p(
+@@ -48674,7 +48730,7 @@ static bool sample_fast_top_p(
  
      for (uint32_t i = 0; i < n_vocab; i++) {
          const float v = logits[i];
@@ -154,7 +154,7 @@ index 543ca43bb32331cf8cc1962deb27eeff03e2e67b..be0cdefdcfe8eabf10ad55485c1e6f6b
          const float p = expf((v - max_logit) / temperature);
          sum += p;
          sample_candidate cand = {.id = (int)i, .logit = v, .prob = p};
-@@ -48641,7 +48697,7 @@ static bool sample_fast_top_p(
+@@ -48690,7 +48746,7 @@ static bool sample_fast_top_p(
              sample_heap_sift_down(heap, n, 0);
          }
      }
@@ -163,7 +163,7 @@ index 543ca43bb32331cf8cc1962deb27eeff03e2e67b..be0cdefdcfe8eabf10ad55485c1e6f6b
          *token_out = best;
          return true;
      }
-@@ -48697,18 +48753,9 @@ static int sample_full_vocab(
+@@ -48746,18 +48802,9 @@ static int sample_full_vocab(
          float        min_p,
          uint64_t    *rng,
          float       *prob_scratch) {
@@ -185,7 +185,7 @@ index 543ca43bb32331cf8cc1962deb27eeff03e2e67b..be0cdefdcfe8eabf10ad55485c1e6f6b
      if (finite == 0) return sample_argmax(logits, n_vocab);
  
      int fast_token = best;
-@@ -48738,9 +48785,9 @@ static int sample_full_vocab(
+@@ -48787,9 +48834,9 @@ static int sample_full_vocab(
           * still take the ordinary expf comparison. */
          float reject_scaled = DS4_NEG_INF;
          bool have_reject_scaled = false;
@@ -197,7 +197,7 @@ index 543ca43bb32331cf8cc1962deb27eeff03e2e67b..be0cdefdcfe8eabf10ad55485c1e6f6b
                  cutoff = nextafterf(cutoff, -FLT_MAX);
                  if (expf(cutoff) < min_rel) {
                      reject_scaled = cutoff;
-@@ -48753,7 +48800,7 @@ static int sample_full_vocab(
+@@ -48802,7 +48849,7 @@ static int sample_full_vocab(
          for (uint32_t i = 0; i < n_vocab; i++) {
              const float v = logits[i];
              prob_scratch[i] = -1.0f;
@@ -206,7 +206,7 @@ index 543ca43bb32331cf8cc1962deb27eeff03e2e67b..be0cdefdcfe8eabf10ad55485c1e6f6b
              const float scaled = (v - max_logit) / temperature;
              if (have_reject_scaled && scaled <= reject_scaled) continue;
              const float p = expf(scaled);
-@@ -48761,7 +48808,7 @@ static int sample_full_vocab(
+@@ -48810,7 +48857,7 @@ static int sample_full_vocab(
              prob_scratch[i] = p;
              sum += p;
          }
@@ -215,7 +215,7 @@ index 543ca43bb32331cf8cc1962deb27eeff03e2e67b..be0cdefdcfe8eabf10ad55485c1e6f6b
          float r = sample_rng_f32(rng) * sum;
          for (uint32_t i = 0; i < n_vocab; i++) {
              const float p = prob_scratch[i];
-@@ -48784,12 +48831,12 @@ static int sample_full_vocab(
+@@ -48833,12 +48880,12 @@ static int sample_full_vocab(
          for (uint32_t i = 0; i < n_vocab; i++) {
              const float v = logits[i];
              prob_scratch[i] = -1.0f;
@@ -230,7 +230,7 @@ index 543ca43bb32331cf8cc1962deb27eeff03e2e67b..be0cdefdcfe8eabf10ad55485c1e6f6b
  
          const float min_prob = (1.0f / sum) * min_p;
          for (uint32_t i = 0; i < n_vocab; i++) {
-@@ -48811,13 +48858,13 @@ static int sample_full_vocab(
+@@ -48860,13 +48907,13 @@ static int sample_full_vocab(
          cand = xmalloc((size_t)finite * sizeof(cand[0]));
          for (uint32_t i = 0; i < n_vocab; i++) {
              const float v = logits[i];
@@ -246,7 +246,7 @@ index 543ca43bb32331cf8cc1962deb27eeff03e2e67b..be0cdefdcfe8eabf10ad55485c1e6f6b
          free(cand);
          return best;
      }
-@@ -48882,7 +48929,7 @@ static int sample_top_p_min_p(
+@@ -48931,7 +48978,7 @@ static int sample_top_p_min_p(
      int n = 0;
      for (uint32_t i = 0; i < n_vocab; i++) {
          float v = logits[i];
@@ -255,7 +255,7 @@ index 543ca43bb32331cf8cc1962deb27eeff03e2e67b..be0cdefdcfe8eabf10ad55485c1e6f6b
          if (n == top_k && v <= vals[n - 1]) continue;
          int j = n < top_k ? n++ : n - 1;
          while (j > 0 && vals[j - 1] < v) {
-@@ -48902,7 +48949,7 @@ static int sample_top_p_min_p(
+@@ -48951,7 +48998,7 @@ static int sample_top_p_min_p(
          probs[i] = expf((vals[i] - max_logit) / temperature);
          sum += probs[i];
      }

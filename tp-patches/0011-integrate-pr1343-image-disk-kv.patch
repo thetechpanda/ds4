@@ -1,8 +1,8 @@
 diff --git a/Makefile b/Makefile
-index ae862bf3..006582c0 100644
+index 29ca5b75e25a51fb8d11e7c3231d25a609e1081f..98b7ccda00d24423a06b8fb2577de1e1a71fed5e 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -1438,10 +1438,10 @@ tests/test_sampling.o: tests/test_sampling.c ds4.h
+@@ -1450,10 +1450,10 @@ tests/test_sampling.o: tests/test_sampling.c ds4.h
  tests/test_sampling: tests/test_sampling.o ds4_cpu_test_hooks.o ds4_image.o ds4_distributed.o ds4_tp.o ds4_ssd.o ds4_layer_pack.o
  	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
  
@@ -15,7 +15,7 @@ index ae862bf3..006582c0 100644
  	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
  
  tests/test_tokenizer.o: tests/test_tokenizer.c ds4.c ds4.h ds4_gpu.h ds4_image.h ds4_tp.h
-@@ -1450,10 +1450,10 @@ tests/test_tokenizer.o: tests/test_tokenizer.c ds4.c ds4.h ds4_gpu.h ds4_image.h
+@@ -1462,10 +1462,10 @@ tests/test_tokenizer.o: tests/test_tokenizer.c ds4.c ds4.h ds4_gpu.h ds4_image.h
  tests/test_tokenizer: tests/test_tokenizer.o $(filter-out ds4_cpu.o,$(CPU_CORE_OBJS))
  	$(CC) $(CFLAGS) -o $@ $^ $(METAL_LDLIBS)
  
@@ -29,7 +29,7 @@ index ae862bf3..006582c0 100644
  	$(CC) $(CFLAGS) -o $@ $^ $(METAL_LDLIBS)
  else
 diff --git a/docs/PREFIX-RECOVERY.md b/docs/PREFIX-RECOVERY.md
-index 9287e64e..28d614b8 100644
+index 9287e64e94c3db5ecdca31ac6b36df4354ef4d1f..28d614b873f45abf05ed6b172e4d361bfd848cea 100644
 --- a/docs/PREFIX-RECOVERY.md
 +++ b/docs/PREFIX-RECOVERY.md
 @@ -13,13 +13,15 @@ chat-anchor snapshot behavior.
@@ -54,10 +54,10 @@ index 9287e64e..28d614b8 100644
 +storage consumes additional memory per slot and is unsupported for
 +distributed sessions.
 diff --git a/docs/SERVER.md b/docs/SERVER.md
-index 812ef5c7..bae2d4ab 100644
+index 0f9ef594ec3ed010c87235fae6a392982bf8a589..dc2c3343770ab30a33f8c75c0d48dc7cefb2b646 100644
 --- a/docs/SERVER.md
 +++ b/docs/SERVER.md
-@@ -231,12 +231,20 @@ Disk caching saves useful prefixes across slot reuse and server restarts:
+@@ -232,12 +232,20 @@ Disk caching saves useful prefixes across slot reuse and server restarts:
  
  Clients can resend complete conversation histories. The server first tries
  the live token prefix, then compatible rendered-text prefixes from disk, and
@@ -82,10 +82,10 @@ index 812ef5c7..bae2d4ab 100644
  Defaults are intended to avoid saving fragile token boundaries. For unusual
  workloads, the controls are `--kv-cache-min-tokens`,
 diff --git a/ds4.c b/ds4.c
-index e1218505..9637e679 100644
+index 82b6e61a6ed82b5dff6677ba8d8c32651e6797c4..eaa59180406d2d1d5b3c588cddd2773a36dafaab 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -68512,6 +68512,13 @@ void ds4_session_payload_file_free(ds4_session_payload_file *payload) {
+@@ -68516,6 +68516,13 @@ void ds4_session_payload_file_free(ds4_session_payload_file *payload) {
      memset(payload, 0, sizeof(*payload));
  }
  
@@ -99,7 +99,7 @@ index e1218505..9637e679 100644
  int ds4_session_stage_payload(ds4_session *s, ds4_session_payload_file *out,
                                char *err, size_t errlen) {
      if (!out) {
-@@ -68524,6 +68531,16 @@ int ds4_session_stage_payload(ds4_session *s, ds4_session_payload_file *out,
+@@ -68528,6 +68535,16 @@ int ds4_session_stage_payload(ds4_session *s, ds4_session_payload_file *out,
          return 1;
      }
  
@@ -116,7 +116,7 @@ index e1218505..9637e679 100644
      char tmpl[] = "/tmp/ds4-session-payload.XXXXXX";
      int fd = mkstemp(tmpl);
      if (fd < 0) {
-@@ -70128,6 +70145,56 @@ int ds4_session_load_payload(ds4_session *s, FILE *fp, uint64_t payload_bytes, c
+@@ -70143,6 +70160,56 @@ int ds4_session_load_payload(ds4_session *s, FILE *fp, uint64_t payload_bytes, c
  #endif
  }
  
@@ -173,7 +173,7 @@ index e1218505..9637e679 100644
  int ds4_session_save_snapshot(ds4_session *s, ds4_session_snapshot *snap, char *err, size_t errlen) {
      if (!s || !snap) {
          payload_set_err(err, errlen, "invalid session snapshot save");
-@@ -83328,6 +83395,11 @@ int ds4_prompt_plan_deepseek41_image(ds4_engine *e, ds4_tokens *tokens,
+@@ -83349,6 +83416,11 @@ int ds4_prompt_plan_deepseek41_image(ds4_engine *e, ds4_tokens *tokens,
      return 1;
  }
  
@@ -185,7 +185,7 @@ index e1218505..9637e679 100644
  int ds4_prompt_append_vision(
          ds4_engine *e,
          ds4_tokens *tokens,
-@@ -86643,6 +86715,45 @@ bool ds4_session_has_vision_state(const ds4_session *s) {
+@@ -86665,6 +86737,45 @@ bool ds4_session_has_vision_state(const ds4_session *s) {
      return s && (s->checkpoint_image_count != 0 || s->sync_image_count != 0);
  }
  
@@ -231,7 +231,7 @@ index e1218505..9637e679 100644
  size_t ds4_session_checkpoint_image_count(const ds4_session *s) {
      return (s && s->checkpoint_valid) ? s->checkpoint_image_count : 0;
  }
-@@ -86970,6 +87081,9 @@ int ds4_session_sync_multimodal(
+@@ -86993,6 +87104,9 @@ int ds4_session_sync_multimodal(
      s->graph.prefill_vision_spans = NULL;
      s->graph.prefill_vision_span_count = 0;
  #endif
@@ -242,7 +242,7 @@ index e1218505..9637e679 100644
      s->sync_image_count = 0;
      return rc;
 diff --git a/ds4.h b/ds4.h
-index ff757a5f..89521724 100644
+index ff757a5fffee879da919e1685ec0bb31947f76d1..895217245733dfc661c2e9f82bc254d7585d4443 100644
 --- a/ds4.h
 +++ b/ds4.h
 @@ -302,6 +302,8 @@ int ds4_prompt_plan_deepseek41_image(ds4_engine *e, ds4_tokens *tokens,
@@ -282,7 +282,7 @@ index ff757a5f..89521724 100644
  int ds4_session_load_snapshot(ds4_session *s, const ds4_session_snapshot *snap, char *err, size_t errlen);
  void ds4_session_snapshot_free(ds4_session_snapshot *snap);
 diff --git a/ds4_kvstore.c b/ds4_kvstore.c
-index cb2ed5f2..65f79d93 100644
+index cb2ed5f22a45d6a0c6edf0feac361accb07c3cc8..07c8c7f06eca4abcacbadb868c9bc883da1d27c1 100644
 --- a/ds4_kvstore.c
 +++ b/ds4_kvstore.c
 @@ -982,11 +982,13 @@ static bool kv_cache_file_text_matches(const char *path, const char sha[41],
@@ -453,17 +453,18 @@ index cb2ed5f2..65f79d93 100644
      if (!prompt_text) return -1;
      const size_t prompt_bytes = strlen(prompt_text);
      kv_cache_refresh(kc);
-@@ -1564,7 +1648,8 @@ int ds4_kvstore_find_text_prefix(ds4_kvstore *kc, const char *prompt_text,
+@@ -1564,7 +1648,9 @@ int ds4_kvstore_find_text_prefix(ds4_kvstore *kc, const char *prompt_text,
      int n = 0;
      for (int i = 0; i < kc->len; i++) {
          ds4_kvstore_entry *e = &kc->entry[i];
 -        if (e->text_bytes > prompt_bytes) continue;
 +        if (e->text_bytes > prompt_bytes ||
++            (e->ext_flags & DS4_KVSTORE_EXT_SESSION_TITLE) ||
 +            !!(e->ext_flags & DS4_KVSTORE_EXT_VISION) != vision) continue;
          if ((int)e->tokens < kc->opt.min_tokens) continue;
          if (e->model_id != (uint8_t)model_id) continue;
          if ((uint32_t)ctx_size < e->ctx_size) continue;
-@@ -1609,14 +1694,18 @@ int ds4_kvstore_find_text_prefix(ds4_kvstore *kc, const char *prompt_text,
+@@ -1609,14 +1695,18 @@ int ds4_kvstore_find_text_prefix(ds4_kvstore *kc, const char *prompt_text,
      return best;
  }
  
@@ -487,7 +488,7 @@ index cb2ed5f2..65f79d93 100644
      if (result) memset(result, 0, sizeof(*result));
      if (effective_prompt) effective_prompt->len = 0;
      if (!kc->enabled || !prompt_text) return 0;
-@@ -1624,8 +1713,9 @@ int ds4_kvstore_try_load_text(ds4_kvstore *kc,
+@@ -1624,8 +1714,9 @@ int ds4_kvstore_try_load_text(ds4_kvstore *kc,
      if (!ds4_kvstore_quant_bits_supported(quant_bits)) return 0;
      const int model_id = ds4_engine_model_id(engine);
      const size_t prompt_bytes = strlen(prompt_text);
@@ -499,17 +500,18 @@ index cb2ed5f2..65f79d93 100644
      if (idx < 0) {
          kv_logf(kc, DS4_KVSTORE_LOG_DEBUG,
                  "%s: kv cache text lookup miss prompt_bytes=%zu entries=%d",
-@@ -1650,6 +1740,9 @@ int ds4_kvstore_try_load_text(ds4_kvstore *kc,
+@@ -1650,6 +1741,10 @@ int ds4_kvstore_try_load_text(ds4_kvstore *kc,
          if (hdr.model_id != (uint8_t)model_id) {
              header_ok = false;
              fail_reason = "cached checkpoint was written for a different model";
-+        } else if (!!(hdr.ext_flags & DS4_KVSTORE_EXT_VISION) != vision) {
++        } else if ((hdr.ext_flags & DS4_KVSTORE_EXT_SESSION_TITLE) ||
++                   !!(hdr.ext_flags & DS4_KVSTORE_EXT_VISION) != vision) {
 +            header_ok = false;
 +            fail_reason = "cached checkpoint type changed";
          } else if ((uint64_t)text_bytes > prompt_bytes) {
              header_ok = false;
              fail_reason = "cached text is longer than prompt";
-@@ -1673,10 +1766,23 @@ int ds4_kvstore_try_load_text(ds4_kvstore *kc,
+@@ -1673,10 +1768,23 @@ int ds4_kvstore_try_load_text(ds4_kvstore *kc,
              }
          }
      }
@@ -534,7 +536,7 @@ index cb2ed5f2..65f79d93 100644
      {
          const ds4_tokens *loaded_tokens = ds4_session_tokens(session);
          if (loaded_tokens && loaded_tokens->len == (int)hdr.tokens) {
-@@ -1731,8 +1837,8 @@ int ds4_kvstore_try_load_text(ds4_kvstore *kc,
+@@ -1731,8 +1839,8 @@ int ds4_kvstore_try_load_text(ds4_kvstore *kc,
          const char *key_kind = ds4_kvstore_key_kind(hdr.ext_flags);
          ds4_kvstore_touch_file(path, hdr.hits + 1);
          kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
@@ -545,7 +547,7 @@ index cb2ed5f2..65f79d93 100644
                  responses_protocol ? " " : "",
                  responses_protocol ? "RESPPROTO" : "",
                  loaded, text_bytes, hdr.quant_bits, key_kind, load_ms, path);
-@@ -1745,11 +1851,36 @@ int ds4_kvstore_try_load_text(ds4_kvstore *kc,
+@@ -1745,11 +1853,36 @@ int ds4_kvstore_try_load_text(ds4_kvstore *kc,
              result->path = kv_xstrdup(path);
          }
      }
@@ -583,18 +585,21 @@ index cb2ed5f2..65f79d93 100644
      if (!result) return;
      free(result->path);
 diff --git a/ds4_kvstore.h b/ds4_kvstore.h
-index 3f315718..20c19252 100644
+index 03d901eb5f5f823bdd3d294495e6201cdc67f0ad..d0fc2c6b791bfcc4cd2c62fade82409f98d69474 100644
 --- a/ds4_kvstore.h
 +++ b/ds4_kvstore.h
-@@ -16,6 +16,7 @@
+@@ -16,7 +16,10 @@
  #define DS4_KVSTORE_EXT_RESPONSES_VISIBLE (1u << 1)
  #define DS4_KVSTORE_EXT_THINKING_VISIBLE  (1u << 2)
  #define DS4_KVSTORE_EXT_SESSION_TITLE     (1u << 3)
++/* Bit 4 is format-specific: titled agent sessions store replay images,
++ * server checkpoints store image identities. Keep both on-disk formats. */
+ #define DS4_KVSTORE_EXT_SESSION_IMAGES    (1u << 4)
 +#define DS4_KVSTORE_EXT_VISION            (1u << 4)
  
  typedef enum {
      DS4_KVSTORE_REASON_UNKNOWN   = 0,
-@@ -222,6 +223,14 @@ int ds4_kvstore_try_load_text(ds4_kvstore *kc,
+@@ -223,6 +226,14 @@ int ds4_kvstore_try_load_text(ds4_kvstore *kc,
                                ds4_kvstore_load_result *result,
                                const ds4_kvstore_trailer_hooks *hooks,
                                bool responses_protocol);
@@ -610,7 +615,7 @@ index 3f315718..20c19252 100644
  
  bool ds4_kvstore_read_header(FILE *fp, ds4_kvstore_entry *e,
 diff --git a/ds4_server.c b/ds4_server.c
-index e19917ad..196d510c 100644
+index 00c69d2b4d6e3c471a76cdb7e82fb97e83b58ee3..442a907d69368daf01c535200104133c8b5b77f5 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
 @@ -257,7 +257,49 @@ static char *json_minify_raw_value(const char *json) {
@@ -1241,7 +1246,7 @@ index e19917ad..196d510c 100644
  }
  
  static void test_mixed_prefill_quantum_option(void) {
-@@ -29485,6 +29730,44 @@ static void test_visible_image_key(void) {
+@@ -29501,6 +29746,44 @@ static void test_visible_image_key(void) {
      }
  }
  
@@ -1286,7 +1291,7 @@ index e19917ad..196d510c 100644
  static void test_anthropic_tool_image_output(void) {
      buf json = {0};
      buf_puts(&json, "[{\"content\":[{\"type\":\"tool_result\","
-@@ -29972,6 +30255,7 @@ static void ds4_server_unit_tests_run(void) {
+@@ -29988,6 +30271,7 @@ static void ds4_server_unit_tests_run(void) {
      test_deepseek41_anthropic_results();
      test_deepseek41_live_result_order();
      test_visible_image_key();
@@ -1295,7 +1300,7 @@ index e19917ad..196d510c 100644
      test_responses_tool_image_output();
      test_server_image_embedding_cache();
 diff --git a/tests/test_kvstore_near_tail.c b/tests/test_kvstore_near_tail.c
-index adc2b413..f33ae8d0 100644
+index adc2b413914c52b14ef7b54edd52b103b9628aad..f33ae8d0c641244527fdb2472ddedcd5260cc5ca 100644
 --- a/tests/test_kvstore_near_tail.c
 +++ b/tests/test_kvstore_near_tail.c
 @@ -191,6 +191,22 @@ void ds4_session_payload_file_free(ds4_session_payload_file *p){
@@ -1322,7 +1327,7 @@ index adc2b413..f33ae8d0 100644
      (void)err;
      (void)cap;
 diff --git a/tests/test_qwen_tool_disk_key.c b/tests/test_qwen_tool_disk_key.c
-index 8e2a889d..ede9f0ed 100644
+index 8e2a889d873f6d2cd2d8bee420ff0b824c6b27ce..ede9f0ed5a75ca5a1f95426cd18ed9e6068d576e 100644
 --- a/tests/test_qwen_tool_disk_key.c
 +++ b/tests/test_qwen_tool_disk_key.c
 @@ -107,6 +107,12 @@ bool ds4_engine_is_deepseek41(ds4_engine *e) { (void)e; return false; }
@@ -1339,7 +1344,7 @@ index 8e2a889d..ede9f0ed 100644
  void ds4_vision_embedding_free(ds4_vision_embedding *embedding) {
      (void)embedding; abort(); /* No image boundary may execute in this fixture. */
 diff --git a/tests/test_session_state.c b/tests/test_session_state.c
-index 705a7a71..efe50006 100644
+index 05031194311674241c5b7a0eefefea8b8a79cba0..e5e2297181e4721cee75a256e5e6dddb690be049 100644
 --- a/tests/test_session_state.c
 +++ b/tests/test_session_state.c
 @@ -1,6 +1,7 @@
@@ -1350,7 +1355,7 @@ index 705a7a71..efe50006 100644
  #include <assert.h>
  
  static void test_m5_mixer_aux_layout(void) {
-@@ -503,6 +504,137 @@ static void test_payload_f16_snapshot_conversion(void) {
+@@ -625,6 +626,137 @@ static void test_payload_f16_snapshot_conversion(void) {
      free(saved_gate);
  }
  
@@ -1488,7 +1493,7 @@ index 705a7a71..efe50006 100644
  static void test_text_observations(void) {
      ds4_engine e = {0};
      ds4_vocab *v = &e.vocab;
-@@ -1523,6 +1655,7 @@ int main(void) {
+@@ -1669,6 +1801,7 @@ int main(void) {
      test_payload_tokens();
      test_snapshot_bytes();
      test_payload_f16_snapshot_conversion();

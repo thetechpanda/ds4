@@ -1,5 +1,5 @@
 diff --git a/ds4.c b/ds4.c
-index 424e0b3c..db1902dc 100644
+index ebf9c1e949ac015465113ca071c31cb23aa4e7bb..667a057f7153309288f75792efa98fe4948d5e4b 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -48678,6 +48678,10 @@ int ds4_token_assistant(ds4_engine *e) {
@@ -14,7 +14,7 @@ index 424e0b3c..db1902dc 100644
          const float *logits,
          uint32_t     begin,
 diff --git a/ds4.h b/ds4.h
-index b9df1a44..f25c6ae8 100644
+index b9df1a4488dd6c5382462fdd9bdd79fa9b07bfec..f25c6ae830247fd528c20332e790d68fb5c1541d 100644
 --- a/ds4.h
 +++ b/ds4.h
 @@ -442,6 +442,7 @@ bool ds4_token_is_stop_for_think_mode(ds4_engine *e,
@@ -26,10 +26,10 @@ index b9df1a44..f25c6ae8 100644
  /* Tensor-parallel binding: allocates the GPU gate slab, registers it with
   * the transport and arms the per-layer gate machinery.  Call once, after
 diff --git a/ds4_help.c b/ds4_help.c
-index 7354084c..7e7579b8 100644
+index eb6cfccf05b41802a977b9588ddec9443c9ffc17..7c11f499c66b6d718ba6435c12b3f3224c6eefa4 100644
 --- a/ds4_help.c
 +++ b/ds4_help.c
-@@ -384,6 +384,7 @@ static void print_kv_cache(FILE *fp, const help_colors *c) {
+@@ -396,6 +396,7 @@ static void print_kv_cache(FILE *fp, const help_colors *c) {
      opt(fp, c, "--kv-cache-boundary-trim-tokens N", "Trim tail tokens for cold boundary saves. Default: 32");
      opt(fp, c, "--kv-cache-boundary-align-tokens N", "Align cold boundary saves to this multiple. Default: 2048");
      opt(fp, c, "--kv-cache-reject-different-quant", "Reject checkpoints written with different routed-expert quantization.");
@@ -38,7 +38,7 @@ index 7354084c..7e7579b8 100644
      opt(fp, c, "--tool-memory-max-ids N", "Exact tool-call IDs kept in RAM. Default: 100000");
      fputc('\n', fp);
 diff --git a/ds4_server.c b/ds4_server.c
-index 59196072..cd892829 100644
+index b4f6ebae90138866ab50c76cdb928b21d676e926..bc5dbc49ab7cf8784c04167af3a5ec92552c3554 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
 @@ -10564,6 +10564,7 @@ struct server {
@@ -240,7 +240,7 @@ index 59196072..cd892829 100644
      s.tool_mem.max_entries = cfg.tool_memory_max_ids;
      s.enable_cors = cfg.enable_cors;
      s.slots = xmalloc((size_t)slot_count * sizeof(*s.slots));
-@@ -24142,6 +24292,118 @@ static void test_kv_cache_chat_anchor_ignores_multiturn_tail(void) {
+@@ -24158,6 +24308,118 @@ static void test_kv_cache_chat_anchor_ignores_multiturn_tail(void) {
      ds4_tokens_free(&prompt);
  }
  
@@ -359,7 +359,7 @@ index 59196072..cd892829 100644
  static void test_kv_cache_continued_uses_aligned_frontiers(void) {
      kv_disk_cache kc = {0};
      kc.enabled = true;
-@@ -25681,6 +25943,11 @@ static void ds4_server_unit_tests_run(void) {
+@@ -25697,6 +25959,11 @@ static void ds4_server_unit_tests_run(void) {
      test_kv_cache_store_len_uses_configured_boundary();
      test_kv_cache_chat_anchor_uses_last_user_before_assistant();
      test_kv_cache_chat_anchor_ignores_multiturn_tail();

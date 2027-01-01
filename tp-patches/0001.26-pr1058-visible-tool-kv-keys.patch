@@ -1,8 +1,8 @@
 diff --git a/Makefile b/Makefile
-index 6c7e7c587699609a93885fa9f7542619e0e51a50..5310bc58b1c38b7fae0950e70e330c14bf22df82 100644
+index 4515bdd05353c767adda5c515856055f67a382ec..37b1c0fc6614405ebe213a34f2ca4c70dfdc83f9 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -70,7 +70,7 @@ DS4_LINK_LIBS ?= $(CUDA_LDLIBS)
+@@ -82,7 +82,7 @@ DS4_LINK_LIBS ?= $(CUDA_LDLIBS)
  METAL_LDLIBS := $(LDLIBS)
  endif
  
@@ -11,7 +11,7 @@ index 6c7e7c587699609a93885fa9f7542619e0e51a50..5310bc58b1c38b7fae0950e70e330c14
  
  ifeq ($(UNAME_S),Darwin)
  .PHONY: metal-decode-schedule-bench metal-prefill-variant-bench session-concurrency-bench check-mxfp4-half-lut
-@@ -83,6 +83,7 @@ help:
+@@ -95,6 +95,7 @@ help:
  	@echo "  make              Build Metal ./ds4, ./ds4-server, ./ds4-bench, ./ds4-eval, and ./ds4-agent"
  	@echo "  make cpu          Build CPU-only ./ds4, ./ds4-server, ./ds4-bench, ./ds4-eval, and ./ds4-agent"
  	@echo "  make test         Build and run tests"
@@ -19,7 +19,7 @@ index 6c7e7c587699609a93885fa9f7542619e0e51a50..5310bc58b1c38b7fae0950e70e330c14
  	@echo "  make metal-decode-schedule-bench  Build the balanced Metal decode schedule benchmark"
  	@echo "  make session-concurrency-bench    Build the concurrency x context serving benchmark"
  	@echo "  make metal-prefill-variant-bench  Build the balanced Metal prefill variant benchmark"
-@@ -1604,6 +1605,12 @@ dspark-acceptance: ds4
+@@ -1616,6 +1617,12 @@ dspark-acceptance: ds4
  	DS4_DSPARK_SUPPORT="$(DS4_DSPARK_SUPPORT)" \
  	sh tests/dspark_acceptance_fixture.sh
  
@@ -33,10 +33,10 @@ index 6c7e7c587699609a93885fa9f7542619e0e51a50..5310bc58b1c38b7fae0950e70e330c14
  	@if [ ! -f "$(DS4_TEST_MODEL)" ]; then \
  		echo "dspark-verify-depth: skipped, missing model $(DS4_TEST_MODEL)"; \
 diff --git a/ds4_kvstore.c b/ds4_kvstore.c
-index fece99ca6644ef2621a2f1d065ccd8c2865e3667..478bc85c7615c89e8afbfcf4a7bc8b67cc843778 100644
+index b549e2eb7ead974c8eed7fd19ecb9bbb26f3492d..82a0d39341472137c2299bdbe5c0b548f1b7caa9 100644
 --- a/ds4_kvstore.c
 +++ b/ds4_kvstore.c
-@@ -1282,6 +1282,70 @@ bool ds4_kvstore_maybe_store_continued(ds4_kvstore *kc,
+@@ -1298,6 +1298,70 @@ bool ds4_kvstore_maybe_store_continued(ds4_kvstore *kc,
      return false;
  }
  
@@ -108,10 +108,10 @@ index fece99ca6644ef2621a2f1d065ccd8c2865e3667..478bc85c7615c89e8afbfcf4a7bc8b67
                                   int model_id, int quant_bits, int ctx_size) {
      if (!prompt_text) return -1;
 diff --git a/ds4_server.c b/ds4_server.c
-index 8130a9a52aa8ce1f4512b23e734553d394b7d6a5..30f79762c2d01bfe7fe41957c017f75820be7a3a 100644
+index e4f9a19318a020b8025245f7bd914255c66470c3..c90455e9af9b6a08c540094aceb7ce4c589a166f 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -3492,21 +3492,29 @@ static void append_qwen_tool_result_message(buf *b, const chat_msg *m) {
+@@ -3499,21 +3499,29 @@ static void append_qwen_tool_result_message(buf *b, const chat_msg *m) {
      append_qwen_tool_response(b, content, strlen(content));
  }
  
@@ -150,7 +150,7 @@ index 8130a9a52aa8ce1f4512b23e734553d394b7d6a5..30f79762c2d01bfe7fe41957c017f758
      buf_puts(out, "<|im_start|>assistant\n");
      if (!text_starts_with_think_tag(content)) {
          /* an empty reasoning block is exactly the no-thinking generation prompt */
-@@ -11728,6 +11736,53 @@ static void kv_cache_discard_failed_disk_entry(server *s, server_slot *slot,
+@@ -11868,6 +11876,53 @@ static void kv_cache_discard_failed_disk_entry(server *s, server_slot *slot,
      pthread_mutex_unlock(&s->inference_mu);
  }
  
@@ -204,7 +204,7 @@ index 8130a9a52aa8ce1f4512b23e734553d394b7d6a5..30f79762c2d01bfe7fe41957c017f758
  static void kv_cache_maybe_store_continued(server *s, server_slot *slot) {
      if (!s || !slot) return;
      kv_disk_cache *kc = &s->kv;
-@@ -11735,7 +11790,15 @@ static void kv_cache_maybe_store_continued(server *s, server_slot *slot) {
+@@ -11875,7 +11930,15 @@ static void kv_cache_maybe_store_continued(server *s, server_slot *slot) {
      if (!tokens) return;
      const int target = kv_cache_slot_continued_target(s, slot, tokens->len);
      if (target == 0) return;
@@ -221,7 +221,7 @@ index 8130a9a52aa8ce1f4512b23e734553d394b7d6a5..30f79762c2d01bfe7fe41957c017f758
          (void)kc;
          kv_cache_slot_note_store(slot, target);
      }
-@@ -11753,10 +11816,12 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
+@@ -11893,10 +11956,12 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
                                    ds4_tokens *effective_prompt,
                                    char **loaded_path_out,
                                    uint8_t *loaded_ext_flags_out,
@@ -234,7 +234,7 @@ index 8130a9a52aa8ce1f4512b23e734553d394b7d6a5..30f79762c2d01bfe7fe41957c017f758
      ds4_kvstore_load_result lr = {0};
      ds4_kvstore_trailer_hooks hooks = kv_cache_tool_map_hooks(s, NULL);
      if (!server_prefill_enter(s, slot)) return 0;
-@@ -11775,6 +11840,7 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
+@@ -11915,6 +11980,7 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
      if (loaded > 0) {
          if (loaded_path_out && lr.path) *loaded_path_out = xstrdup(lr.path);
          if (loaded_ext_flags_out) *loaded_ext_flags_out = lr.ext_flags;
@@ -242,7 +242,7 @@ index 8130a9a52aa8ce1f4512b23e734553d394b7d6a5..30f79762c2d01bfe7fe41957c017f758
      }
      ds4_kvstore_load_result_free(&lr);
      return loaded;
-@@ -13063,12 +13129,16 @@ static bool should_remember_thinking_checkpoint(const request *r,
+@@ -13282,12 +13348,16 @@ static bool should_remember_thinking_checkpoint(const request *r,
                                                  const thinking_state *thinking,
                                                  const char *finish) {
      if (!r || r->kind != REQ_CHAT) return false;
@@ -264,7 +264,7 @@ index 8130a9a52aa8ce1f4512b23e734553d394b7d6a5..30f79762c2d01bfe7fe41957c017f758
      if (!ds4_think_mode_enabled(r->think_mode)) return false;
      if (finish && (!strcmp(finish, "error") || !strcmp(finish, "length"))) return false;
      if (thinking && thinking->inside) return false;
-@@ -13354,7 +13424,9 @@ static char *build_thinking_visible_text(const request *r,
+@@ -13548,7 +13618,9 @@ static char *build_thinking_visible_text(const request *r,
          buf visible = {0};
          buf_append(&visible, r->prompt_text, pt_len);
          buf_puts(&visible, "\n</think>\n\n");
@@ -275,7 +275,7 @@ index 8130a9a52aa8ce1f4512b23e734553d394b7d6a5..30f79762c2d01bfe7fe41957c017f758
          buf_puts(&visible, "<|im_end|>\n");
          return buf_take(&visible);
      }
-@@ -13371,6 +13443,12 @@ static char *build_thinking_visible_text(const request *r,
+@@ -13565,6 +13637,12 @@ static char *build_thinking_visible_text(const request *r,
          buf_puts(&visible, "<think></think>");
          append_trimmed_assistant_text(&visible, content);
      } else {
@@ -288,7 +288,7 @@ index 8130a9a52aa8ce1f4512b23e734553d394b7d6a5..30f79762c2d01bfe7fe41957c017f758
          buf_puts(&visible, "</think>");
          buf_put_assistant_content(&visible, content);
          buf_puts(&visible, "<｜end▁of▁sentence｜>");
-@@ -13429,18 +13507,124 @@ static char *build_qwen_tool_turn_visible_text(const request *r,
+@@ -13623,18 +13701,124 @@ static char *build_qwen_tool_turn_visible_text(const request *r,
      return buf_take(&visible);
  }
  
@@ -422,7 +422,7 @@ index 8130a9a52aa8ce1f4512b23e734553d394b7d6a5..30f79762c2d01bfe7fe41957c017f758
                 ctx, ds4_session_pos(slot->session),
                 strlen(visible));
      free(visible);
-@@ -13527,7 +13711,7 @@ static void canonicalize_tool_checkpoint(server *s, server_slot *slot,
+@@ -13721,7 +13905,7 @@ static void canonicalize_tool_checkpoint(server *s, server_slot *slot,
          ds4_tokens effective = {0};
          int loaded = kv_cache_try_load_text(s, slot,
                                              rendered.ptr ? rendered.ptr : "",
@@ -431,7 +431,7 @@ index 8130a9a52aa8ce1f4512b23e734553d394b7d6a5..30f79762c2d01bfe7fe41957c017f758
          if (loaded == 0) {
              pthread_mutex_lock(&s->inference_mu);
              ds4_session_invalidate(slot->session);
-@@ -14281,10 +14465,13 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+@@ -14479,10 +14663,13 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
              return;
          }
      }
@@ -446,7 +446,7 @@ index 8130a9a52aa8ce1f4512b23e734553d394b7d6a5..30f79762c2d01bfe7fe41957c017f758
          if (disk_cached > 0) {
              cached = disk_cached;
              cache_source = "disk-text";
-@@ -14506,7 +14693,9 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
+@@ -14704,7 +14891,9 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
       * a binding only when this request explicitly continued from it. */
      if (!responses_live_continuation) responses_live_clear(s, slot);
      if (!anthropic_live_continuation) anthropic_live_clear(s, slot);
@@ -457,7 +457,7 @@ index 8130a9a52aa8ce1f4512b23e734553d394b7d6a5..30f79762c2d01bfe7fe41957c017f758
      ds4_session_set_progress(slot->session, NULL, NULL);
      ds4_session_set_display_progress(slot->session, NULL, NULL);
      if (!multimodal) kv_cache_maybe_store_continued(s, slot);
-@@ -15409,7 +15598,7 @@ decode_again:
+@@ -15616,7 +15805,7 @@ decode_again:
                                       thinking_live_continuation ||
                                       (disk_cache_ext_flags & KV_EXT_THINKING_VISIBLE));
      } else if (parsed_calls.len) {
@@ -466,7 +466,7 @@ index 8130a9a52aa8ce1f4512b23e734553d394b7d6a5..30f79762c2d01bfe7fe41957c017f758
                  s, slot, j, ctx_span, finish, thinking.inside,
                  parsed_content ? parsed_content : "",
                  &parsed_calls))
-@@ -20035,7 +20224,9 @@ static void test_qwen_thinking_visible_text_matches_render(void) {
+@@ -20406,7 +20595,9 @@ static void test_qwen_thinking_visible_text_matches_render(void) {
          chat_msgs_push(&history, h_user1);
          chat_msg h_asst = {0};
          h_asst.role = xstrdup("assistant");
@@ -477,7 +477,7 @@ index 8130a9a52aa8ce1f4512b23e734553d394b7d6a5..30f79762c2d01bfe7fe41957c017f758
          chat_msgs_push(&history, h_asst);
          chat_msg h_user2 = {0};
          h_user2.role = xstrdup("user");
-@@ -20047,6 +20238,15 @@ static void test_qwen_thinking_visible_text_matches_render(void) {
+@@ -20418,6 +20609,15 @@ static void test_qwen_thinking_visible_text_matches_render(void) {
          TEST_ASSERT(!memcmp(future, visible, strlen(visible)));
          TEST_ASSERT(!strncmp(future + strlen(visible), "<|im_start|>user\n", 17));
          free(future);
@@ -493,7 +493,7 @@ index 8130a9a52aa8ce1f4512b23e734553d394b7d6a5..30f79762c2d01bfe7fe41957c017f758
          /* Echoed or edited history must not match the reasoning-free alias. */
          history.v[1].reasoning = xstrdup("2 plus 2 is 4.");
          future = render_qwen_chat_prompt_text(&history, schemas[i], NULL, DS4_THINK_HIGH);
-@@ -23737,11 +23937,22 @@ static void test_thinking_checkpoint_remember_gate(void) {
+@@ -24177,11 +24377,22 @@ static void test_thinking_checkpoint_remember_gate(void) {
      TEST_ASSERT(!should_remember_thinking_checkpoint(&r, &st, "length"));
      TEST_ASSERT(should_remember_thinking_checkpoint(&r, &st, "stop"));
  
@@ -517,7 +517,7 @@ index 8130a9a52aa8ce1f4512b23e734553d394b7d6a5..30f79762c2d01bfe7fe41957c017f758
      r.model_syntax = SERVER_MODEL_SYNTAX_QWEN;
      r.prompt_preserves_reasoning = true;
      TEST_ASSERT(should_remember_thinking_checkpoint(&r, &st, "stop"));
-@@ -24121,6 +24332,67 @@ static void test_kv_text_stub_file(const char *dir, const char *text,
+@@ -24561,6 +24772,67 @@ static void test_kv_text_stub_file(const char *dir, const char *text,
      test_kv_text_stub_file_model(dir, text, 0, reason, tokens, payload_bytes);
  }
  
@@ -585,7 +585,7 @@ index 8130a9a52aa8ce1f4512b23e734553d394b7d6a5..30f79762c2d01bfe7fe41957c017f758
  static void test_kv_cache_lookup_uses_longest_text_prefix(void) {
      char tmpl[] = "/tmp/ds4-kv-text-prefix-test.XXXXXX";
      char *dir = mkdtemp(tmpl);
-@@ -24981,6 +25253,220 @@ static void test_thinking_checkpoint_canonical_matches_future_prompt(void) {
+@@ -25421,6 +25693,220 @@ static void test_thinking_checkpoint_canonical_matches_future_prompt(void) {
      chat_msgs_free(&history_msgs);
  }
  
@@ -806,7 +806,7 @@ index 8130a9a52aa8ce1f4512b23e734553d394b7d6a5..30f79762c2d01bfe7fe41957c017f758
  static void test_thinking_canonical_empty_content(void) {
      /* Edge case: model thinks but produces empty content (e.g. tool-less
       * thinking where answer is entirely in reasoning).  Canonical should
-@@ -25725,6 +26211,9 @@ static void ds4_server_unit_tests_run(void) {
+@@ -26173,6 +26659,9 @@ static void ds4_server_unit_tests_run(void) {
      test_kv_tool_map_filters_by_dsml_text();
      test_kv_tool_map_restores_before_prompt_render();
      test_thinking_checkpoint_canonical_matches_future_prompt();
@@ -816,7 +816,7 @@ index 8130a9a52aa8ce1f4512b23e734553d394b7d6a5..30f79762c2d01bfe7fe41957c017f758
      test_thinking_canonical_empty_content();
      test_thinking_canonical_multi_turn();
      test_thinking_canonical_with_tools_preserves_reasoning();
-@@ -25782,6 +26271,7 @@ static void ds4_server_unit_tests_run(void) {
+@@ -26232,6 +26721,7 @@ static void ds4_server_unit_tests_run(void) {
      test_kv_cache_file_size_must_fit_budget();
      test_sha1_bytes_hex_matches_known_vector();
      test_kv_cache_lookup_uses_longest_text_prefix();

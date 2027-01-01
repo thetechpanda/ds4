@@ -1,5 +1,5 @@
 diff --git a/.gitignore b/.gitignore
-index 494e9cb2..6a69018c 100644
+index 494e9cb2d6e029776e87b99ccdc348b55db67d1b..6a69018c4ebf20c297f38730fd12f7daa336c1bf 100644
 --- a/.gitignore
 +++ b/.gitignore
 @@ -41,7 +41,6 @@
@@ -11,19 +11,20 @@ index 494e9cb2..6a69018c 100644
  /tests/test_sampling
  /tests/test_web_recovery
 diff --git a/Makefile b/Makefile
-index 006582c0..f962e6f1 100644
+index 98b7ccda00d24423a06b8fb2577de1e1a71fed5e..56dc1c679d66dc1b83e1023d58ecc58021f46ea0 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -1706,7 +1706,7 @@ test-download-model:
+@@ -1718,7 +1718,8 @@ test-download-model:
  	python3 tests/test_model_download.py
  
  .PHONY: test-mistral5
--test-mistral5: ds4 ds4-server
-+test-mistral5: ds4
+-test-mistral5: ds4 ds4-agent ds4-server
++test-mistral5: ds4 ds4-agent
++test-mistral5: ds4-server
  	$(MAKE) -C gguf-tools quants-shared
  	python3 tests/test_mistral5_parity.py
  
-@@ -1800,7 +1800,7 @@ clean:
+@@ -1812,7 +1813,7 @@ clean:
  	rm -f tests/test_tp_rdma tests/test_tp_link tests/test_tp_tcp tests/test_cuda_tp_link
  	rm -f tests/test_metal_tp_spec
  	rm -f tests/test_metal_tp_cancel
@@ -33,7 +34,7 @@ index 006582c0..f962e6f1 100644
  	rm -f ds4-kernel-qwen-production tests/test_qwen4_kernels tests/test_qwen4_cuda tests/test_qwen4_cuda_production tests/test_qwen4_rocm tests/test_qwen4_vision tests/test_qwen4_prefill
  	rm -f speed-bench/session_concurrency_bench
 diff --git a/ds4.c b/ds4.c
-index 89d56861..b269af2f 100644
+index 0e7a52aa6af42f2cc0c8ff74c013cf8914519af0..65138a4e4e030286abe10e75daff2489bed5de98 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -48333,6 +48333,13 @@ static bool special_token_at(const ds4_vocab *vocab, const char *p, int *token,
@@ -64,7 +65,7 @@ index 89d56861..b269af2f 100644
  static void tokenize_span(const ds4_vocab *vocab, const char *p, size_t n, token_vec *out) {
      if (!n) return;
      bpe_tokenize_span(vocab, p, n, out);
-@@ -97220,6 +97220,7 @@ int ds4_sessions_prefill_mistral_batch(ds4_prefill_item *items, int count,
+@@ -97254,6 +97254,7 @@ int ds4_sessions_prefill_mistral_batch(ds4_prefill_item *items, int count,
              s->checkpoint_valid = false;
          }
          ds4_session_dspark_scheduler_begin_request(s);
@@ -73,7 +74,7 @@ index 89d56861..b269af2f 100644
          graphs[i]->vis_spans = NULL;
          graphs[i]->vis_span_count = 0;
 diff --git a/ds4_kvstore.c b/ds4_kvstore.c
-index 4498b1f8..e41b09ab 100644
+index 756dfd5b5d8d732df90e2db8b8a5a141e8cd71f4..a44fc24d609a86254fc61f0bd6de9b265080155d 100644
 --- a/ds4_kvstore.c
 +++ b/ds4_kvstore.c
 @@ -1361,43 +1361,6 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
@@ -251,7 +252,7 @@ index 4498b1f8..e41b09ab 100644
                  "%s: kv cache stored tokens=%d trimmed=%d reason=%s key=%s size=%.2f MiB save=%.1f ms",
                  kv_log_name(kc),
 diff --git a/ds4_server.c b/ds4_server.c
-index f4a2da01..6ceda276 100644
+index 47b607a118e29f5ecd971d05b0d64ee0caaeaa44..b5f1f1e41d37b49e0e4b76e2e04f4309c8e36284 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
 @@ -955,6 +955,9 @@ static void request_free(request *r) {
@@ -870,7 +871,7 @@ index f4a2da01..6ceda276 100644
  static void test_prefill_turn_sharing(void) {
      server_slot slots[4] = {0};
      server s = {.slots = slots, .slot_count = 4, .last_prefill_slot = 3,
-@@ -23759,38 +24214,6 @@ static void test_mistral5_tool_round_trip(void) {
+@@ -23775,38 +24230,6 @@ static void test_mistral5_tool_round_trip(void) {
      free(marked.mistral.calls.v);
  }
  
@@ -909,7 +910,7 @@ index f4a2da01..6ceda276 100644
  static void test_mistral5_chat_tool_visible_checkpoint(void) {
      server s = {0};
      pthread_mutex_init(&s.tool_mu, NULL);
-@@ -23812,7 +24235,7 @@ static void test_mistral5_chat_tool_visible_checkpoint(void) {
+@@ -23828,7 +24251,7 @@ static void test_mistral5_chat_tool_visible_checkpoint(void) {
                      "[TOOL_RESULTS]42[/TOOL_RESULTS][THINK]";
      slot_reuse hit = slot_probe_reuse_locked(&s, &slot, &r);
      TEST_ASSERT(hit.kind == REUSE_THINKING_VISIBLE);
@@ -918,7 +919,7 @@ index f4a2da01..6ceda276 100644
      TEST_ASSERT(!strcmp(r.prompt_text + hit.suffix_off,
                          "[TOOL_RESULTS]42[/TOOL_RESULTS][THINK]"));
  
-@@ -24444,6 +24867,35 @@ static void test_live_kv_keeps_replayed_turn_end_token(void) {
+@@ -24460,6 +24883,35 @@ static void test_live_kv_keeps_replayed_turn_end_token(void) {
      TEST_ASSERT(live_kv_renders_end_token(SERVER_MODEL_SYNTAX_DEEPSEEK));
      TEST_ASSERT(live_kv_renders_end_token(SERVER_MODEL_SYNTAX_DEEPSEEK41));
      TEST_ASSERT(!live_kv_renders_end_token(SERVER_MODEL_SYNTAX_GLM));
@@ -954,7 +955,7 @@ index f4a2da01..6ceda276 100644
  }
  
  static void test_qwen_checkpoint_suffix_matches_render(void) {
-@@ -32077,6 +32529,9 @@ static void ds4_server_unit_tests_run(void) {
+@@ -32093,6 +32545,9 @@ static void ds4_server_unit_tests_run(void) {
      test_responses_tool_image_output();
      test_server_image_embedding_cache();
      test_batched_prefill_round_robin();
@@ -964,7 +965,7 @@ index f4a2da01..6ceda276 100644
      test_prefill_turn_sharing();
      test_mixed_prefill_quantum_option();
      test_multimodal_prefill_resume_frontier();
-@@ -32134,7 +32589,6 @@ static void ds4_server_unit_tests_run(void) {
+@@ -32150,7 +32605,6 @@ static void ds4_server_unit_tests_run(void) {
      test_render_chat_prompt_text_renders_tools_before_system();
      test_render_glm_chat_prompt_text();
      test_mistral5_tool_round_trip();
@@ -973,7 +974,7 @@ index f4a2da01..6ceda276 100644
      test_render_qwen_chat_prompt_text();
      test_system_turn_order();
 diff --git a/tests/test_kvstore_near_tail.c b/tests/test_kvstore_near_tail.c
-index 79b6b411..f3bac33f 100644
+index 79b6b4118b717e1a3395b9430a5b79adfe0cb540..f3bac33fac47f2c8347916feac101b3376db3b5f 100644
 --- a/tests/test_kvstore_near_tail.c
 +++ b/tests/test_kvstore_near_tail.c
 @@ -19,7 +19,7 @@ struct ds4_session {
@@ -1147,7 +1148,7 @@ index 79b6b411..f3bac33f 100644
      /* Large-size metadata boundary, no payload allocation or inference. */
 diff --git a/tests/test_mistral5_vision_cache_migration.py b/tests/test_mistral5_vision_cache_migration.py
 new file mode 100644
-index 00000000..0f8ec9da
+index 0000000000000000000000000000000000000000..0f8ec9da2e7d10581deca5fed2bb5ca93c9e2eae
 --- /dev/null
 +++ b/tests/test_mistral5_vision_cache_migration.py
 @@ -0,0 +1,213 @@

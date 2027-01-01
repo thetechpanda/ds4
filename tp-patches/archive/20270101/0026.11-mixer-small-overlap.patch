@@ -1,0 +1,63 @@
+diff --git a/ds4.c b/ds4.c
+index 4c529801c1968cd867c116aa3e0e5aca3cc43273..dca06ace96cea7ddc4b7900c101fd62953356f74 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -75993,6 +75993,13 @@ static bool m5_mixer_input(ds4_m5_gpu_graph *g, const ds4_model *m,
+     bool gate_done = false;
+ #ifdef __APPLE__
+     const char *overlap = getenv("DS4_M5_BATCH_QKV_OVERLAP");
++    /* Read live: the parity fixture toggles the setting per session group. */
++    const char *small_ov = getenv("DS4_M5_MIXER_SMALL_OVERLAP");
++    /* The remaining small products (GDP decay/beta, the DSA index key) read
++     * the same normalized input and write buffers only the next section
++     * consumes, so they can share the concurrent region with the QKV/gate
++     * tiles instead of running serially after it. */
++    const bool small_overlap = small_ov && small_ov[0] != '0';
+     /* The direct padded Q8 products write different buffers and only read
+      * the shared input. Other formats can use global scratch, so restrict
+      * the concurrent region to these three proven independent launches. */
+@@ -76008,6 +76015,16 @@ static bool m5_mixer_input(ds4_m5_gpu_graph *g, const ds4_model *m,
+         if (first == 3 && gdp && overlap_gdp_gate && w[5]->type == DS4_TENSOR_Q8_0)
+             gate_done = ds4_gpu_m5_matmul_q8_0_padded_tensor(out[5], m->map, m->size,
+                         w[5]->abs_offset, w[5]->dim[0], w[5]->dim[1], g->normed, T) != 0;
++        if (first == 3 && small_overlap) {
++            for (uint32_t i = 3; i < n; i++) {
++                if (i == 5 && gate_done) continue;
++                if (!m5_graph_dense_mm(out[i], m, w[i], g->normed, T)) {
++                    M5_CC_END();
++                    return false;
++                }
++            }
++            first = n;
++        }
+         M5_CC_END();
+     }
+ #else
+diff --git a/tests/ds4_test.c b/tests/ds4_test.c
+index 8b40a31d0980455a90c6ba14bd856c925f3e5359..f222c73b67262bb3c11cd868f21faabbb34e91d9 100644
+--- a/tests/ds4_test.c
++++ b/tests/ds4_test.c
+@@ -1112,6 +1112,14 @@ static int test_m5_gdp_gate_overlap(const char *path) {
+                                        "Mistral 5 GDP gate overlap");
+ }
+ 
++/* The small mixer products (GDP decay/beta, DSA index key) moved into the
++ * concurrent QKV region run the same kernels on the same buffers; only the
++ * execution ordering changes, so the logits must be byte-identical. */
++static int test_m5_mixer_small_overlap(const char *path) {
++    return test_m5_decode_optimization(path, "DS4_M5_MIXER_SMALL_OVERLAP",
++                                       "Mistral 5 mixer small overlap");
++}
++
+ /* The server's serial trial decodes the 1024-phase token scalar (count=1)
+  * while the packed trial decodes it batched (count=2). The prefill is
+  * bit-exact under M5_Q8_EXACT, so any residual divergence must come from the
+@@ -8727,6 +8735,8 @@ int main(int argc, char **argv) {
+         return test_m5_gdp_gate_overlap(argv[2]);
+     if (argc == 3 && !strcmp(argv[1], "--mistral5-decode-batch-vs-scalar"))
+         return test_m5_decode_batch_vs_scalar(argv[2]);
++    if (argc == 3 && !strcmp(argv[1], "--mistral5-mixer-small-overlap"))
++        return test_m5_mixer_small_overlap(argv[2]);
+ #endif
+     bool run_all = argc == 1;
+     bool selected[sizeof(test_entries) / sizeof(test_entries[0])] = {0};

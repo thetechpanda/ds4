@@ -13,10 +13,10 @@ index 9abf285e3234efdd256f4c9ad5e6db2e8d866ae5..ad987ac003a5c81031ee7334d0b51a3b
  /tests/test_v41_indexer_score
  /tests/test_deepseek41_prefill
 diff --git a/Makefile b/Makefile
-index 0e997fc0c221d51c99c66e53e00405c231e88000..6c7e7c587699609a93885fa9f7542619e0e51a50 100644
+index cdb4c54613d95a3e8cb072eb2364d42093511b56..4515bdd05353c767adda5c515856055f67a382ec 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -1310,10 +1310,10 @@ tests/test_qwen4_resident_arithmetic: tests/test_qwen4_resident_arithmetic.o $(f
+@@ -1322,10 +1322,10 @@ tests/test_qwen4_resident_arithmetic: tests/test_qwen4_resident_arithmetic.o $(f
  
  .PHONY: test-qwen4-resident-arithmetic
  test-qwen4-resident-arithmetic: tests/test_qwen4_resident_arithmetic
@@ -31,7 +31,7 @@ index 0e997fc0c221d51c99c66e53e00405c231e88000..6c7e7c587699609a93885fa9f7542619
  endif
  
  tests/test_qwen4_prefill.o: tests/test_qwen4_prefill.c ds4.h
-@@ -1669,6 +1669,9 @@ clean:
+@@ -1681,6 +1681,9 @@ clean:
  	rm -f tests/test_qwen4_generation
  	rm -f tests/test_qwen4_resident_arithmetic
  	rm -f tests/test_qwen4_ple_prefetch
@@ -109,10 +109,10 @@ index 0000000000000000000000000000000000000000..4c6a5a328881475773f1f51399a09e24
 +and checkpoint tests, long-context replay, CUDA execution, and performance
 +comparisons remain pending; synthetic parity does not establish a speedup.
 diff --git a/docs/QWEN38_FLASH_NEXT.md b/docs/QWEN38_FLASH_NEXT.md
-index 8ed6827f1a05d2e090d7055ddfde1194aee36228..d99c60f4a594c550c05dcdc105200d2acac52b8f 100644
+index 3143ce31cd8212c474616b511a19a804f1a62b1d..65635bb373bb9e6e7d190962f6e7052dba74f03d 100644
 --- a/docs/QWEN38_FLASH_NEXT.md
 +++ b/docs/QWEN38_FLASH_NEXT.md
-@@ -158,30 +158,31 @@ default. The 1024-token example above saves memory on smaller Macs.
+@@ -157,30 +157,31 @@ default. The 1024-token example above saves memory on smaller Macs.
  
  Use the same model options with `ds4-agent` or `ds4-server`.
  Add `--mtp` for speculative decoding using the built-in MTP weights.
@@ -152,7 +152,7 @@ index 8ed6827f1a05d2e090d7055ddfde1194aee36228..d99c60f4a594c550c05dcdc105200d2a
  Without `--mtp`, this setting has no effect.
  
  `ds4-bench` benchmarks ordinary decoding; it does not accept `--mtp`.
-@@ -471,11 +472,18 @@ make tests/test_qwen4_generation
+@@ -469,11 +470,18 @@ make tests/test_qwen4_generation
    --ssd-streaming --chunk 128 --ctx 8192 --tokens 5760
  ```
  
@@ -177,10 +177,10 @@ index 8ed6827f1a05d2e090d7055ddfde1194aee36228..d99c60f4a594c550c05dcdc105200d2a
  Omit `--ssd-streaming` on a machine that can keep the model resident. The
  test checks explicit chunk precedence, progress frontiers, greedy tokens and
 diff --git a/docs/SPECULATIVE_DECODING.md b/docs/SPECULATIVE_DECODING.md
-index 9726dfcb85d51fa2f06635ae98e2c14625f33155..a689e8b72138819bec787fe3be97172cd9396618 100644
+index 9b7133bb95b1490f271858359804becc1171ae32..21ffc4f9096e9596c9e441a29ab3c2afbc630bb6 100644
 --- a/docs/SPECULATIVE_DECODING.md
 +++ b/docs/SPECULATIVE_DECODING.md
-@@ -140,21 +140,18 @@ describes training this module over multiple steps and using QSA in it.
+@@ -139,21 +139,18 @@ describes training this module over multiple steps and using QSA in it.
  These weights are already included in the GGUF; no separate draft model is
  needed.
  
@@ -211,10 +211,10 @@ index 9726dfcb85d51fa2f06635ae98e2c14625f33155..a689e8b72138819bec787fe3be97172c
  The cycle drafts one token ahead by default and engages a **second, chained
  draft** (one extra nextn-layer step conditioned on the predictor's own
 diff --git a/ds4.c b/ds4.c
-index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb1360a9e03f 100644
+index edadcb69bfa8e01b24fcf1ee618977998e99e9f1..3e89efa20076b0667930ede20339cd80057b2085 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -1208,7 +1208,7 @@ static uint32_t qwen4_attention_dense_rows(uint32_t pos0, uint32_t n_tokens, uin
+@@ -1209,7 +1209,7 @@ static uint32_t qwen4_attention_dense_rows(uint32_t pos0, uint32_t n_tokens, uin
      return n_dense < n_tokens ? (uint32_t)n_dense : n_tokens;
  }
  
@@ -223,7 +223,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
                                               uint32_t k_blocks, bool mtp, bool cache_only) {
      return !cache_only && n_tokens != 0u &&
             (mtp || qwen4_attention_dense_rows(pos0, n_tokens, k_blocks) < n_tokens);
-@@ -1433,14 +1433,15 @@ static int g_ds4_lock_fd = -1;
+@@ -1438,14 +1438,15 @@ static int g_ds4_lock_fd = -1;
  #define DS4_MAYBE_UNUSED
  #endif
  
@@ -243,7 +243,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
      return -1;
  }
  
-@@ -25312,7 +25313,7 @@ static bool metal_graph_ported_m5_decode_feature_enabled(
+@@ -25339,7 +25340,7 @@ static bool metal_graph_ported_m5_decode_feature_enabled(
           (pre_m5_disable_env && getenv(pre_m5_disable_env) != NULL))) {
          return false;
      }
@@ -252,7 +252,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
  #else
      (void)pre_m5_disable_env;
      (void)m5_disable_env;
-@@ -25357,7 +25358,7 @@ static bool metal_graph_hc_expand_fusion_eligible(const ds4_gpu_graph *g,
+@@ -25384,7 +25385,7 @@ static bool metal_graph_hc_expand_fusion_eligible(const ds4_gpu_graph *g,
             !g->quality && !g->ssd_streaming && !g->ssd_streaming_cold &&
             !decode_stage_profile &&
             metal_graph_debug_get_config()->prefix == NULL &&
@@ -261,7 +261,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
             getenv("DS4_METAL_DISABLE_HC_EXPAND_PRODUCER_FUSE") == NULL;
  #else
      (void)g; (void)decode_stage_profile;
-@@ -25390,7 +25391,7 @@ static bool metal_graph_encode_decode_layer_phase(
+@@ -25417,7 +25418,7 @@ static bool metal_graph_encode_decode_layer_phase(
      const bool fuse_attn_inv_rope =
          getenv("DS4_METAL_DISABLE_PRE_M5_ATTN_INV_ROPE_FUSE") == NULL &&
          (ds4_gpu_device_is_pre_m5_apple_silicon() ||
@@ -270,7 +270,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
          ds4_gpu_decode_attn_rope_fuse_available() != 0;
      /* The backend's consumed flag is process-global and remains true after a
       * gathered-attention layer. Track whether this layer actually armed the
-@@ -25601,7 +25602,7 @@ static bool metal_graph_encode_decode_layer_phase(
+@@ -25628,7 +25629,7 @@ static bool metal_graph_encode_decode_layer_phase(
              !metal_graph_use_reference_hc_decode() &&
              getenv("DS4_METAL_DISABLE_PRE_M5_HC_NORM_MIX_FUSE") == NULL &&
              (ds4_gpu_device_is_pre_m5_apple_silicon() ||
@@ -279,7 +279,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
              ds4_gpu_hc_rms_norm_mix_f16_available() != 0;
          if (ok && fuse_hc_norm && !g->hc_expand_pending) {
              const int fused = metal_graph_hc_pre_f32_fused(
-@@ -25986,7 +25987,7 @@ static bool metal_graph_encode_decode_layer_phase(
+@@ -26013,7 +26014,7 @@ static bool metal_graph_encode_decode_layer_phase(
                  phase == METAL_DECODE_LAYER_FULL &&
                  getenv("DS4_METAL_DISABLE_PRE_M5_QKV_NORM_KV_STORE_FUSE") == NULL &&
                  (ds4_gpu_device_is_pre_m5_apple_silicon() ||
@@ -288,7 +288,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
                  ds4_gpu_kv_rope_fp8_fuse_available() != 0) {
  #if defined(__APPLE__)
                  {
-@@ -26217,7 +26218,7 @@ static bool metal_graph_encode_decode_layer_phase(
+@@ -26244,7 +26245,7 @@ static bool metal_graph_encode_decode_layer_phase(
              !metal_graph_use_reference_compressor_pair_proj() &&
              getenv("DS4_METAL_DISABLE_PRE_M5_COMPRESSOR_QUAD_STORE") == NULL &&
              (ds4_gpu_device_is_pre_m5_apple_silicon() ||
@@ -297,7 +297,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
              layer->indexer_compressor_kv && layer->indexer_compressor_gate &&
              layer->indexer_compressor_ape &&
              layer->indexer_compressor_kv->type == DS4_TENSOR_F16 &&
-@@ -27241,7 +27242,7 @@ static bool metal_graph_encode_decode_layer_phase(
+@@ -27268,7 +27269,7 @@ static bool metal_graph_encode_decode_layer_phase(
              !metal_graph_use_reference_hc_decode() &&
              getenv("DS4_METAL_DISABLE_PRE_M5_HC_NORM_MIX_FUSE") == NULL &&
              (ds4_gpu_device_is_pre_m5_apple_silicon() ||
@@ -306,7 +306,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
              ds4_gpu_hc_rms_norm_mix_f16_available() != 0;
          if (ok && fuse_hc_norm && !g->hc_expand_pending) {
              const int fused = metal_graph_hc_pre_f32_fused(
-@@ -27424,13 +27425,13 @@ static bool metal_graph_encode_decode_layer_phase(
+@@ -27451,13 +27452,13 @@ static bool metal_graph_encode_decode_layer_phase(
              (!ds4_gpu_device_is_pre_m5_apple_silicon() ||
               getenv("DS4_METAL_DISABLE_PRE_M5_ROUTER_SHARED_FUSE") == NULL) &&
              (ds4_gpu_device_is_pre_m5_apple_silicon() ||
@@ -322,7 +322,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
              if (fuse_router_project_select) {
                  const int fused =
                      ds4_gpu_router_project_select_fused_tensor(
-@@ -27497,7 +27498,7 @@ static bool metal_graph_encode_decode_layer_phase(
+@@ -27524,7 +27525,7 @@ static bool metal_graph_encode_decode_layer_phase(
              layer->ffn_gate_tid2eid == NULL &&
              !metal_graph_tp_ablate("router") &&
              getenv("DS4_METAL_DISABLE_M5_ROUTER_PROJECT_SELECT_FUSE") == NULL &&
@@ -331,7 +331,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
              const int fused = ds4_gpu_router_project_select_fused_tensor(
                      metal_graph_router_logits(g),
                      metal_graph_router_probs(g),
-@@ -28388,7 +28389,7 @@ static bool metal_graph_encode_decode_layer_phase(
+@@ -28415,7 +28416,7 @@ static bool metal_graph_encode_decode_layer_phase(
  #if defined(__APPLE__)
          ok && tp_split_shared &&
          getenv("DS4_METAL_DISABLE_M5_TP_PARALLEL_FFN") == NULL &&
@@ -340,7 +340,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
          !g->quality && !g->ssd_streaming && !g->ssd_streaming_cold &&
          !decode_stage_profile && !keep_ffn_out &&
          !metal_graph_directional_steering_ffn_enabled(g) &&
-@@ -34822,7 +34823,7 @@ static bool metal_graph_encode_layer_ffn_batch(
+@@ -34849,7 +34850,7 @@ static bool metal_graph_encode_layer_ffn_batch(
      const bool tp_batched_backend = true;
  #else
      const bool tp_batched_backend =
@@ -349,7 +349,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
          getenv("DS4_METAL_DISABLE_TP_BATCH_MOE") == NULL;
  #endif
      const bool tp_batched_moe = tp_split_batch_moe && !g->quality && !g->ssd_streaming &&
-@@ -59381,7 +59382,7 @@ static bool glm_graph_forward_indexed_tokens(
+@@ -59430,7 +59431,7 @@ static bool glm_graph_forward_indexed_tokens(
              if (n_tokens <= 8u && (glm_decode_ablate_mask() & DS4_GLM_ABLATE_ATTN_OUT)) { /* ablate */ } else
              if (tp_attn_head_split &&
                  !g->quality &&
@@ -358,7 +358,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
                  n_tokens >= 32u) {
                  const uint64_t k_cnt = g->heads_dim / 2u;
                  const uint32_t sliced_rows = n_tokens & ~31u;
-@@ -62382,7 +62383,15 @@ static const ds4_vision_span *qwen4_fake_spans(size_t *count) {
+@@ -62431,7 +62432,15 @@ static const ds4_vision_span *qwen4_fake_spans(size_t *count) {
      X(moe_lists) X(moe_counts) X(sh_gate) X(sh_up) X(sh_mid) X(sh_out) \
      X(hc_u) X(hc_lo_act)
  
@@ -374,7 +374,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
      uint32_t ctx_cap;
      uint32_t pos;
      uint32_t cap_tokens;
-@@ -62921,12 +62930,13 @@ static void qwen4_graph_reset(ds4_qwen4_gpu_graph *g) {
+@@ -62970,12 +62979,13 @@ static void qwen4_graph_reset(ds4_qwen4_gpu_graph *g) {
  }
  
  /* rows > 0 limits the product to a contiguous leading prefix of w. */
@@ -389,7 +389,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
      /* Qwen's recurrent graph uses FP32 activation buffers. Keep its projection
       * dispatch separate so each backend can select bulk and decode kernels. */
      if (in_dim <= UINT32_MAX && out_dim <= UINT32_MAX)
-@@ -62934,23 +62944,27 @@ static bool qwen4_gemv_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_t
+@@ -62983,23 +62993,27 @@ static bool qwen4_gemv_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_t
                                             w->type, n_tok, (uint32_t)in_dim, (uint32_t)out_dim);
  #else
  
@@ -424,7 +424,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
          (in_dim % 32) == 0 && (out_dim % 32) == 0 && getenv("DS4_QWEN4_NO_BATCH_MM") == NULL &&
          ds4_gpu_tensor_bytes(x) >= 32u * in_dim * sizeof(float) &&
          ds4_gpu_tensor_bytes(out) >= 32u * out_dim * sizeof(float)) {
-@@ -62993,9 +63007,9 @@ static bool qwen4_gemv_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_t
+@@ -63042,9 +63056,9 @@ static bool qwen4_gemv_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_t
      return rc != 0;
  }
  
@@ -436,7 +436,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
  }
  
  /* DS4_QWEN4_MTP_DRAFT_VOCAB=<file>: token ids, one per line, most frequent
-@@ -63104,7 +63118,7 @@ static bool qwen4_graph_hc_mix(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+@@ -63153,7 +63167,7 @@ static bool qwen4_graph_hc_mix(ds4_qwen4_gpu_graph *g, const ds4_model *m,
          up->type != DS4_TENSOR_Q8_0) {
          /* prefill: the up projection as a GEMM over the activated low-rank rows */
          return ok && ds4_gpu_qwen4_hc_lo_act_tensor(g->hc_lo_act, g->lo, T, DS4_N_HC, DS4_N_HC_LOWRANK) &&
@@ -445,7 +445,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
                 ds4_gpu_qwen4_hc_mix_rows_tensor(g->mixed, g->hc_u, g->xn, T, DS4_N_EMBD, DS4_N_HC);
      }
      if (T == 3u && g->verify_rows_exact) {
-@@ -63148,8 +63162,8 @@ static bool qwen4_graph_linear(ds4_qwen4_gpu_graph *g, const ds4_model *m, const
+@@ -63197,8 +63211,8 @@ static bool qwen4_graph_linear(ds4_qwen4_gpu_graph *g, const ds4_model *m, const
              l->lin_qkv->abs_offset, l->lin_gate->abs_offset, DS4_N_EMBD,
              l->lin_qkv->dim[1], l->lin_gate->dim[1], g->mixed, T) != 0;
      }
@@ -456,7 +456,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
          return false;
      }
      bool ok;
-@@ -63161,8 +63175,8 @@ static bool qwen4_graph_linear(ds4_qwen4_gpu_graph *g, const ds4_model *m, const
+@@ -63210,8 +63224,8 @@ static bool qwen4_graph_linear(ds4_qwen4_gpu_graph *g, const ds4_model *m, const
                                              DS4_N_EMBD, g->snap_after_first ? g->snap_lin_hist[il] : NULL, 0u,
                                              g->snap_after_second ? g->snap2_lin_hist[il] : NULL, 1u) != 0;
      } else {
@@ -467,7 +467,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
               ds4_gpu_qwen4_conv_stream_tensor(g->qkv, g->layer_lin_hist[il], m->map, m->size, l->lin_conv->abs_offset,
                                                T, conv_dim, DS4_N_LIN_CONV, true) &&
               ds4_gpu_qwen4_gdn_prep_tensor(g->qkv, g->ga, g->gb, m->map, m->size, l->lin_a->abs_offset,
-@@ -63179,16 +63193,24 @@ static bool qwen4_graph_linear(ds4_qwen4_gpu_graph *g, const ds4_model *m, const
+@@ -63228,16 +63242,24 @@ static bool qwen4_graph_linear(ds4_qwen4_gpu_graph *g, const ds4_model *m, const
          ok = ds4_gpu_qwen4_gdn_out_tensor(g->lin_o, g->z, m->map, m->size, l->lin_norm->abs_offset, T,
                                            DS4_N_LIN_V_HEAD, DS4_N_LIN_HEAD_DIM, DS4_RMS_EPS) != 0;
      }
@@ -495,7 +495,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
      return ds4_gpu_qwen4_attn_decode_tensor(out, q, gate, g->layer_k_cache[il],
              g->layer_v_cache[il], g->sel_tokens, g->n_sel, parent_rows <= 2u ? g->attn_part : NULL,
              rows, DS4_N_HEAD, DS4_N_HEAD_KV, DS4_N_HEAD_DIM, pos0, use_sel, g->sel_stride, scale) != 0;
-@@ -63293,7 +63315,7 @@ static bool qwen4_graph_attention_cache(ds4_qwen4_gpu_graph *g, const ds4_model
+@@ -63342,7 +63364,7 @@ static bool qwen4_graph_attention_cache(ds4_qwen4_gpu_graph *g, const ds4_model
      {
          /* Historical predictor rows need keys and values only. Keep their
           * projection kernels and K normalization identical to a full step. */
@@ -504,7 +504,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
          if (ok && qwen4_graph_fused(g, T)) {
              ds4_gpu_tensor *outs[4] = { g->kp, g->vp, need_iq ? g->iq : g->ik, g->ik };
              const uint64_t offs[4] = { l->attn_k->abs_offset, l->attn_v->abs_offset,
-@@ -63308,10 +63330,10 @@ static bool qwen4_graph_attention_cache(ds4_qwen4_gpu_graph *g, const ds4_model
+@@ -63357,10 +63379,10 @@ static bool qwen4_graph_attention_cache(ds4_qwen4_gpu_graph *g, const ds4_model
              ok = ds4_gpu_qwen4_multi_gemv_tensor(g->mixed, T, DS4_N_EMBD, need_iq ? 4u : 3u,
                                                  outs, m->map, m->size, offs, types, rows) != 0;
          } else if (ok) {
@@ -519,7 +519,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
          }
          if (!ok) return false;
      }
-@@ -63371,7 +63393,7 @@ static bool qwen4_graph_attention(ds4_qwen4_gpu_graph *g, const ds4_model *m, co
+@@ -63420,7 +63442,7 @@ static bool qwen4_graph_attention(ds4_qwen4_gpu_graph *g, const ds4_model *m, co
                                    uint32_t il, uint32_t pos0, uint32_t T) {
      return qwen4_graph_attention_cache(g, m, l, il, pos0, T, false) &&
             qwen4_graph_attention_core_rows(g, il, pos0, T) &&
@@ -528,7 +528,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
  }
  
  /* router GEMV, top-k (+ shared gate logit), experts with the shared expert as
-@@ -63390,7 +63412,7 @@ static bool qwen4_graph_moe_impl(ds4_qwen4_gpu_graph *g, const ds4_model *m, con
+@@ -63439,7 +63461,7 @@ static bool qwen4_graph_moe_impl(ds4_qwen4_gpu_graph *g, const ds4_model *m, con
      const bool profile = !g->ssd_streaming && T > 8u && getenv("DS4_QWEN4_MOE_PROFILE") != NULL;
      double elapsed[7] = {0}, last = 0;
      if (!qwen4_moe_profile_boundary(profile, &last, &elapsed[0])) return false;
@@ -537,7 +537,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
                ds4_gpu_qwen4_router_topk_tensor(g->selected, g->weights, g->router, g->mixed, m->map, m->size,
                                                 l->ffn_gate_inp_shexp->abs_offset, l->ffn_gate_inp_shexp->type,
                                                 DS4_N_EMBD, g->sh_gate_logit, T, DS4_N_EXPERT, DS4_N_EXPERT_USED) &&
-@@ -63435,7 +63457,9 @@ static bool qwen4_graph_moe_impl(ds4_qwen4_gpu_graph *g, const ds4_model *m, con
+@@ -63484,7 +63506,9 @@ static bool qwen4_graph_moe_impl(ds4_qwen4_gpu_graph *g, const ds4_model *m, con
       * and the tiles run nearly empty.  Above this row count the GEMM wins;
       * below it the per-token expert path does, by 4% at sixteen rows. */
  #ifdef DS4_HAS_QWEN4_METAL
@@ -548,7 +548,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
  #else
      /* At 64 rows the BF16 tile still costs about as much as the row kernel
       * on GB10 and gfx1151. By 256 rows each expert has enough work to reuse it. */
-@@ -63485,12 +63509,12 @@ static bool qwen4_graph_moe_impl(ds4_qwen4_gpu_graph *g, const ds4_model *m, con
+@@ -63534,12 +63558,12 @@ static bool qwen4_graph_moe_impl(ds4_qwen4_gpu_graph *g, const ds4_model *m, con
              DS4_N_EMBD, DS4_N_FF_EXP, g->cap_tokens,
              l->ffn_gate_shexp->abs_offset, l->ffn_up_shexp->abs_offset,
              l->ffn_down_shexp->abs_offset,
@@ -566,7 +566,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
          ok = ok && ds4_gpu_qwen4_moe_reduce_tensor(
              g->blk, g->part, g->weights, g->sh_gate_logit, mm ? g->sh_out : NULL,
              defer_hc ? NULL : g->R, defer_hc ? NULL : g->inj,
-@@ -63509,8 +63533,8 @@ static bool qwen4_graph_moe_impl(ds4_qwen4_gpu_graph *g, const ds4_model *m, con
+@@ -63558,8 +63582,8 @@ static bool qwen4_graph_moe_impl(ds4_qwen4_gpu_graph *g, const ds4_model *m, con
                                                   l->ffn_gate_exps->type, DS4_N_EXPERT, T, DS4_N_EXPERT_USED,
                                                   DS4_N_EXPERT_USED, DS4_N_EMBD, DS4_N_FF_EXP, g->cap_tokens) &&
                   qwen4_moe_profile_boundary(profile, &last, &elapsed[2]) &&
@@ -577,7 +577,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
                   ds4_gpu_swiglu_tensor(g->sh_mid, g->sh_gate, g->sh_up, T * DS4_N_FF_EXP, 0.0f, 1.0f) &&
                   qwen4_moe_profile_boundary(profile, &last, &elapsed[3]);
          }
-@@ -63520,7 +63544,7 @@ static bool qwen4_graph_moe_impl(ds4_qwen4_gpu_graph *g, const ds4_model *m, con
+@@ -63569,7 +63593,7 @@ static bool qwen4_graph_moe_impl(ds4_qwen4_gpu_graph *g, const ds4_model *m, con
                                                    DS4_N_EXPERT_USED, DS4_N_EXPERT_USED, DS4_N_FF_EXP, DS4_N_EMBD,
                                                    g->cap_tokens) &&
                   qwen4_moe_profile_boundary(profile, &last, &elapsed[4]) &&
@@ -586,7 +586,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
                   qwen4_moe_profile_boundary(profile, &last, &elapsed[5]);
          }
          if (ok) {
-@@ -63541,10 +63565,10 @@ static bool qwen4_graph_moe_impl(ds4_qwen4_gpu_graph *g, const ds4_model *m, con
+@@ -63590,10 +63614,10 @@ static bool qwen4_graph_moe_impl(ds4_qwen4_gpu_graph *g, const ds4_model *m, con
       * is read once per row, 5 MB of Q8 per row and layer.  Single tokens and
       * verify rows keep the slot. */
      if (ok && shared_dense) {
@@ -600,7 +600,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
      }
      /* Sixteen rows pick ten experts each but only a third as many distinct
       * ones: the grouped kernels read every expert once per four rows that
-@@ -63776,9 +63800,10 @@ static bool qwen4_graph_stage_inputs(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+@@ -63825,9 +63849,10 @@ static bool qwen4_graph_stage_inputs(ds4_qwen4_gpu_graph *g, const ds4_model *m,
   * everything is causal by construction because the recurrent kernels walk
   * tokens in order and attention reads the caches written for the same
   * chunk.  g->R keeps the pre-mixer streams of every row afterwards. */
@@ -614,7 +614,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
      if (!g || T == 0 || T > g->cap_tokens || g->pos + T > g->ctx_cap) return false;
      if (all_rows && T > g->n_logit_rows) return false;
      const uint32_t pos0 = g->pos;
-@@ -63815,6 +63840,10 @@ static bool qwen4_graph_forward_tokens_impl(ds4_qwen4_gpu_graph *g,
+@@ -63864,6 +63889,10 @@ static bool qwen4_graph_forward_tokens_impl(ds4_qwen4_gpu_graph *g,
          (!ple_overlap && !qwen4_graph_stage_ple(g, m, tokens, T, NULL)))) return false;
      const double t1 = timing ? now_sec() : 0.0;
      if (!glm_graph_begin_commands_if_needed()) return false;
@@ -625,7 +625,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
      bool ok = true;
      /* DS4_QWEN4_TIMING=2 on prefill batches: sync after each stage group and
       * report GPU ms per group (adds sync overhead; diagnostics only) */
-@@ -63907,7 +63936,7 @@ qwen_encode_layer:
+@@ -63956,7 +63985,7 @@ qwen_encode_layer:
                   * buffers have the same capacity, including for later prefill. */
                  ds4_gpu_tensor *swap = g->R; g->R = g->hc_u; g->hc_u = swap;
                  swap = g->inj; g->inj = g->inj_alt; g->inj_alt = swap;
@@ -634,7 +634,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
                      ds4_gpu_qwen4_hc_gate_mix_tensor(g->mixed, g->xn, g->lo, m->map, m->size,
                          l->hc_ffn_up->abs_offset, l->hc_ffn_up->type, T, DS4_N_EMBD, DS4_N_HC, DS4_N_HC_LOWRANK);
              }
-@@ -63971,7 +64000,7 @@ qwen_layer_done:
+@@ -64020,7 +64049,7 @@ qwen_layer_done:
  #undef QWEN4_PROF
      if (ok && logits_out && all_rows) {
          ok = qwen4_graph_hc_mix(g, m, w->output_hc_norm, w->output_hc_down, w->output_hc_up, NULL, T) &&
@@ -643,7 +643,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
      } else if (ok && logits_out) {
          /* final mixer on the last token only */
          ds4_gpu_tensor *last = ds4_gpu_tensor_view(g->R, (uint64_t)(T - 1u) * hc_dim * sizeof(float),
-@@ -63984,7 +64013,7 @@ qwen_layer_done:
+@@ -64033,7 +64062,7 @@ qwen_layer_done:
              g->R = R_save;
              ds4_gpu_tensor_free(last);
          }
@@ -652,7 +652,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
      }
      if (ok && g->mtp_R) {
          const uint64_t row_bytes = (uint64_t)hc_dim * sizeof(float);
-@@ -64027,17 +64056,28 @@ qwen_layer_done:
+@@ -64076,17 +64105,28 @@ qwen_layer_done:
          g->snap2_valid = ok;
          g->snap_after_second = false;
      }
@@ -683,7 +683,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
  }
  
  /* Copy the recurrent state (GDN states and conv histories, PLE history and
-@@ -64228,7 +64268,7 @@ static bool qwen4_graph_mtp_project(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+@@ -64277,7 +64317,7 @@ static bool qwen4_graph_mtp_project(ds4_qwen4_gpu_graph *g, const ds4_model *m,
          return ds4_gpu_qwen4_mtp_project_tensor(g->mtp_proj, g->mtp_cat, m->map, m->size,
              l->nextn_eh_proj->abs_offset, DS4_N_EMBD, DS4_N_HC, T) != 0;
  #endif
@@ -692,7 +692,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
  }
  
  /* The steering bank contains trunk layers only. The predictor remains
-@@ -64284,6 +64324,8 @@ static bool qwen4_graph_mtp_cache_steps(ds4_qwen4_gpu_graph *g, const ds4_model
+@@ -64333,6 +64373,8 @@ static bool qwen4_graph_mtp_cache_steps(ds4_qwen4_gpu_graph *g, const ds4_model
                                          const int *next_tokens, uint32_t T, uint32_t idx) {
      if (!g->mtp_R || !T || T > 3u || idx > g->mtp_pos || idx > g->ctx_cap ||
          T > g->ctx_cap - idx || row > g->cap_tokens || T > g->cap_tokens - row) return false;
@@ -701,7 +701,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
      ds4_gpu_tensor *R = g->R;
      bool ok = qwen4_graph_mtp_input(g, m, w, row, next_tokens, T);
      g->R = g->mtp_R;
-@@ -64299,6 +64341,7 @@ static bool qwen4_graph_mtp_cache_steps(ds4_qwen4_gpu_graph *g, const ds4_model
+@@ -64348,6 +64390,7 @@ static bool qwen4_graph_mtp_cache_steps(ds4_qwen4_gpu_graph *g, const ds4_model
              g->mtp_tail_next_token = next_tokens[T - 1u];
          }
      }
@@ -709,7 +709,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
      return ok;
  }
  
-@@ -64350,6 +64393,8 @@ static bool qwen4_graph_mtp_steps(ds4_qwen4_gpu_graph *g, const ds4_model *m, co
+@@ -64399,6 +64442,8 @@ static bool qwen4_graph_mtp_steps(ds4_qwen4_gpu_graph *g, const ds4_model *m, co
                                   float *logits_out, int *draft_out) {
      if (!g->mtp_R || T == 0u || T > 3u || idx > g->mtp_pos || idx > g->ctx_cap || T > g->ctx_cap - idx ||
          row > g->cap_tokens || T > g->cap_tokens - row) return false;
@@ -718,7 +718,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
      const uint32_t E = DS4_N_EMBD, hc = DS4_N_HC;
      const uint32_t il = DS4_N_LAYER - 1u;
      const ds4_layer_weights *l = &w->layer[il];
-@@ -64374,7 +64419,7 @@ static bool qwen4_graph_mtp_steps(ds4_qwen4_gpu_graph *g, const ds4_model *m, co
+@@ -64423,7 +64468,7 @@ static bool qwen4_graph_mtp_steps(ds4_qwen4_gpu_graph *g, const ds4_model *m, co
          ok = last && qwen4_graph_hc_mix(g, m, l->nextn_hc_head_norm, l->nextn_hc_head_down, l->nextn_hc_head_up, NULL, 1) &&
               (gathered ? ds4_gpu_qwen4_matmul_q8_0_weights_tensor(g->logits, g->draft_head, (uint32_t)w->output->dim[0],
                                                                    head_rows, g->mixed) != 0
@@ -727,7 +727,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
      }
      g->R = R_save;
      if (ok && gpu_argmax) ok = ds4_gpu_qwen4_argmax_tensor(g->mtp_argmax, g->mtp_argmax_tmp,
-@@ -64405,6 +64450,7 @@ static bool qwen4_graph_mtp_steps(ds4_qwen4_gpu_graph *g, const ds4_model *m, co
+@@ -64454,6 +64499,7 @@ static bool qwen4_graph_mtp_steps(ds4_qwen4_gpu_graph *g, const ds4_model *m, co
              g->mtp_tail_next_token = next_tokens[T - 1u];
          }
      }
@@ -735,7 +735,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
      return ok;
  }
  
-@@ -64431,6 +64477,8 @@ static bool qwen4_graph_mtp_chain_step(ds4_qwen4_gpu_graph *g, const ds4_model *
+@@ -64480,6 +64526,8 @@ static bool qwen4_graph_mtp_chain_step(ds4_qwen4_gpu_graph *g, const ds4_model *
      qwen4_ref_row(m, w->token_embd, (uint64_t)next_token, g->host_row);
      if (!ds4_gpu_tensor_write(g->mtp_e, 0, g->host_row, emb_bytes) ||
          !glm_graph_begin_commands_if_needed()) return false;
@@ -744,7 +744,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
      ds4_gpu_tensor *R_save = g->R;
      ds4_gpu_tensor *last = NULL;
      bool ok = true;
-@@ -64468,7 +64516,7 @@ static bool qwen4_graph_mtp_chain_step(ds4_qwen4_gpu_graph *g, const ds4_model *
+@@ -64517,7 +64565,7 @@ static bool qwen4_graph_mtp_chain_step(ds4_qwen4_gpu_graph *g, const ds4_model *
          last = ds4_gpu_tensor_view(g->mtp_R, 0, hc * emb_bytes);
          g->R = last;
          ok = last && qwen4_graph_hc_mix(g, m, l->nextn_hc_head_norm, l->nextn_hc_head_down, l->nextn_hc_head_up, NULL, 1) &&
@@ -753,7 +753,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
      }
      g->R = R_save;
      if (ok) ok = ds4_gpu_qwen4_argmax_tensor(g->mtp_argmax, g->mtp_argmax_tmp, g->logits, chain_head_rows) != 0;
-@@ -64484,6 +64532,7 @@ static bool qwen4_graph_mtp_chain_step(ds4_qwen4_gpu_graph *g, const ds4_model *
+@@ -64533,6 +64581,7 @@ static bool qwen4_graph_mtp_chain_step(ds4_qwen4_gpu_graph *g, const ds4_model *
          g->mtp_pos = idx + 1u;
          g->mtp_last_rows = 1u;
      }
@@ -761,7 +761,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
      return ok;
  }
  
-@@ -65886,7 +65935,7 @@ static bool ds4_engine_dspark_seed_batch_enabled(const ds4_engine *e,
+@@ -65942,7 +65991,7 @@ static bool ds4_engine_dspark_seed_batch_enabled(const ds4_engine *e,
       * existing schedule. No sampling decision is changed by this dispatch. */
      return e->backend == DS4_BACKEND_METAL && !e->ssd_streaming &&
             !e->dspark_exact_sampling &&
@@ -770,7 +770,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
             layer->ffn_gate_exps && layer->ffn_down_exps &&
             ((layer->ffn_gate_exps->type == DS4_TENSOR_IQ2_XXS &&
               layer->ffn_down_exps->type == DS4_TENSOR_Q2_K) ||
-@@ -68502,10 +68551,8 @@ static int qwen4_session_load_payload(ds4_session *s, FILE *fp, const uint32_t *
+@@ -68557,10 +68606,8 @@ static int qwen4_session_load_payload(ds4_session *s, FILE *fp, const uint32_t *
      }
      uint32_t mtp_rows = 0, tail = 0;
      int rc = payload_read_u32(fp, &mtp_rows, remaining, err, errlen);
@@ -783,7 +783,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
          payload_set_err(err, errlen, "KV checkpoint predictor prefix or pending row is invalid");
          rc = 1;
      }
-@@ -85362,7 +85409,8 @@ static int ds4_session_qwen4_spec_cycle(ds4_session *s, int first_token, float t
+@@ -85565,7 +85612,8 @@ static int ds4_session_qwen4_spec_cycle(ds4_session *s, int first_token, float t
      g->snap2_valid = false;
      g->verify_rows_exact = deep;
      ds4_gpu_qwen4_set_verify_rows_exact(deep);
@@ -793,7 +793,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
      ds4_gpu_qwen4_set_verify_rows_exact(false);
      g->verify_rows_exact = false;
      g->snap_after_second = false;
-@@ -86637,7 +86685,8 @@ static int ds4_session_sync_internal(ds4_session *s, const ds4_tokens *prompt, c
+@@ -86858,7 +86906,8 @@ static int ds4_session_sync_internal(ds4_session *s, const ds4_tokens *prompt, c
                      if (!reading) fprintf(stderr, "ds4: Qwen PLE prefetch thread unavailable\n");
                  }
                  if (ok) ok = qwen4_graph_forward_tokens_impl(&s->qwen4_graph, &e->model,
@@ -803,7 +803,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
                  /* Join before the progress callback can expose this frontier.
                   * A failed read falls back to synchronous staging next chunk. */
                  if (reading) {
-@@ -89945,6 +89994,7 @@ static bool qwen4_batch_rows_build(qwen4_batch_row *rows, int count,
+@@ -90168,6 +90217,7 @@ static bool qwen4_batch_rows_build(qwen4_batch_row *rows, int count,
  static void qwen4_batch_row_graph(ds4_qwen4_gpu_graph *out, ds4_session *s,
                                    const qwen4_batch_row *v) {
      *out = s->qwen4_graph;
@@ -811,7 +811,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
      out->R = v->R;
      out->ple_gated = v->ple_gated;
      out->ple_normed = v->ple_normed;
-@@ -90045,10 +90095,10 @@ static bool qwen4_batch_linear(ds4_decode_item *items, int count,
+@@ -90268,10 +90318,10 @@ static bool qwen4_batch_linear(ds4_decode_item *items, int count,
                                 const ds4_qwen4_gpu_graph *rowg,
                                 ds4_qwen4_gpu_graph *g, const ds4_model *m,
                                 const ds4_layer_weights *l, uint32_t il, uint32_t T) {
@@ -826,7 +826,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
          return false;
      }
      /* The causal convolution and the delta-net scan are the only steps that
-@@ -90109,7 +90159,7 @@ static bool qwen4_batch_linear(ds4_decode_item *items, int count,
+@@ -90332,7 +90382,7 @@ static bool qwen4_batch_linear(ds4_decode_item *items, int count,
      return ds4_gpu_qwen4_gdn_out_tensor(g->lin_o, g->z, m->map, m->size,
                                          l->lin_norm->abs_offset, T, DS4_N_LIN_V_HEAD,
                                          DS4_N_LIN_HEAD_DIM, DS4_RMS_EPS) != 0 &&
@@ -835,7 +835,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
  }
  
  /* Every row's attention in one dispatch per stage: the projections above
-@@ -90187,28 +90237,30 @@ static bool qwen4_batch_attention_rows(int count, ds4_qwen4_gpu_graph *rowg,
+@@ -90410,28 +90460,30 @@ static bool qwen4_batch_attention_rows(int count, ds4_qwen4_gpu_graph *rowg,
  static bool qwen4_batch_attention(int count, ds4_qwen4_gpu_graph *rowg,
                                    ds4_qwen4_gpu_graph *g, const ds4_model *m,
                                    const ds4_layer_weights *l, uint32_t il, uint32_t T) {
@@ -873,7 +873,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
      const uint32_t T = (uint32_t)count;
      const uint32_t hc_dim = DS4_N_EMBD * DS4_N_HC;
      const uint32_t n_trunk = DS4_N_LAYER - DS4_N_NEXTN_PREDICT;
-@@ -90261,8 +90313,8 @@ static bool qwen4_graph_encode_native_session_batch(ds4_decode_item *items, int
+@@ -90484,8 +90536,8 @@ static bool qwen4_graph_encode_native_session_batch(ds4_decode_item *items, int
              if (!ok) break;
          }
          if (ds4_qwen4_layer_is_ple(il)) {
@@ -884,7 +884,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
                   ds4_gpu_qwen4_ple_gate_tensor(g->ple_gated, g->ple_normed, g->R, g->ple_key,
                                                 g->ple_val, m->map, m->size,
                                                 l->ple_norm_key->abs_offset,
-@@ -90308,7 +90360,7 @@ static bool qwen4_graph_encode_native_session_batch(ds4_decode_item *items, int
+@@ -90531,7 +90583,7 @@ static bool qwen4_graph_encode_native_session_batch(ds4_decode_item *items, int
       * so it serves every row in one pass. */
      if (ok) ok = qwen4_graph_hc_mix(g, m, w->output_hc_norm, w->output_hc_down,
                                      w->output_hc_up, NULL, T) &&
@@ -893,7 +893,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
  
      if (timing) {
          fprintf(stderr, "ds4: %s batch(T=%u) ms: stage %.1f ple %.1f hc_attn %.1f "
-@@ -90320,6 +90372,7 @@ static bool qwen4_graph_encode_native_session_batch(ds4_decode_item *items, int
+@@ -90543,6 +90595,7 @@ static bool qwen4_graph_encode_native_session_batch(ds4_decode_item *items, int
      qwen4_batch_rows_free(views, count);
      free(views);
      free(rowg);
@@ -901,7 +901,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
      return ok;
  }
  /* Each session contributes its next token and optionally one draft. State
-@@ -90408,6 +90461,8 @@ static bool qwen4_batch_stage_embeddings_ragged(const qwen4_batch_member *mem, i
+@@ -90631,6 +90684,8 @@ static bool qwen4_batch_stage_embeddings_ragged(const qwen4_batch_member *mem, i
  static bool qwen4_graph_encode_native_session_batch_ragged(const qwen4_batch_member *mem, int count, uint32_t N,
                                                             ds4_qwen4_gpu_graph *g, const ds4_model *m,
                                                             const ds4_weights *w) {
@@ -910,7 +910,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
      const uint32_t T = N;
      const uint32_t hc_dim = DS4_N_EMBD * DS4_N_HC;
      const uint32_t n_trunk = DS4_N_LAYER - DS4_N_NEXTN_PREDICT;
-@@ -90431,8 +90486,8 @@ static bool qwen4_graph_encode_native_session_batch_ragged(const qwen4_batch_mem
+@@ -90654,8 +90709,8 @@ static bool qwen4_graph_encode_native_session_batch_ragged(const qwen4_batch_mem
              if (!ok) break;
          }
          if (ds4_qwen4_layer_is_ple(il)) {
@@ -921,7 +921,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
                   ds4_gpu_qwen4_ple_gate_tensor(g->ple_gated, g->ple_normed, g->R, g->ple_key, g->ple_val,
                                                 m->map, m->size, l->ple_norm_key->abs_offset,
                                                 l->ple_norm_query->abs_offset, l->ple_norm_conv->abs_offset,
-@@ -90452,10 +90507,10 @@ static bool qwen4_graph_encode_native_session_batch_ragged(const qwen4_batch_mem
+@@ -90675,10 +90730,10 @@ static bool qwen4_graph_encode_native_session_batch_ragged(const qwen4_batch_mem
              /* projections over every row; the convolution and the scan walk
               * each session's one or two rows against its own state through
               * the row table, snapshotting after the first as the verify does */
@@ -936,7 +936,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
              ds4_gpu_qwen4_gdn_row grows[QWEN4_BATCH_MAX_ROWS];
              for (int i = 0; i < count; i++) {
                  const bool snap = rowg[i].snap_after_first && rowg[i].snap_lin_state[il] && mem[i].n == 2u;
-@@ -90482,13 +90537,13 @@ static bool qwen4_graph_encode_native_session_batch_ragged(const qwen4_batch_mem
+@@ -90705,13 +90760,13 @@ static bool qwen4_graph_encode_native_session_batch_ragged(const qwen4_batch_mem
                                                               (uint32_t)v_dim) &&
                           ds4_gpu_qwen4_gdn_out_tensor(g->lin_o, g->z, m->map, m->size, l->lin_norm->abs_offset, T,
                                                        DS4_N_LIN_V_HEAD, DS4_N_LIN_HEAD_DIM, DS4_RMS_EPS) != 0 &&
@@ -956,7 +956,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
              /* one entry per token: a draft row's entry sits at pos + 1 */
              ds4_gpu_qwen4_attn_row arows[2 * QWEN4_BATCH_MAX_ROWS];
              const uint32_t sparse_pos = (g->k_blocks + 1u) * 4u - 1u;
-@@ -90507,7 +90562,7 @@ static bool qwen4_graph_encode_native_session_batch_ragged(const qwen4_batch_mem
+@@ -90730,7 +90785,7 @@ static bool qwen4_graph_encode_native_session_batch_ragged(const qwen4_batch_mem
                  }
              }
              if (ok) ok = qwen4_batch_attention_entries(arows, T, g, m, l, il) &&
@@ -965,7 +965,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
          }
          if (ok) ok = ds4_gpu_qwen4_hc_combine_tensor(g->R, g->blk, g->inj, T, DS4_N_EMBD, DS4_N_HC) != 0;
          if (ok) ok = qwen4_graph_hc_mix(g, m, l->hc_ffn_norm, l->hc_ffn_down, l->hc_ffn_up, l->hc_ffn_inject, T);
-@@ -90525,11 +90580,12 @@ static bool qwen4_graph_encode_native_session_batch_ragged(const qwen4_batch_mem
+@@ -90748,11 +90803,12 @@ static bool qwen4_graph_encode_native_session_batch_ragged(const qwen4_batch_mem
          }
      }
      if (ok) ok = qwen4_graph_hc_mix(g, m, w->output_hc_norm, w->output_hc_down, w->output_hc_up, NULL, T) &&
@@ -979,7 +979,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
      return ok;
  }
  
-@@ -90570,6 +90626,8 @@ static bool qwen4_batch_mtp_drafts(qwen4_batch_member *mem, int count, const uin
+@@ -90793,6 +90849,8 @@ static bool qwen4_batch_mtp_drafts(qwen4_batch_member *mem, int count, const uin
          qwen4_ref_row(m, w->token_embd, (uint64_t)ids[t], g->host_row + (uint64_t)t * E);
      if (!ds4_gpu_tensor_write(g->batch_head_x, 0, g->host_row, (uint64_t)N * E * sizeof(float)) ||
          !glm_graph_begin_commands_if_needed()) return false;
@@ -988,7 +988,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
      /* The trunk's MoE scratch is idle here. Reuse it for predictor inputs
       * and project all rows together, keeping the existing stage kernels. */
      const uint64_t emb_bytes = (uint64_t)E * sizeof(float);
-@@ -90586,7 +90644,7 @@ static bool qwen4_batch_mtp_drafts(qwen4_batch_member *mem, int count, const uin
+@@ -90809,7 +90867,7 @@ static bool qwen4_batch_mtp_drafts(qwen4_batch_member *mem, int count, const uin
          ds4_gpu_tensor_free(R);
          ds4_gpu_tensor_free(emb);
      }
@@ -997,7 +997,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
      for (uint32_t t = 0; ok && t < N; t++) {
          ds4_gpu_tensor *proj = ds4_gpu_tensor_view(g->mid, t * proj_bytes, proj_bytes);
          ds4_gpu_tensor *R = ds4_gpu_tensor_view(g->R, t * row_bytes, row_bytes);
-@@ -90595,13 +90653,13 @@ static bool qwen4_batch_mtp_drafts(qwen4_batch_member *mem, int count, const uin
+@@ -90818,13 +90876,13 @@ static bool qwen4_batch_mtp_drafts(qwen4_batch_member *mem, int count, const uin
          ds4_gpu_tensor_free(proj);
      }
      if (ok) ok = qwen4_graph_hc_mix(g, m, l->hc_attn_norm, l->hc_attn_down, l->hc_attn_up, l->hc_attn_inject, N);
@@ -1017,7 +1017,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
      if (ok) ok = ds4_gpu_qwen4_hc_combine_tensor(g->R, g->blk, g->inj, N, E, hc) != 0;
      if (ok) ok = qwen4_graph_hc_mix(g, m, l->hc_ffn_norm, l->hc_ffn_down, l->hc_ffn_up, l->hc_ffn_inject, N);
      if (ok) ok = qwen4_graph_moe(g, m, l, il, N, false);
-@@ -90618,7 +90676,7 @@ static bool qwen4_batch_mtp_drafts(qwen4_batch_member *mem, int count, const uin
+@@ -90841,7 +90899,7 @@ static bool qwen4_batch_mtp_drafts(qwen4_batch_member *mem, int count, const uin
                                      (uint32_t)count);
      g->R = R_save;
      g->mixed = mixed_save;
@@ -1026,7 +1026,7 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
      for (int i = 0; ok && i < count; i++) {
          ds4_qwen4_gpu_graph *sg = &mem[i].session->qwen4_graph;
          ds4_gpu_tensor *row = ds4_gpu_tensor_view(g->batch_logits, (uint64_t)i * DS4_N_VOCAB * sizeof(float),
-@@ -90638,6 +90696,7 @@ static bool qwen4_batch_mtp_drafts(qwen4_batch_member *mem, int count, const uin
+@@ -90861,6 +90919,7 @@ static bool qwen4_batch_mtp_drafts(qwen4_batch_member *mem, int count, const uin
          sg->mtp_tail_cached = true;
          sg->mtp_tail_next_token = parents[i];
      }
@@ -1035,10 +1035,10 @@ index 7694c75faed8e431364ea9bddb997e4c225d8d77..0ab5a18babf12235e1b800be669cbb13
  }
  
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index b2d756e7b5690cbd1b1f0afad9ff43a3fc717313..d121504ff59de133d5a63b61100e7c5bcd7be707 100644
+index aece62302a327be8246bbe3e80054920d0756183..2bd51821378e438cf7fea40da2dbeb68dd406a1f 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
-@@ -356,6 +356,7 @@ void ds4_gpu_set_glm_streaming_prefill_full_layer(bool enabled);
+@@ -357,6 +357,7 @@ void ds4_gpu_set_glm_streaming_prefill_full_layer(bool enabled);
  #ifdef __APPLE__
  int ds4_gpu_device_is_pre_m5_apple_silicon(void);
  /* M6 shares the M5 dispatch defaults and existing M5 rollback switches. */
@@ -1046,7 +1046,7 @@ index b2d756e7b5690cbd1b1f0afad9ff43a3fc717313..d121504ff59de133d5a63b61100e7c5b
  int ds4_gpu_device_is_m5_apple_silicon(void);
  int ds4_gpu_device_is_m5_or_m6_apple_silicon(void);
  int ds4_gpu_set_decode_pipeline_fast_lookup(int enabled);
-@@ -386,6 +387,7 @@ void ds4_gpu_test_set_v41_off(uint32_t off);
+@@ -387,6 +388,7 @@ void ds4_gpu_test_set_v41_off(uint32_t off);
  void ds4_gpu_release_zero_prefix_prefill_mask_cache(void);
  #else
  static inline int ds4_gpu_device_is_pre_m5_apple_silicon(void) { return 0; }
@@ -1054,7 +1054,7 @@ index b2d756e7b5690cbd1b1f0afad9ff43a3fc717313..d121504ff59de133d5a63b61100e7c5b
  static inline int ds4_gpu_device_is_m5_apple_silicon(void) { return 0; }
  static inline int ds4_gpu_device_is_m5_or_m6_apple_silicon(void) { return 0; }
  #endif
-@@ -3901,6 +3903,13 @@ int ds4_gpu_qwen4_dense_mm_tensor(
+@@ -3902,6 +3904,13 @@ int ds4_gpu_qwen4_dense_mm_tensor(
          ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
          const void *model_map, uint64_t model_size, uint64_t weight_offset, uint32_t weight_type,
          uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows);

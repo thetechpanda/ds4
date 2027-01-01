@@ -1,6 +1,6 @@
 diff --git a/docs/EMBEDDING_EVALUATION.md b/docs/EMBEDDING_EVALUATION.md
 new file mode 100644
-index 00000000..b641fd1c
+index 0000000000000000000000000000000000000000..b641fd1c1eeb384a5a1b423ea45a704389439bc6
 --- /dev/null
 +++ b/docs/EMBEDDING_EVALUATION.md
 @@ -0,0 +1,298 @@
@@ -303,7 +303,7 @@ index 00000000..b641fd1c
 +after the run. Raw HTTP cases, manifest, CSV and summary were saved under
 +`/tmp/ds4-embedding-64k-independent/` on the test machine.
 diff --git a/docs/SERVER.md b/docs/SERVER.md
-index 5914ccc6..3b22a81e 100644
+index 44fde6a6f4dd77ecead297f4b83eb70427605fd6..34ebb09e602d33765a4a168d498ce05e3df519a0 100644
 --- a/docs/SERVER.md
 +++ b/docs/SERVER.md
 @@ -27,12 +27,61 @@ relative runtime files such as Metal kernels can be found.
@@ -370,7 +370,7 @@ index 5914ccc6..3b22a81e 100644
  ```sh
  curl http://127.0.0.1:8000/v1/chat/completions \
 diff --git a/ds4.c b/ds4.c
-index aaa35436..e1218505 100644
+index 429cae039b7a1a22cbc789d9b590159d46b0380c..82b6e61a6ed82b5dff6677ba8d8c32651e6797c4 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -10261,6 +10261,16 @@ static void embed_token_q8_0(const ds4_model *m, const ds4_weights *w, int token
@@ -400,7 +400,7 @@ index aaa35436..e1218505 100644
      default:
          ds4_die("unsupported token embedding tensor type");
      }
-@@ -83075,6 +83088,42 @@ int ds4_engine_embd_dim(ds4_engine *e) {
+@@ -83096,6 +83109,42 @@ int ds4_engine_embd_dim(ds4_engine *e) {
      return (int)DS4_N_EMBD;
  }
  
@@ -444,7 +444,7 @@ index aaa35436..e1218505 100644
      return e->model.size;
  }
 diff --git a/ds4.h b/ds4.h
-index 845a0f5e..ff757a5f 100644
+index 845a0f5e80a66d846c2a74095af0a23762fc4656..ff757a5fffee879da919e1685ec0bb31947f76d1 100644
 --- a/ds4.h
 +++ b/ds4.h
 @@ -275,6 +275,11 @@ void ds4_engine_tp_gate_schedule(ds4_engine *e,
@@ -460,10 +460,10 @@ index 845a0f5e..ff757a5f 100644
  bool ds4_engine_has_vision(ds4_engine *e);
  int ds4_engine_vision_encode_file(ds4_engine *e,
 diff --git a/ds4_help.c b/ds4_help.c
-index c1e836cf..a6dab717 100644
+index 1ed8c0f5e89fde9e7bd0ab0dc9cd851656c13922..9d55349c4bb19c872ddce4fb4aff65ccef6ad503 100644
 --- a/ds4_help.c
 +++ b/ds4_help.c
-@@ -358,6 +358,7 @@ static void print_server_api(FILE *fp, const help_colors *c) {
+@@ -370,6 +370,7 @@ static void print_server_api(FILE *fp, const help_colors *c) {
      opt(fp, c, "--cors", "Add Access-Control-Allow-* headers for browser JS clients.");
      opt(fp, c, "--trace FILE", "Write prompts, cache decisions, output, and tool calls.");
      opt(fp, c, "--batched-session N", "Keep N resident sessions and batch decode-ready requests.");
@@ -472,7 +472,7 @@ index c1e836cf..a6dab717 100644
      para(fp, c, "Endpoints: /v1/chat/completions, /v1/responses, /v1/completions, and /v1/messages.");
      para(fp, c, "Model endpoint aliases include deepseek-v4-flash and deepseek-v4-pro; both serve the loaded GGUF.");
 diff --git a/ds4_image.c b/ds4_image.c
-index 65ad0f29..00058c14 100644
+index 3cbe1ca3ef8a25f835a9e2389a677349c7adec5f..67e33e4e2144998f9174f4506f23067cc9ad35ca 100644
 --- a/ds4_image.c
 +++ b/ds4_image.c
 @@ -14,6 +14,7 @@
@@ -557,7 +557,7 @@ index 65ad0f29..00058c14 100644
      if (!error || cap == 0) return;
      snprintf(error, cap, "%s", message);
 diff --git a/ds4_image.h b/ds4_image.h
-index ad1bb80e..013d217e 100644
+index e684f814e7acb42933cc5966150cc8401f2ddb1b..f3417458c5474eff12eb89e1233e9e9845734e7c 100644
 --- a/ds4_image.h
 +++ b/ds4_image.h
 @@ -59,6 +59,13 @@ typedef struct {
@@ -575,7 +575,7 @@ index ad1bb80e..013d217e 100644
  void ds4_mistral5_vision_fingerprint(const uint8_t image_fingerprint[32],
                                      uint8_t out[32]);
 diff --git a/ds4_server.c b/ds4_server.c
-index 88182d18..e96b677d 100644
+index 127f5de49d56f3669f4022fb660d4a6883740285..d83b46d9b3bbdb569c6d837107a1d938627f8fc0 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
 @@ -487,6 +487,7 @@ static bool json_content_replace(const char **p, char **dst) {
@@ -1316,7 +1316,7 @@ index 88182d18..e96b677d 100644
  
      while (!g_stop_requested) {
          int fd = accept(lfd, NULL, NULL);
-@@ -28772,7 +29274,187 @@ static void test_deepseek41_live_result_order(void) {
+@@ -28788,7 +29290,187 @@ static void test_deepseek41_live_result_order(void) {
      pthread_mutex_destroy(&s.tool_mu);
  }
  
@@ -1506,7 +1506,7 @@ index 88182d18..e96b677d 100644
      test_deepseek41_anthropic_results();
 diff --git a/tests/run_embedding_evaluation.py b/tests/run_embedding_evaluation.py
 new file mode 100644
-index 00000000..366b91f1
+index 0000000000000000000000000000000000000000..366b91f14539017e98266c7e317e248cee418c82
 --- /dev/null
 +++ b/tests/run_embedding_evaluation.py
 @@ -0,0 +1,439 @@
@@ -1951,7 +1951,7 @@ index 00000000..366b91f1
 +    sys.exit(main())
 diff --git a/tests/test_embedding_evaluation.py b/tests/test_embedding_evaluation.py
 new file mode 100644
-index 00000000..76e870a2
+index 0000000000000000000000000000000000000000..76e870a264b78f8e0ec1e116d330a1a40ec76296
 --- /dev/null
 +++ b/tests/test_embedding_evaluation.py
 @@ -0,0 +1,145 @@
@@ -2102,7 +2102,7 @@ index 00000000..76e870a2
 +    unittest.main()
 diff --git a/tests/test_server_embeddings.py b/tests/test_server_embeddings.py
 new file mode 100644
-index 00000000..76cc38b8
+index 0000000000000000000000000000000000000000..76cc38b8c8db511cd43f0f188359143ffff12f7c
 --- /dev/null
 +++ b/tests/test_server_embeddings.py
 @@ -0,0 +1,244 @@

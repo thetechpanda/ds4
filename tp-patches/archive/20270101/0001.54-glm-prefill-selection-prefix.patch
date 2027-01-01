@@ -1,0 +1,22 @@
+diff --git a/metal/dsv4_misc.metal b/metal/dsv4_misc.metal
+index fc80d05c4690331cd71b59c04197db7e4878d9d5..da61af133d1af1e2942f86532835a3f68d7ea45a 100644
+--- a/metal/dsv4_misc.metal
++++ b/metal/dsv4_misc.metal
+@@ -4664,7 +4664,7 @@ static inline void glm_attention_indexed_batch_lora_group8_vec_body(
+     }
+ }
+ 
+-template <bool assume_valid_rows, bool assume_valid_heads, bool check_prefix = false, bool rotated = false>
++template <bool assume_valid_rows, bool assume_valid_heads, bool check_prefix = false>
+ kernel void kernel_glm_attention_indexed_batch_lora_group8_vec_impl(
+         constant ds4_metal_args_glm_attention_indexed_batch & args,
+         device const char *q,
+@@ -4699,7 +4699,7 @@ kernel void kernel_glm_attention_indexed_batch_lora_group8_vec_impl(
+             return;
+         }
+     }
+-    glm_attention_indexed_batch_lora_group8_vec_body<assume_valid_rows, assume_valid_heads, rotated>(
++    glm_attention_indexed_batch_lora_group8_vec_body<assume_valid_rows, assume_valid_heads>(
+         args, q, qk_low, kv_lora_cache, k_rope_cache, selected, lora_out,
+         scratch, tgpig, tid_u, lane_u, sg_u, active_rows);
+ }

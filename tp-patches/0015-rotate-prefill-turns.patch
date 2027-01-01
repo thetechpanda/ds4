@@ -1,8 +1,8 @@
 diff --git a/docs/SERVER.md b/docs/SERVER.md
-index cccd2310ce8856f8689c1adf4a30149b67a990d0..c0db86dd38139e59853679d95ee6b0f2a4054277 100644
+index dc2c3343770ab30a33f8c75c0d48dc7cefb2b646..539cbaeef1df1c8b9ac6eb0aaae76460d1d657cb 100644
 --- a/docs/SERVER.md
 +++ b/docs/SERVER.md
-@@ -160,12 +160,13 @@ yields early if all its sessions are unready after the decode coalescing wait.
+@@ -169,12 +169,13 @@ yields early if all its sessions are unready after the decode coalescing wait.
  An MTP step can accept more than one token. The scheduler still checks for
  prefill at every batch boundary.
  
@@ -23,10 +23,10 @@ index cccd2310ce8856f8689c1adf4a30149b67a990d0..c0db86dd38139e59853679d95ee6b0f2
  When prefills contend in either mode, the scheduler divides the turn budget
  among ready requests and rotates through them. With Qwen's prefill chunk set
 diff --git a/ds4_server.c b/ds4_server.c
-index 252655623cd137cc3be25e01e4a1ea6f891a86d3..ee03890c41e2041e98e511867a0ec7cff2c744fb 100644
+index 90e8b766a4fa50fa32880136e145c0e31db27156..059d69444a0050dad965efd2ac834f1d75b0c742 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -14016,12 +14016,10 @@ static int server_concurrent_limit(int limit, int slot_count) {
+@@ -14159,12 +14159,10 @@ static int server_concurrent_limit(int limit, int slot_count) {
  
  static int server_next_prefill_slot_locked(const server *s) {
      if (!s || s->slot_count <= 0) return -1;
@@ -40,7 +40,7 @@ index 252655623cd137cc3be25e01e4a1ea6f891a86d3..ee03890c41e2041e98e511867a0ec7cf
      }
      return -1;
  }
-@@ -14093,17 +14091,10 @@ static bool server_decode_blocked_locked(const server *s, double now) {
+@@ -14236,17 +14234,10 @@ static bool server_decode_blocked_locked(const server *s, double now) {
   * tiny slices. */
  static int server_share_prefill_quantum_locked(const server *s, int quantum) {
      int ready = 0;
@@ -60,7 +60,7 @@ index 252655623cd137cc3be25e01e4a1ea6f891a86d3..ee03890c41e2041e98e511867a0ec7cf
      }
      if (ready < 2) return quantum;
  
-@@ -14158,12 +14149,13 @@ static bool server_prefill_enter(server *s, server_slot *slot, int *quantum) {
+@@ -14301,12 +14292,13 @@ static bool server_prefill_enter(server *s, server_slot *slot, int *quantum) {
          pthread_mutex_unlock(&s->model_mu);
          return false;
      }
@@ -77,7 +77,7 @@ index 252655623cd137cc3be25e01e4a1ea6f891a86d3..ee03890c41e2041e98e511867a0ec7cf
          slot->prefill_admitted = true;
          s->admitted_prefills++;
      }
-@@ -20459,39 +20451,35 @@ static void test_decode_chunk_yields_when_unready(void) {
+@@ -20681,39 +20673,35 @@ static void test_decode_chunk_yields_when_unready(void) {
      TEST_ASSERT(chunk.steps_left == 3 && s.decode_pending == 0);
  }
  
@@ -141,7 +141,7 @@ index 252655623cd137cc3be25e01e4a1ea6f891a86d3..ee03890c41e2041e98e511867a0ec7cf
      pthread_cond_destroy(&s.model_cv);
      pthread_mutex_destroy(&s.model_mu);
      pthread_mutex_destroy(&s.inference_mu);
-@@ -29915,9 +29903,9 @@ static void ds4_server_unit_tests_run(void) {
+@@ -30379,9 +30367,9 @@ static void ds4_server_unit_tests_run(void) {
      test_decode_batch_limit(1);
      test_decode_batch_limit(4);
      test_decode_chunk_yields_when_unready();

@@ -1,5 +1,5 @@
 diff --git a/ds4.c b/ds4.c
-index 06d85042..424e0b3c 100644
+index e8b1bba0bedf26e6bb7c507fd9a73c8480e50488..ebf9c1e949ac015465113ca071c31cb23aa4e7bb 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -43252,6 +43252,13 @@ static bool ds41_attention_publish(ds41_gpu_graph *g, const ds4_model *m,
@@ -45,7 +45,7 @@ index 06d85042..424e0b3c 100644
  #ifndef DS4_ROCM_BUILD
          /* The later reindex layers can skip rejected eight-key blocks.
 diff --git a/metal/dsv4_misc.metal b/metal/dsv4_misc.metal
-index 38ff6b7a..ce321279 100644
+index 38ff6b7ac426130b667bf5f01929c0d451dc83c0..ce3212798d99837590ee8c661eabd098c13a243b 100644
 --- a/metal/dsv4_misc.metal
 +++ b/metal/dsv4_misc.metal
 @@ -7977,3 +7977,170 @@ kernel void kernel_dsv41_indexer_scores_mma(

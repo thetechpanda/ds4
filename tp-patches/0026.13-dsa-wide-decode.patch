@@ -1,20 +1,20 @@
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 4bf4739a1af21d9f0c5e8fbf4fe3e694b5b20a27..fbaddcf4e9b6168619fcb7ff14a4c7ff92db2872 100644
+index 8cd27204545986be83284739d983749140f64a8a..5c7ca47ea42a3e12a658bfd06988efa56452ff16 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -55803,7 +55803,9 @@ int ds4_gpu_m5_dsa_select_tensor(
-     if (!split) {
+@@ -55939,7 +55939,9 @@ int ds4_gpu_m5_dsa_select_tensor(
+     if (!long_rows || n_tokens > split_rows) {
          m5_order_after_previous();
          bool wide = false;
--        if (width >= 131072) {
+-        if (long_rows && width >= 131072) {
 +        const char *wide_decode = getenv("DS4_M5_DSA_WIDE_DECODE");
-+        if (width >= 131072 ||
++        if ((long_rows && width >= 131072) ||
 +            (n_tokens <= 2 && wide_decode && strcmp(wide_decode, "1") == 0)) {
              @autoreleasepool {
                  id<MTLComputePipelineState> __strong *p = &g_m5_pipelines[M5_K_DSA_SELECT1024];
                  if (!*p) *p = ds4_gpu_get_pipeline(m5_kernel_names[M5_K_DSA_SELECT1024]);
 diff --git a/tests/ds4_test.c b/tests/ds4_test.c
-index dedc43223da7c5d91af184d25c2d254aad4b2251..0a66886f07b31820b1e1aee760296cdf6b91973c 100644
+index 911b224e64bd448c545c42233ebb65a6520e2171..e7a6b508effed2d7dcaead0686c55ac3381a707b 100644
 --- a/tests/ds4_test.c
 +++ b/tests/ds4_test.c
 @@ -1025,17 +1025,18 @@ done:
@@ -78,7 +78,7 @@ index dedc43223da7c5d91af184d25c2d254aad4b2251..0a66886f07b31820b1e1aee760296cdf
  }
  
  /* The server's serial trial decodes the 1024-phase token scalar (count=1)
-@@ -8748,6 +8749,9 @@ int main(int argc, char **argv) {
+@@ -8793,6 +8794,9 @@ int main(int argc, char **argv) {
          return test_m5_mixer_small_overlap(argv[2]);
      if (argc == 3 && !strcmp(argv[1], "--mistral5-gdp-session-batch"))
          return test_m5_gdp_session_batch(argv[2]);

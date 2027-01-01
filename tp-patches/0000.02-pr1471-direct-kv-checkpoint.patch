@@ -1,8 +1,8 @@
 diff --git a/ds4_kvstore.c b/ds4_kvstore.c
-index c0618ac93b8db80d5da55262584fdd40d2d6a65b..e8e8790fde597849273657f9c803852584741aed 100644
+index 3754c39fe713be8dea1920dcac97c6bce62f7860..53843c306e3cef7d86b959f36462af6b11965fc9 100644
 --- a/ds4_kvstore.c
 +++ b/ds4_kvstore.c
-@@ -1011,53 +1011,6 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
+@@ -1027,53 +1027,6 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
          return true;
      }
  
@@ -56,7 +56,7 @@ index c0618ac93b8db80d5da55262584fdd40d2d6a65b..e8e8790fde597849273657f9c8038525
      kv_buf tmpb = {0};
      kv_buf_printf(&tmpb, "%s.tmp.%ld", path, (long)getpid());
      char *tmp = kv_buf_take(&tmpb);
-@@ -1068,7 +1021,6 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
+@@ -1084,7 +1037,6 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
                  "%s: kv cache failed to create %s: %s save=%.1f ms",
                  kv_log_name(kc), tmp, strerror(errno),
                  (kv_now_sec() - save_t0) * 1000.0);
@@ -64,7 +64,7 @@ index c0618ac93b8db80d5da55262584fdd40d2d6a65b..e8e8790fde597849273657f9c8038525
          free(tmp);
          free(text);
          free(path);
-@@ -1076,55 +1028,66 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
+@@ -1092,55 +1044,66 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
          return false;
      }
  
@@ -166,7 +166,7 @@ index c0618ac93b8db80d5da55262584fdd40d2d6a65b..e8e8790fde597849273657f9c8038525
                      (double)kc->budget_bytes / (1024.0 * 1024.0),
                      save_ms);
          } else {
-@@ -1136,7 +1099,7 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
+@@ -1152,7 +1115,7 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
                      (save_err[0] ? save_err : "unknown error"),
                      save_ms);
          }
@@ -175,7 +175,7 @@ index c0618ac93b8db80d5da55262584fdd40d2d6a65b..e8e8790fde597849273657f9c8038525
              snprintf(err, err_len, "%s",
                       saved_errno ? strerror(saved_errno) :
                       (save_err[0] ? save_err : "unknown error"));
-@@ -1153,7 +1116,6 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
+@@ -1169,7 +1132,6 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
                  (double)(DS4_KVSTORE_FIXED_HEADER + 4ull + text_len + payload_bytes + trailer_bytes) / (1024.0 * 1024.0),
                  save_ms);
      }
@@ -184,10 +184,10 @@ index c0618ac93b8db80d5da55262584fdd40d2d6a65b..e8e8790fde597849273657f9c8038525
      free(text);
      free(path);
 diff --git a/tests/test_mistral5_parity.py b/tests/test_mistral5_parity.py
-index 87aa12e4c8d83c10398dc2e058d1b8c64cc3c8ff..6941a7e84c2279b3d0769000f14679e5e9d7d32a 100644
+index 99b31ad8bc7db67e3e75d05de96b046a676abc3a..642e45881a0350d76860041c93ae89349c90479f 100644
 --- a/tests/test_mistral5_parity.py
 +++ b/tests/test_mistral5_parity.py
-@@ -1155,8 +1155,15 @@ def test_server_and_snapshot_roundtrip(tmp: str) -> None:
+@@ -1230,8 +1230,15 @@ def test_server_and_snapshot_roundtrip(tmp: str) -> None:
      models, c1_a, c2_a = run_server_once([])
      ids = [m["id"] for m in models["data"]]
      assert "mistral-5-mini" in ids and "mistral-5-mini-chat" in ids and "mistral-5-mini-reasoner" in ids, f"unexpected models: {ids}"

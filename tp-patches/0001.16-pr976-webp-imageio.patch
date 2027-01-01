@@ -1,5 +1,5 @@
 diff --git a/ds4_image.c b/ds4_image.c
-index 719c720b66d4c3e589ed065ed018f151e93713c0..81fd2af74fb5d2e7597702f91f0b67e4fad638a3 100644
+index c0d2730351f4005a2d6f2faac40bce296d2348fa..baf3028e938d862076807de87bf330963415d07b 100644
 --- a/ds4_image.c
 +++ b/ds4_image.c
 @@ -13,6 +13,12 @@
@@ -102,7 +102,7 @@ index 719c720b66d4c3e589ed065ed018f151e93713c0..81fd2af74fb5d2e7597702f91f0b67e4
      return 0;
  }
 diff --git a/ds4_server.c b/ds4_server.c
-index ba9b49f5abd56c1cbcfc71f7724da2024f00b47c..021de2dfcfd1ad58e9ea3d7febc985e6831013e9 100644
+index bc5dbc49ab7cf8784c04167af3a5ec92552c3554..a69ff667e65d0f7686e90f6b003e1b6615a2fa00 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
 @@ -3,6 +3,7 @@
@@ -113,7 +113,7 @@ index ba9b49f5abd56c1cbcfc71f7724da2024f00b47c..021de2dfcfd1ad58e9ea3d7febc985e6
  #include "ds4_kvstore.h"
  #include "ds4_tp.h"
  #include "rax.h"
-@@ -319,7 +320,8 @@ static bool server_image_media_type(const char *media_type) {
+@@ -320,7 +321,8 @@ static bool server_image_media_type(const char *media_type) {
      return media_type &&
             (!strcasecmp(media_type, "image/png") ||
              !strcasecmp(media_type, "image/jpeg") ||
@@ -123,7 +123,7 @@ index ba9b49f5abd56c1cbcfc71f7724da2024f00b47c..021de2dfcfd1ad58e9ea3d7febc985e6
  }
  
  static bool server_image_inputs_push_base64(server_image_inputs *images,
-@@ -363,6 +365,7 @@ static bool server_image_inputs_push_data_uri(
+@@ -364,6 +366,7 @@ static bool server_image_inputs_push_data_uri(
      static const char png[] = "data:image/png;base64,";
      static const char jpeg[] = "data:image/jpeg;base64,";
      static const char jpg[] = "data:image/jpg;base64,";
@@ -131,7 +131,7 @@ index ba9b49f5abd56c1cbcfc71f7724da2024f00b47c..021de2dfcfd1ad58e9ea3d7febc985e6
      if (!uri) return false;
      if (!strncmp(uri, png, sizeof(png) - 1))
          return server_image_inputs_push_base64(
-@@ -373,6 +376,9 @@ static bool server_image_inputs_push_data_uri(
+@@ -374,6 +377,9 @@ static bool server_image_inputs_push_data_uri(
      if (!strncmp(uri, jpg, sizeof(jpg) - 1))
          return server_image_inputs_push_base64(
              images, "image/jpg", uri + sizeof(jpg) - 1, marker);
@@ -141,7 +141,7 @@ index ba9b49f5abd56c1cbcfc71f7724da2024f00b47c..021de2dfcfd1ad58e9ea3d7febc985e6
      return false;
  }
  
-@@ -25014,6 +25020,47 @@ static void test_responses_inline_image_content(void) {
+@@ -25454,6 +25460,47 @@ static void test_responses_inline_image_content(void) {
      buf_free(&json);
  }
  
@@ -189,7 +189,7 @@ index ba9b49f5abd56c1cbcfc71f7724da2024f00b47c..021de2dfcfd1ad58e9ea3d7febc985e6
  static void test_visible_image_key(void) {
      char markers[2][SERVER_IMAGE_MARKER_BYTES] = {"nonce_A", "nonce_B"};
      request req = {.image_count = 1, .image_markers = markers};
-@@ -25471,6 +25518,7 @@ static void ds4_server_unit_tests_run(void) {
+@@ -25919,6 +25966,7 @@ static void ds4_server_unit_tests_run(void) {
      test_http_image_paths_and_urls_are_rejected();
      test_anthropic_inline_image_content();
      test_responses_inline_image_content();

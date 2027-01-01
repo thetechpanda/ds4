@@ -1,0 +1,48 @@
+diff --git a/ds4_metal.m b/ds4_metal.m
+index fbaddcf4e9b6168619fcb7ff14a4c7ff92db2872..c7263ec768776c5b327cc39eca44336e1cb8ed48 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -55800,18 +55800,18 @@ int ds4_gpu_m5_dsa_select_tensor(
+     const uint32_t split_rows = ds4_gpu_device_name_contains("M5 Ultra") ? 64u :
+                                 ds4_gpu_device_name_contains("M5 Max") ? 16u : 2u;
+     const bool split = n_tokens <= split_rows && width >= (n_tokens <= 2 ? 16384u : 32768u);
+-    if (!split) {
+-        m5_order_after_previous();
+-        bool wide = false;
+-        const char *wide_decode = getenv("DS4_M5_DSA_WIDE_DECODE");
+-        if (width >= 131072 ||
+-            (n_tokens <= 2 && wide_decode && strcmp(wide_decode, "1") == 0)) {
+-            @autoreleasepool {
+-                id<MTLComputePipelineState> __strong *p = &g_m5_pipelines[M5_K_DSA_SELECT1024];
+-                if (!*p) *p = ds4_gpu_get_pipeline(m5_kernel_names[M5_K_DSA_SELECT1024]);
+-                wide = *p && (*p).maxTotalThreadsPerThreadgroup >= 1024u;
+-            }
++    const char *wide_decode = n_tokens <= 2 ? getenv("DS4_M5_DSA_WIDE_DECODE") : NULL;
++    bool wide = false;
++    if ((!split && width >= 131072u) ||
++        (width < 32768u && wide_decode && strcmp(wide_decode, "1") == 0)) {
++        @autoreleasepool {
++            id<MTLComputePipelineState> __strong *p = &g_m5_pipelines[M5_K_DSA_SELECT1024];
++            if (!*p) *p = ds4_gpu_get_pipeline(m5_kernel_names[M5_K_DSA_SELECT1024]);
++            wide = *p && (*p).maxTotalThreadsPerThreadgroup >= 1024u;
+         }
++    }
++    if (!split || wide) {
++        m5_order_after_previous();
+         return m5_dispatch(wide ? M5_K_DSA_SELECT1024 : M5_K_DSA_SELECT, &args, sizeof(args), b + 3, 2,
+                            MTLSizeMake(n_tokens, 1, 1), MTLSizeMake(wide ? 1024 : 256, 1, 1));
+     }
+diff --git a/tests/ds4_test.c b/tests/ds4_test.c
+index 0a66886f07b31820b1e1aee760296cdf6b91973c..f55923e3d2ff02c313527eb304aa78b0d41eeda0 100644
+--- a/tests/ds4_test.c
++++ b/tests/ds4_test.c
+@@ -8752,6 +8752,9 @@ int main(int argc, char **argv) {
+     if (argc == 3 && !strcmp(argv[1], "--mistral5-dsa-wide-decode"))
+         return test_m5_decode_optimization(argv[2], "DS4_M5_DSA_WIDE_DECODE",
+                                            "Mistral 5 wide DSA decode", 8192);
++    if (argc == 3 && !strcmp(argv[1], "--mistral5-dsa-wide-long-decode"))
++        return test_m5_decode_optimization(argv[2], "DS4_M5_DSA_WIDE_DECODE",
++                                           "Mistral 5 wide DSA long decode", 16384);
+ #endif
+     bool run_all = argc == 1;
+     bool selected[sizeof(test_entries) / sizeof(test_entries[0])] = {0};

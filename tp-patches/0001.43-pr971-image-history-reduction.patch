@@ -1,8 +1,8 @@
 diff --git a/docs/SERVER.md b/docs/SERVER.md
-index 70d551c5..5914ccc6 100644
+index b7e1bf7e03954f70acd85d93914d00746d99fb70..44fde6a6f4dd77ecead297f4b83eb70427605fd6 100644
 --- a/docs/SERVER.md
 +++ b/docs/SERVER.md
-@@ -128,6 +128,13 @@ of 128 MiB and a maximum of 1 GiB. Live prefix reuse still works if images
+@@ -129,6 +129,13 @@ of 128 MiB and a maximum of 1 GiB. Live prefix reuse still works if images
  fall out of this cache. For streaming V4.1 requests the server sends
  keepalives between images during long encoding runs.
  
@@ -17,7 +17,7 @@ index 70d551c5..5914ccc6 100644
  
  Disk caching saves useful prefixes across slot reuse and server restarts:
 diff --git a/ds4_server.c b/ds4_server.c
-index 4baaeaba..0bad1bb3 100644
+index 54c21f6cd218a53c681777ba54b2026d75393c40..151bba72df7d089f3967e135fa2f6687d61d6d49 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
 @@ -610,14 +610,14 @@ typedef struct {
@@ -204,7 +204,7 @@ index 4baaeaba..0bad1bb3 100644
             live->parent_images.count == req->tool_parent_images.count &&
             !memcmp(live->parent_images.offsets, req->tool_parent_images.offsets,
                     live->parent_images.count * sizeof(live->parent_images.offsets[0])) &&
-@@ -28039,7 +28137,7 @@ static void test_server_image_embedding_cache(void) {
+@@ -28055,7 +28153,7 @@ static void test_server_image_embedding_cache(void) {
      input.encoded = (uint8_t *)&sequence;
      input.encoded_len = sizeof(sequence);
      for (sequence = 1; sequence <= SERVER_IMAGE_CACHE_ENTRIES + 1; sequence++)

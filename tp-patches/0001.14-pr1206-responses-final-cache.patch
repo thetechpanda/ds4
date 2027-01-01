@@ -1,5 +1,5 @@
 diff --git a/ds4_server.c b/ds4_server.c
-index 16e4bdbb..59196072 100644
+index 6cf5251044622cef32a19f77806da4ab702f50e7..b4f6ebae90138866ab50c76cdb928b21d676e926 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
 @@ -10363,6 +10363,10 @@ typedef struct {
@@ -156,7 +156,7 @@ index 16e4bdbb..59196072 100644
          } else {
              responses_live_clear(s, slot);
          }
-@@ -21865,6 +21888,97 @@ static void test_responses_visible_suffix_matches_client_replay(void) {
+@@ -21881,6 +21904,97 @@ static void test_responses_visible_suffix_matches_client_replay(void) {
      request_free(&r);
  }
  
@@ -254,7 +254,7 @@ index 16e4bdbb..59196072 100644
  static void test_exact_dsml_tool_replay_can_be_disabled(void) {
      const char *dsml =
          "\n\n<｜DSML｜tool_calls>\n"
-@@ -25508,6 +25622,7 @@ static void ds4_server_unit_tests_run(void) {
+@@ -25524,6 +25638,7 @@ static void ds4_server_unit_tests_run(void) {
      test_responses_tool_output_id_validation();
      test_responses_stateless_tool_replay_requires_reasoning();
      test_responses_visible_suffix_matches_client_replay();
@@ -263,7 +263,7 @@ index 16e4bdbb..59196072 100644
      test_dsml_decode_state_separates_structure_and_payload();
      test_decode_tracker_split_parameter_close();
 diff --git a/tests/test_server_vision_live_state.py b/tests/test_server_vision_live_state.py
-index 35ac612a..b38770bc 100644
+index 35ac612a7142eb1c726fecaeaa61ff49490a8c43..b38770bcdadabd9cd01727bffdb9d5d28156d480 100644
 --- a/tests/test_server_vision_live_state.py
 +++ b/tests/test_server_vision_live_state.py
 @@ -31,6 +31,9 @@ Sections:

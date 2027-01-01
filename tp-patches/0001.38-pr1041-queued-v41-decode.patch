@@ -1,8 +1,8 @@
 diff --git a/ds4.c b/ds4.c
-index 0ab5a18babf12235e1b800be669cbb1360a9e03f..49301304089048e91ba86642731f10385c33aea9 100644
+index 3e89efa20076b0667930ede20339cd80057b2085..2ca890888d3c05293d3edfa3a50c14ac955eca38 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -43844,8 +43844,12 @@ static bool ds41_graph_encode_logits(ds41_gpu_graph *g, const ds4_model *m, cons
+@@ -43873,8 +43873,12 @@ static bool ds41_graph_encode_logits(ds41_gpu_graph *g, const ds4_model *m, cons
  
  static bool ds41_graph_logits(ds41_gpu_graph *g, const ds4_model *m,
                               const ds4_weights *w, float *logits) {
@@ -17,7 +17,7 @@ index 0ab5a18babf12235e1b800be669cbb1360a9e03f..49301304089048e91ba86642731f1038
      if (!ds4_gpu_end_commands()) ok = false;
      return ok && ds4_gpu_tensor_read(g->logits, 0, logits,
                                       (uint64_t)DS4_N_VOCAB * sizeof(float));
-@@ -44502,9 +44506,28 @@ static bool ds41_should_forecast(ds41_gpu_graph *g) {
+@@ -44531,9 +44535,28 @@ static bool ds41_should_forecast(ds41_gpu_graph *g) {
  
  static bool ds41_graph_layer(ds41_gpu_graph *g, const ds4_model *m,
                              const ds4_layer_weights *l, uint32_t il, int token, bool submit_attention) {
@@ -49,7 +49,7 @@ index 0ab5a18babf12235e1b800be669cbb1360a9e03f..49301304089048e91ba86642731f1038
  }
  
  #if !defined(__APPLE__) && !defined(DS4_ROCM_BUILD)
-@@ -44798,6 +44821,15 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
+@@ -44827,6 +44850,15 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
              return false;
          }
      }
@@ -65,7 +65,7 @@ index 0ab5a18babf12235e1b800be669cbb1360a9e03f..49301304089048e91ba86642731f1038
      const float initial_pre[] = {1, 0, 0, 0};
      bool ok = ds4_gpu_tensor_write(g->pre, 0, initial_pre, sizeof(initial_pre)) &&
          ds4_gpu_begin_commands() && ds41_embed(g, m, w, g->residual, g->x, token, g->pos);
-@@ -44805,14 +44837,22 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
+@@ -44834,14 +44866,22 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
       * layer mapped, using the same admitted reserve as layer-major prefill. */
      const bool layer_resident = g->streaming && g->quality;
      if (layer_resident && !ds4_gpu_end_commands()) ok = false;
@@ -91,7 +91,7 @@ index 0ab5a18babf12235e1b800be669cbb1360a9e03f..49301304089048e91ba86642731f1038
      /* Streamed decode has to read back the route on each layer. Submit
       * attention while the CPU encodes the router, in place of the usual
       * end-of-layer flush. Honour explicit command buffer settings. */
-@@ -44838,13 +44878,15 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
+@@ -44868,13 +44908,15 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
          const ds4_layer_weights *l = &w->layer[il];
          if (layer_resident)
              ok = metal_graph_stream_map_layer(m, w, il) && ds4_gpu_begin_commands();
@@ -114,7 +114,7 @@ index 0ab5a18babf12235e1b800be669cbb1360a9e03f..49301304089048e91ba86642731f1038
          }
          if (ok) {
  #if !defined(__APPLE__) && !defined(DS4_ROCM_BUILD)
-@@ -44853,12 +44895,21 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
+@@ -44883,12 +44925,21 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
              ok = ds41_graph_layer(g, m, l, il, token, submit_attention);
  #endif
          }
@@ -141,7 +141,7 @@ index 0ab5a18babf12235e1b800be669cbb1360a9e03f..49301304089048e91ba86642731f1038
          if (g->tp_world == 2 && ds4_gpu_tp_failed()) ok = false;
          if (ok && g->imatrix)
              ok = imatrix_collect_tensor_batch(g->imatrix, g->norm, g->mid,
-@@ -44872,11 +44923,16 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
+@@ -44902,11 +44953,16 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step(ds41_gpu_graph *g, const ds4_model
  #else
          const bool tp_inline_gates = false;
  #endif

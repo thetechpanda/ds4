@@ -1,8 +1,8 @@
 diff --git a/docs/SERVER.md b/docs/SERVER.md
-index ae3b42c68662edf39803a93b7d9db86d6b83195f..bbd2cf9e47b3d53f5f11a472dadbb9e0fd7220f8 100644
+index a49aa35cd5c16630f5e97cd8210b2d2413f181ee..1404e6cacf9ae7b303393775e0a8a25cf0eeea21 100644
 --- a/docs/SERVER.md
 +++ b/docs/SERVER.md
-@@ -145,9 +145,11 @@ turns, and prefills use the idle prefill quantum. Set
+@@ -154,9 +154,11 @@ turns, and prefills use the idle prefill quantum. Set
  `DS4_SCHDULER_EXCLUSIVE_MS` to configure how long prefill can wait behind
  decode. The default is 1500 milliseconds. A value of 0 gives prefill priority
  immediately. When the wait expires, the scheduler finishes the current decode
@@ -17,7 +17,7 @@ index ae3b42c68662edf39803a93b7d9db86d6b83195f..bbd2cf9e47b3d53f5f11a472dadbb9e0
  a token stream. Decode progress logs exclude these pauses from their
  tokens-per-second figures and elapsed decode time.
  
-@@ -172,6 +174,14 @@ slot count. Both chunk sizes are silently clamped from one through one
+@@ -181,6 +183,14 @@ slot count. Both chunk sizes are silently clamped from one through one
  less than the resident slot count, with a minimum of one. Resident KV
  memory is sized by `--batched-session` and `--ctx`.
  
@@ -33,10 +33,10 @@ index ae3b42c68662edf39803a93b7d9db86d6b83195f..bbd2cf9e47b3d53f5f11a472dadbb9e0
  among ready requests and rotates through them. With Qwen's prefill chunk set
  to 1024, four waiting text prefills each advance by up to 256 tokens per turn.
 diff --git a/ds4_server.c b/ds4_server.c
-index 36dcfd4013387d5daaf6aeb97652e29d86ecb941..5a7ac9db0712b9dce2f056d62dd05f4d015f9a88 100644
+index 37439265c2f87c83f53104107af8cdf8e9bc197e..1ca0303bb603582061d2226e8af5825f00290ffb 100644
 --- a/ds4_server.c
 +++ b/ds4_server.c
-@@ -10724,6 +10724,8 @@ static double now_sec(void) {
+@@ -10832,6 +10832,8 @@ static bool anthropic_sse_finish_live(int fd, server *s, const request *r, const
  }
  
  static pthread_mutex_t server_log_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -45,7 +45,7 @@ index 36dcfd4013387d5daaf6aeb97652e29d86ecb941..5a7ac9db0712b9dce2f056d62dd05f4d
  
  static void server_log(ds4_log_type type, const char *fmt, ...) {
      time_t now = time(NULL);
-@@ -10741,6 +10743,9 @@ static void server_log(ds4_log_type type, const char *fmt, ...) {
+@@ -10849,6 +10851,9 @@ static void server_log(ds4_log_type type, const char *fmt, ...) {
  
      pthread_mutex_lock(&server_log_mu);
      fprintf(stderr, "%s ", ts);
@@ -55,7 +55,7 @@ index 36dcfd4013387d5daaf6aeb97652e29d86ecb941..5a7ac9db0712b9dce2f056d62dd05f4d
      if (n < 0) {
          ds4_log(stderr, type, "%s", fmt);
      } else {
-@@ -11103,6 +11108,7 @@ struct server {
+@@ -11233,6 +11238,7 @@ struct server {
      int decode_chunk_steps;
      int prefill_chunk_steps;
      bool prefill_phase_active;
@@ -63,7 +63,7 @@ index 36dcfd4013387d5daaf6aeb97652e29d86ecb941..5a7ac9db0712b9dce2f056d62dd05f4d
      int admitted_prefills;
      /* Decode progress excludes prefill ownership periods. Protected by model_mu. */
      double prefill_pause_started;
-@@ -11128,7 +11134,7 @@ struct server {
+@@ -11258,7 +11264,7 @@ struct server {
      int clients;
      FILE *trace;
      pthread_mutex_t trace_mu;
@@ -72,7 +72,7 @@ index 36dcfd4013387d5daaf6aeb97652e29d86ecb941..5a7ac9db0712b9dce2f056d62dd05f4d
  };
  
  static bool server_embedding_id_snapshot(server *s, char out[160]) {
-@@ -11270,6 +11276,8 @@ static bool server_encode_image(server *s, const server_image_input *input,
+@@ -11413,6 +11419,8 @@ static bool server_encode_image(server *s, const server_image_input *input,
  struct job {
      int fd;
      request req;
@@ -81,7 +81,7 @@ index 36dcfd4013387d5daaf6aeb97652e29d86ecb941..5a7ac9db0712b9dce2f056d62dd05f4d
      bool done;
      bool cancelled;
      pthread_mutex_t mu;
-@@ -13597,7 +13605,7 @@ static uint64_t trace_begin(
+@@ -13740,7 +13748,7 @@ static uint64_t trace_begin(
      if (!s->trace) return 0;
  
      pthread_mutex_lock(&s->trace_mu);
@@ -90,7 +90,7 @@ index 36dcfd4013387d5daaf6aeb97652e29d86ecb941..5a7ac9db0712b9dce2f056d62dd05f4d
      fprintf(s->trace, "\n===== request %llu ", (unsigned long long)id);
      trace_time(s->trace);
      fprintf(s->trace,
-@@ -14078,15 +14086,16 @@ static const char *server_scheduler_name(const server *s) {
+@@ -14221,15 +14229,16 @@ static const char *server_scheduler_name(const server *s) {
      return s->scheduler == SERVER_SCHEDULER_POLITE ? "polite" : "exclusive";
  }
  
@@ -111,7 +111,7 @@ index 36dcfd4013387d5daaf6aeb97652e29d86ecb941..5a7ac9db0712b9dce2f056d62dd05f4d
               now >= slot->prefill_wait_deadline)) return true;
      }
      return false;
-@@ -14097,6 +14106,24 @@ static void server_prefill_pause_end_locked(server *s) {
+@@ -14240,6 +14249,24 @@ static void server_prefill_pause_end_locked(server *s) {
          s->prefill_pause_total += now_sec() - s->prefill_pause_started;
          s->prefill_pause_started = 0;
      }
@@ -136,7 +136,7 @@ index 36dcfd4013387d5daaf6aeb97652e29d86ecb941..5a7ac9db0712b9dce2f056d62dd05f4d
  }
  
  static void server_prefill_release_locked(server *s, server_slot *slot) {
-@@ -14164,6 +14191,11 @@ static bool server_prefill_enter(server *s, server_slot *slot, int *quantum) {
+@@ -14307,6 +14334,11 @@ static bool server_prefill_enter(server *s, server_slot *slot, int *quantum) {
          slot->prefill_wait_deadline = now + s->exclusive_wait_ms / 1000.0;
      }
      pthread_cond_broadcast(&s->model_cv);
@@ -148,7 +148,7 @@ index 36dcfd4013387d5daaf6aeb97652e29d86ecb941..5a7ac9db0712b9dce2f056d62dd05f4d
      while (!g_stop_requested && !slot_job_cancelled(slot) &&
             !server_prefill_can_enter_locked(s, slot, now)) {
          const double remaining = slot->prefill_wait_deadline - now;
-@@ -14192,19 +14224,15 @@ static bool server_prefill_enter(server *s, server_slot *slot, int *quantum) {
+@@ -14335,19 +14367,15 @@ static bool server_prefill_enter(server *s, server_slot *slot, int *quantum) {
      server_prepare_prefill_chunk_locked(s, slot);
      if (slot->prefill_chunk_left > 0) slot->prefill_chunk_left--;
      slot->prefill_waiting = false;
@@ -171,7 +171,7 @@ index 36dcfd4013387d5daaf6aeb97652e29d86ecb941..5a7ac9db0712b9dce2f056d62dd05f4d
      s->last_prefill_slot = slot->id;
      s->model_busy = true;
      pthread_mutex_unlock(&s->model_mu);
-@@ -15418,6 +15446,44 @@ static int server_take_decode_batch_locked(server *s, server_slot **members,
+@@ -15613,6 +15641,44 @@ static int server_take_decode_batch_locked(server *s, server_slot **members,
      return count;
  }
  
@@ -216,7 +216,7 @@ index 36dcfd4013387d5daaf6aeb97652e29d86ecb941..5a7ac9db0712b9dce2f056d62dd05f4d
  static void *decode_worker_main(void *arg) {
      server *s = arg;
      const int limit = server_concurrent_limit(s->max_decode_sessions, s->slot_count);
-@@ -15426,13 +15492,15 @@ static void *decode_worker_main(void *arg) {
+@@ -15621,13 +15687,15 @@ static void *decode_worker_main(void *arg) {
      int (*accepted)[2] = xmalloc((size_t)limit * sizeof(*accepted));
      int *n_accepted = xmalloc((size_t)limit * sizeof(*n_accepted));
      const long coalesce_us = server_decode_coalesce_us();
@@ -234,7 +234,7 @@ index 36dcfd4013387d5daaf6aeb97652e29d86ecb941..5a7ac9db0712b9dce2f056d62dd05f4d
          }
          if (s->decode_pending == 0 && s->model_stopping) break;
  
-@@ -15453,13 +15521,15 @@ static void *decode_worker_main(void *arg) {
+@@ -15648,13 +15716,15 @@ static void *decode_worker_main(void *arg) {
          }
  
          while (server_decode_blocked_locked(s, s->scheduler == SERVER_SCHEDULER_EXCLUSIVE ? now_sec() : 0)) {
@@ -251,7 +251,7 @@ index 36dcfd4013387d5daaf6aeb97652e29d86ecb941..5a7ac9db0712b9dce2f056d62dd05f4d
          for (int i = 0; i < count; i++) {
              items[i].session = members[i]->session;
              items[i].token = members[i]->decode_token;
-@@ -15504,10 +15574,30 @@ static void *decode_worker_main(void *arg) {
+@@ -15699,10 +15769,30 @@ static void *decode_worker_main(void *arg) {
              for (int i = 0; i < count; i++) ds4_session_invalidate(items[i].session);
          pthread_mutex_unlock(&s->inference_mu);
          if (log_batches) {
@@ -286,7 +286,7 @@ index 36dcfd4013387d5daaf6aeb97652e29d86ecb941..5a7ac9db0712b9dce2f056d62dd05f4d
          }
  
          pthread_mutex_lock(&s->model_mu);
-@@ -15531,6 +15621,7 @@ static void *decode_worker_main(void *arg) {
+@@ -15726,6 +15816,7 @@ static void *decode_worker_main(void *arg) {
          pthread_cond_broadcast(&s->model_cv);
      }
      pthread_mutex_unlock(&s->model_mu);
@@ -294,7 +294,7 @@ index 36dcfd4013387d5daaf6aeb97652e29d86ecb941..5a7ac9db0712b9dce2f056d62dd05f4d
      free(members);
      free(items);
      free(accepted);
-@@ -17476,6 +17567,10 @@ done:
+@@ -17684,6 +17775,10 @@ done:
  }
  
  static void generate_job(server *s, server_slot *slot, job *j) {
@@ -305,7 +305,7 @@ index 36dcfd4013387d5daaf6aeb97652e29d86ecb941..5a7ac9db0712b9dce2f056d62dd05f4d
      pthread_mutex_lock(&s->model_mu);
      slot->running = j;
      pthread_mutex_unlock(&s->model_mu);
-@@ -17494,6 +17589,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
+@@ -17702,6 +17797,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
      if (slot->running == j) slot->running = NULL;
      pthread_cond_broadcast(&s->model_cv);
      pthread_mutex_unlock(&s->model_mu);
@@ -313,7 +313,7 @@ index 36dcfd4013387d5daaf6aeb97652e29d86ecb941..5a7ac9db0712b9dce2f056d62dd05f4d
  }
  
  static bool live_state_contains_all(const live_tool_state *state,
-@@ -17633,11 +17729,14 @@ static void dispatch_jobs_locked(server *s) {
+@@ -17841,11 +17937,14 @@ static void dispatch_jobs_locked(server *s) {
          chosen->next = NULL;
          chosen_slot->assigned = chosen;
          chosen_slot->busy = true;
@@ -330,7 +330,7 @@ index 36dcfd4013387d5daaf6aeb97652e29d86ecb941..5a7ac9db0712b9dce2f056d62dd05f4d
                         (long long)chosen_evict_idle,
                         chosen_evict_idle >= SLOT_STALE_AFTER_SEC
                         ? "stale" : "protected");
-@@ -17652,9 +17751,12 @@ static bool enqueue(server *s, job *j) {
+@@ -17860,9 +17959,12 @@ static bool enqueue(server *s, job *j) {
          pthread_mutex_unlock(&s->mu);
          return false;
      }
@@ -343,7 +343,7 @@ index 36dcfd4013387d5daaf6aeb97652e29d86ecb941..5a7ac9db0712b9dce2f056d62dd05f4d
          dispatch_jobs_locked(s);
          pthread_cond_broadcast(&s->cv);
      } else {
-@@ -20606,14 +20708,17 @@ static void test_scheduler_prefill_phases(server_scheduler mode, int exclusive_w
+@@ -20828,14 +20930,17 @@ static void test_scheduler_prefill_phases(server_scheduler mode, int exclusive_w
          pthread_join(thread, NULL);
  
          if (slots[2].prefill_admitted) {
@@ -363,7 +363,7 @@ index 36dcfd4013387d5daaf6aeb97652e29d86ecb941..5a7ac9db0712b9dce2f056d62dd05f4d
              TEST_ASSERT(server_decode_now(&s) == paused_at);
              const double resume_before = now_sec();
              server_generation_enter(&s, &slots[3]);
-@@ -20637,6 +20742,80 @@ static void test_scheduler_prefill_phases(server_scheduler mode, int exclusive_w
+@@ -20859,6 +20964,80 @@ static void test_scheduler_prefill_phases(server_scheduler mode, int exclusive_w
      pthread_mutex_destroy(&s.inference_mu);
  }
  
@@ -444,7 +444,7 @@ index 36dcfd4013387d5daaf6aeb97652e29d86ecb941..5a7ac9db0712b9dce2f056d62dd05f4d
  static void test_multimodal_disk_cache_prefix(void) {
      char markers[1][SERVER_IMAGE_MARKER_BYTES];
      memset(markers, 0, sizeof(markers));
-@@ -26757,10 +26936,10 @@ static void test_cancel_unlinks_queued_jobs(void) {
+@@ -27198,10 +27377,10 @@ static void test_cancel_unlinks_queued_jobs(void) {
      test_cancel_job_init(&head);
      test_cancel_job_init(&middle);
      test_cancel_job_init(&tail);
@@ -459,7 +459,7 @@ index 36dcfd4013387d5daaf6aeb97652e29d86ecb941..5a7ac9db0712b9dce2f056d62dd05f4d
  
      server_cancel_job(&s, &middle);
      TEST_ASSERT(job_cancelled(&middle));
-@@ -29968,6 +30147,9 @@ static void ds4_server_unit_tests_run(void) {
+@@ -30432,6 +30611,9 @@ static void ds4_server_unit_tests_run(void) {
      test_scheduler_prefill_phases(SERVER_SCHEDULER_EXCLUSIVE, 750);
      test_scheduler_prefill_phases(SERVER_SCHEDULER_EXCLUSIVE, 0);
      test_scheduler_prefill_phases(SERVER_SCHEDULER_POLITE, SERVER_EXCLUSIVE_PREFILL_WAIT_DEFAULT_MS);

@@ -11,10 +11,10 @@ index 987b7caed44095478022fa652d0535fac4843a0a..d7a13eb8032bf5411b361b6783c456b3
  /tests/test_cuda_q8_rows
  /tests/test_cuda_reductions
 diff --git a/Makefile b/Makefile
-index 16e4a3a171fd7591177f846daed8321494cf4049..6f5ae72de722e7095719ec1891954aae0ed636b2 100644
+index 1134ff36f8ef7b8b98fae1be93d874ab6013f816..fe8a99f79f9f9806b58958aa9447b0b5dd8c3d29 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -418,6 +418,13 @@ tests/test_deepseek41_metal: tests/test_deepseek41_metal.o $(CORE_OBJS)
+@@ -430,6 +430,13 @@ tests/test_deepseek41_metal: tests/test_deepseek41_metal.o $(CORE_OBJS)
  test-deepseek41-metal: tests/test_deepseek41_metal
  	./tests/test_deepseek41_metal
  
@@ -28,7 +28,7 @@ index 16e4a3a171fd7591177f846daed8321494cf4049..6f5ae72de722e7095719ec1891954aae
  tests/test_deepseek41_graph.o: tests/test_deepseek41_graph.c ds4.c ds4_gpu.h ds4_engram.h
  	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -Wno-unused-function -I. -c -o $@ $<
  
-@@ -1651,6 +1658,7 @@ clean:
+@@ -1663,6 +1670,7 @@ clean:
  	rm -f tests/test_metal_ssd_reuse
  	rm -f tests/test_metal_command_memory
  	rm -f tests/test_deepseek41_metal

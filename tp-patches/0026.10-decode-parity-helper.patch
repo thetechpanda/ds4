@@ -1,5 +1,5 @@
 diff --git a/tests/ds4_test.c b/tests/ds4_test.c
-index f7d69a3c86018d366301215593306c75522aa323..8b40a31d0980455a90c6ba14bd856c925f3e5359 100644
+index 7b43e02111951918e5f5239db60d8411c9ea0cc4..53fbbf8529264821e75ee1d74cb1ca632b66a413 100644
 --- a/tests/ds4_test.c
 +++ b/tests/ds4_test.c
 @@ -1020,7 +1020,12 @@ done:

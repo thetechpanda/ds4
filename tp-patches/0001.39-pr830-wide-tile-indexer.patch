@@ -1,5 +1,5 @@
 diff --git a/metal/dsv4_misc.metal b/metal/dsv4_misc.metal
-index 3a7fe35fd0541fcafebcb9a019cebdce632345a9..fc80d05c4690331cd71b59c04197db7e4878d9d5 100644
+index ce3212798d99837590ee8c661eabd098c13a243b..2a1bdbfc7d9c23bc5a8e160cf3637a0831c6ac36 100644
 --- a/metal/dsv4_misc.metal
 +++ b/metal/dsv4_misc.metal
 @@ -7183,6 +7183,147 @@ kernel void kernel_dsv4_indexer_scores_tiled_f32(

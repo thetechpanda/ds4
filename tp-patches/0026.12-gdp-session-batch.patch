@@ -1,8 +1,8 @@
 diff --git a/ds4.c b/ds4.c
-index dca06ace96cea7ddc4b7900c101fd62953356f74..f86785ca6338a4f82bf25eab3e9de3c40e8a8f2c 100644
+index 6e0866b9febcd82158764430ec0e3d49f18b3e8b..a491952ea266b0bfade3c6bd27bcd0edc57f0fd0 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -77205,6 +77205,78 @@ static bool m5_graph_batch_mixer_state(ds4_m5_gpu_graph *scratch,
+@@ -77281,6 +77281,78 @@ static bool m5_graph_batch_mixer_state(ds4_m5_gpu_graph *scratch,
                          m5_graph_dense_mm(scratch->idx_wi, m, l->m5_idx_weights, scratch->normed, total)))
              return false;
      }
@@ -81,7 +81,7 @@ index dca06ace96cea7ddc4b7900c101fd62953356f74..f86785ca6338a4f82bf25eab3e9de3c4
      uint32_t row = 0;
      for (int i = 0; i < count; i++) {
          ds4_m5_gpu_graph *g = graphs[i];
-@@ -77243,8 +77315,8 @@ static bool m5_graph_batch_mixer_state(ds4_m5_gpu_graph *scratch,
+@@ -77319,8 +77391,8 @@ static bool m5_graph_batch_mixer_state(ds4_m5_gpu_graph *scratch,
                      snap ? g->mtp_snap_gdp_v_hist[il] : NULL, v,
                      m->map, m->size, l->m5_gdp_v_conv->abs_offset, t, nh * v_dim, ck);
              }
@@ -93,10 +93,10 @@ index dca06ace96cea7ddc4b7900c101fd62953356f74..f86785ca6338a4f82bf25eab3e9de3c4
                      qc, kc, vc, dec, beta, m->map, m->size,
                      l->m5_gdp_a_log->abs_offset, l->m5_gdp_dt_bias->abs_offset,
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index 9f1db7636ffd80fd846a818cd0021a5a907ea68d..43b12cab681a7a68033f46a26918a634f1a5eda8 100644
+index c63e55f2e23ff3d37c5648633b010115fa708a86..fcc291a3dc8910963c98c48a6e0582ad861ce09f 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
-@@ -3990,6 +3990,20 @@ typedef struct {
+@@ -3991,6 +3991,20 @@ typedef struct {
  } ds4_gpu_m5_conv;
  int ds4_gpu_m5_conv4_qkv_tensor(const ds4_gpu_m5_conv qkv[3],
          const void *model_map, uint64_t model_size, uint32_t n_tokens);
@@ -118,11 +118,11 @@ index 9f1db7636ffd80fd846a818cd0021a5a907ea68d..43b12cab681a7a68033f46a26918a634
  int ds4_gpu_m5_conv1d_silu_tensor(
          ds4_gpu_tensor *out, ds4_gpu_tensor *hist, ds4_gpu_tensor *hist_snap_t0,
 diff --git a/ds4_metal.m b/ds4_metal.m
-index d96fc85bcbd7c835da4b2b1a29634e3b7682de67..4bf4739a1af21d9f0c5e8fbf4fe3e694b5b20a27 100644
+index 3fa556053ed337801b81a222f524813237d4f44c..8cd27204545986be83284739d983749140f64a8a 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -55238,6 +55238,10 @@ int ds4_gpu_qwen4_hc_mix_rows_tensor(ds4_gpu_tensor *mixed, const ds4_gpu_tensor
-     M5_K_VIS_ATTEND4,
+@@ -55311,6 +55311,10 @@ int ds4_gpu_qwen4_hc_mix_rows_tensor(ds4_gpu_tensor *mixed, const ds4_gpu_tensor
+     M5_K_VIS_ATTEND16,
      M5_K_VIS_MERGE,
      M5_K_VIS_GELU,
 +    M5_K_CONV4_Q_BATCH,
@@ -132,8 +132,8 @@ index d96fc85bcbd7c835da4b2b1a29634e3b7682de67..4bf4739a1af21d9f0c5e8fbf4fe3e694
      M5_K_COUNT
  };
  
-@@ -55306,6 +55310,10 @@ int ds4_gpu_qwen4_hc_mix_rows_tensor(ds4_gpu_tensor *mixed, const ds4_gpu_tensor
-     "kernel_m5_vis_attend4",
+@@ -55406,6 +55410,10 @@ int ds4_gpu_qwen4_hc_mix_rows_tensor(ds4_gpu_tensor *mixed, const ds4_gpu_tensor
+     "kernel_m5_vis_attend16",
      "kernel_m5_vis_merge",
      "kernel_m5_vis_gelu",
 +    "kernel_m5_conv4_q_batch",
@@ -143,7 +143,7 @@ index d96fc85bcbd7c835da4b2b1a29634e3b7682de67..4bf4739a1af21d9f0c5e8fbf4fe3e694
  };
  
  static id<MTLComputePipelineState> g_m5_pipelines[M5_K_COUNT];
-@@ -55606,6 +55614,104 @@ int ds4_gpu_m5_gdp_scan_tensor(
+@@ -55708,6 +55716,104 @@ int ds4_gpu_m5_gdp_scan_tensor(
                         MTLSizeMake(v_heads, 1, 1), MTLSizeMake(v_head_dim, 1, 1));
  }
  
@@ -249,7 +249,7 @@ index d96fc85bcbd7c835da4b2b1a29634e3b7682de67..4bf4739a1af21d9f0c5e8fbf4fe3e694
          ds4_gpu_tensor *out, const ds4_gpu_tensor *o, const ds4_gpu_tensor *gate,
          const void *model_map, uint64_t model_size, uint64_t norm_offset,
 diff --git a/metal/mistral5.metal b/metal/mistral5.metal
-index d1bf81f6f7913da82a9c27cdb5d5fe16914b88f3..c5f8df836da1a27d195677fe7c5af522843624e7 100644
+index 50a2ecfa1eff310acb017d9b660b51212a86a85f..fde2b7d7d34ce181f9a80452240aa68f2007ad3e 100644
 --- a/metal/mistral5.metal
 +++ b/metal/mistral5.metal
 @@ -445,6 +445,94 @@ kernel void kernel_m5_conv4_qkv(
@@ -433,7 +433,7 @@ index d1bf81f6f7913da82a9c27cdb5d5fe16914b88f3..c5f8df836da1a27d195677fe7c5af522
   * Thread j owns column j of S[h, 0..qk_d-1, j] in registers across all T tokens! */
  kernel void kernel_m5_gdp_scan(
 diff --git a/tests/ds4_test.c b/tests/ds4_test.c
-index f222c73b67262bb3c11cd868f21faabbb34e91d9..dedc43223da7c5d91af184d25c2d254aad4b2251 100644
+index b62adec927a0a51ae3de96b371a975167e4d58c4..911b224e64bd448c545c42233ebb65a6520e2171 100644
 --- a/tests/ds4_test.c
 +++ b/tests/ds4_test.c
 @@ -1120,6 +1120,15 @@ static int test_m5_mixer_small_overlap(const char *path) {
@@ -452,7 +452,7 @@ index f222c73b67262bb3c11cd868f21faabbb34e91d9..dedc43223da7c5d91af184d25c2d254a
  /* The server's serial trial decodes the 1024-phase token scalar (count=1)
   * while the packed trial decodes it batched (count=2). The prefill is
   * bit-exact under M5_Q8_EXACT, so any residual divergence must come from the
-@@ -8737,6 +8746,8 @@ int main(int argc, char **argv) {
+@@ -8782,6 +8791,8 @@ int main(int argc, char **argv) {
          return test_m5_decode_batch_vs_scalar(argv[2]);
      if (argc == 3 && !strcmp(argv[1], "--mistral5-mixer-small-overlap"))
          return test_m5_mixer_small_overlap(argv[2]);

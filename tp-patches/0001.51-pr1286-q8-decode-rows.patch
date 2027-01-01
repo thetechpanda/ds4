@@ -1,8 +1,8 @@
 diff --git a/Makefile b/Makefile
-index faf5accf99a55365e577f598700aae1871e0849b..9dfd9137565811d9dd8fcafcb4e4e6a8a0964e26 100644
+index 244eb9c093688e2d9c48ae0821a9d622658f33d3..a1e1cf824a9ecb1e7e8aa137250644a26f769821 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -389,6 +389,16 @@ tests/test_q8_prefill_variants: tests/test_q8_prefill_variants.o $(CORE_OBJS)
+@@ -401,6 +401,16 @@ tests/test_q8_prefill_variants: tests/test_q8_prefill_variants.o $(CORE_OBJS)
  test-q8-prefill-variants: tests/test_q8_prefill_variants
  	./tests/test_q8_prefill_variants
  

@@ -8,17 +8,18 @@ See [AGENTS.md](AGENTS.md) for PR-status, review-document, and patch-maintenance
 rules. For ongoing Nano performance work, follow the [Mistral performance execution plan](MISTRAL_PERFORMANCE_PLAN.md).
 
 This directory rebuilds the experimental code tree from upstream `main` at
-`3386db40` (full SHA and tree pins in `series.json`). The 101-step recipe starts with
+`18495dcc` (full SHA and tree pins in `series.json`). The 102-step recipe starts with
 `0000-mistral.patch`. The first step applies directly to that base with
-`git apply --index` and produces the source tree of `mistral+main`; the
-remaining Edge steps produce the current Edge source tree. The 48 individual
+`git apply --index` and produces the standalone Mistral layer of the rebased recipe; the
+remaining Edge steps produce the audited Edge source tree. The historical
+`mistral+main` branch is preserved at its original revision. The 48 individual
 commits on that branch are recorded under `components` with their review trees.
 Historical component file names, hashes and original trees describe the
 historical recipe at `0393095a`. The older 126-step records describe the
 pre-aggregation recipe; the current step count and tree pins above are
 authoritative. References below to steps 0027–0073 use those historical IDs.
 
-`mistral+edge` continues from the same commits with the Edge series through
+The historical `mistral+edge` continues from those review commits with the Edge series through
 0026.01. Steps 0000.01–0000.04 add ARM sampling, direct KV writing, MPP scratch
 and shared BF16 activation tiles. Step 0026.01 connects the standalone changes
 to Edge scheduling, tool handling, checkpoint policy and tests. Edge adds the
@@ -33,6 +34,7 @@ medium-context sparse decode with fewer than 32K keys. The measured
 gains at 8K and 17K Nano contexts are recorded in [the audit](ACTIVE_PR_AUDIT.md).
 Step 0026.15 adds `DS4_M5_PP_QKV_OVERLAP=1` as an opt-in for
 overlapping resident Q8 prompt projections on M5.
+Step 0026.18 retains the previous Edge temporary-file ignore rules.
 The packaging commits maintain this directory.
 See the [upstream submission plan](MISTRAL_UPSTREAM.md).
 
