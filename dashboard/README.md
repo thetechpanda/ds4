@@ -13,16 +13,18 @@ assignment. Submitted requests are counted since server startup. The decoding
 tile uses the batched scheduler's generation count.
 
 The page and its assets are embedded in the binary. After editing this folder,
-run `make -W ds4_server.c ds4-server` to rebuild the embedded page.
+run `make ds4-server` to rebuild the embedded page.
 
-PP is prompt processing and TG is token generation. Server-wide averages use cumulative token deltas over wall time, including
-idle time. “Now” holds the last positive count from a trailing one-second
-server window and briefly changes color on fresh samples. Total combines PP
-and TG from the same second. Window averages appear after the page has sampled for
-the full window. Per-slot PP and TG averages cover the current request. Per-slot Now values
-hold the last positive rate for that request. PP Now updates from backend
-prefill progress, and TG Now uses token deltas between browser polls. Cells briefly
-change color when their displayed measurements change.
+PP is prompt processing and TG is token generation. Server-wide averages use
+cumulative token deltas over wall time, including idle time. “Now” shows the
+trailing one-second rate, including zero during idle periods. Prefill progress
+is distributed over the measured interval of each reported chunk, and TG
+counts actual generated tokens. PP and TG are displayed separately.
+Window averages appear after the page has sampled for the full window.
+Per-slot PP and TG averages cover the current request. PP Now shows the
+latest prefill progress rate while it is recent and the slot is prefilling.
+TG Now uses token deltas between browser polls and shows zero during a
+generation pause. Cells briefly change color when their measurements change.
 TTFT is measured from server queue admission to the first generated token.
 It includes queue time and excludes delivery over the network. Idle slots and
 metrics awaiting their first measurement show a dash.

@@ -3,12 +3,35 @@ static uint64_t dashboard_rate_tick(double now) {
     return (uint64_t)(now * DASHBOARD_RATE_BINS);
 }
 
-static void dashboard_record_rate(server *s, double now, uint64_t pp, uint64_t tg) {
-    const uint64_t tick = dashboard_rate_tick(now);
+static dashboard_rate_bin *dashboard_rate_bin_at(server *s, uint64_t tick) {
     dashboard_rate_bin *bin = &s->dashboard_rate[tick % DASHBOARD_RATE_BINS];
+    if (bin->tick > tick) return NULL;
     if (bin->tick != tick) *bin = (dashboard_rate_bin){.tick = tick};
-    bin->pp += pp;
-    bin->tg += tg;
+    return bin;
+}
+
+/* Prefill reports completed chunks, sometimes after several seconds. Spread
+ * the measured progress over its elapsed interval so a single callback cannot
+ * make an entire chunk appear to have been processed in one second. Retain
+ * only the bins that still contribute to the trailing window. */
+static void dashboard_record_prefill_rate(server *s, double started, double now,
+                                          int tokens) {
+    if (tokens <= 0 || now <= started) return;
+    const double elapsed = now - started;
+    const uint64_t last = dashboard_rate_tick(now);
+    uint64_t first = dashboard_rate_tick(started);
+    if (last - first >= DASHBOARD_RATE_BINS)
+        first = last - DASHBOARD_RATE_BINS + 1;
+
+    for (uint64_t tick = first; tick <= last; tick++) {
+        const double lo = fmax(started, (double)tick / DASHBOARD_RATE_BINS);
+        const double hi = fmin(now, (double)(tick + 1) / DASHBOARD_RATE_BINS);
+        if (hi <= lo) continue;
+        const uint64_t before = (uint64_t)(tokens * (lo - started) / elapsed + 0.5);
+        const uint64_t after = (uint64_t)(tokens * (hi - started) / elapsed + 0.5);
+        dashboard_rate_bin *bin = dashboard_rate_bin_at(s, tick);
+        if (bin) bin->pp += after - before;
+    }
 }
 
 static dashboard_rate_bin dashboard_rate_now(const server *s, double now) {
@@ -69,11 +92,12 @@ static void dashboard_prefill(server *s, server_slot *slot, int tokens, int targ
     if (tokens > target) tokens = target;
     if (tokens > m->pp_tokens) {
         const int delta = tokens - m->pp_tokens;
-        const double elapsed = now - (m->pp_last ? m->pp_last : started);
-        if (elapsed > 0) m->pp_now = delta / elapsed;
+        const double previous = m->pp_last ? m->pp_last : started;
+        const double elapsed = now - previous;
+        m->pp_now = elapsed > 0 ? delta / elapsed : 0;
         m->pp_last = now;
         m->pp_total += (uint64_t)delta;
-        dashboard_record_rate(s, now, (uint64_t)delta, 0);
+        dashboard_record_prefill_rate(s, previous, now, delta);
         m->pp_tokens = tokens;
     }
     if (m->pp_tokens)
@@ -92,7 +116,8 @@ static void dashboard_token(server *s, server_slot *slot, const job *j,
     m->tg_tokens++;
     dashboard_request_sample(&m->tg_rate, m->tg_tokens, m->tg_elapsed, false);
     m->tg_total++;
-    dashboard_record_rate(s, now, 0, 1);
+    dashboard_rate_bin *bin = dashboard_rate_bin_at(s, dashboard_rate_tick(now));
+    if (bin) bin->tg++;
     pthread_mutex_unlock(&s->model_mu);
 }
 

@@ -32439,6 +32439,68 @@ static void test_gate_disconnect_while_parked(void) {
  * the KV test reuses it, so it needs a forward declaration here. */
 static char *test_dashboard_stats_response(server *s);
 
+static void test_dashboard_rate_windows(void) {
+    server s;
+    server_slot slot;
+    test_cancel_server_init(&s);
+    test_server_bind_slot(&s, &slot);
+    dashboard_prefill(&s, &slot, 2041, 2041, 100.0, 101.5, true);
+    TEST_ASSERT(slot.dashboard.pp_total == 2041);
+    TEST_ASSERT(slot.dashboard.pp_now > 1360 && slot.dashboard.pp_now < 1361);
+    dashboard_rate_bin now = dashboard_rate_now(&s, 101.5);
+    /* A 1.5-second chunk contributes approximately 1360 tokens to the
+     * trailing second, rather than all 2041 tokens at completion. */
+    TEST_ASSERT(now.pp >= 1330 && now.pp <= 1370);
+    dashboard_rate_bin *bin = dashboard_rate_bin_at(&s, dashboard_rate_tick(101.5));
+    TEST_ASSERT(bin != NULL);
+    if (bin) bin->tg += 3;
+    TEST_ASSERT(dashboard_rate_now(&s, 101.5).tg == 3);
+    now = dashboard_rate_now(&s, 102.51);
+    TEST_ASSERT(now.pp == 0 && now.tg == 0);
+    TEST_ASSERT(slot.dashboard.pp_total == 2041);
+
+    /* Independent progress through the same measured interval contributes
+     * to the server-wide rate, preserving the aggregate under batching. */
+    dashboard_record_prefill_rate(&s, 103.0, 104.0, 500);
+    dashboard_record_prefill_rate(&s, 103.0, 104.0, 700);
+    now = dashboard_rate_now(&s, 104.0);
+    TEST_ASSERT(now.pp >= 1180 && now.pp <= 1200);
+    test_cancel_server_destroy(&s);
+}
+
+static void test_dashboard_prefill_now_fields(void) {
+    server s;
+    server_slot slot;
+    job j = {.id = 1};
+    test_cancel_server_init(&s);
+    test_server_bind_slot(&s, &slot);
+    pthread_cond_init(&s.clients_cv, NULL);
+    pthread_mutex_init(&s.kv_mu, NULL);
+    slot.running = &j;
+    const double now = now_sec();
+    dashboard_prefill(&s, &slot, 1000, 1000, now - 1.5, now, true);
+    char *out = test_dashboard_stats_response(&s);
+    TEST_ASSERT(out != NULL);
+    if (out) {
+        TEST_ASSERT(strstr(out, "\"pp_now_tps\":null") != NULL);
+        TEST_ASSERT(strstr(out, "\"pp_tps\":666.667") != NULL);
+        free(out);
+    }
+    /* Waiting for a new progress callback must expire a previous sample. */
+    slot.dashboard = (dashboard_slot_metrics){0};
+    dashboard_prefill(&s, &slot, 500, 1000, now - 2.5, now - 1.1, false);
+    out = test_dashboard_stats_response(&s);
+    TEST_ASSERT(out != NULL);
+    if (out) {
+        TEST_ASSERT(strstr(out, "\"pp_now_tps\":null") != NULL);
+        TEST_ASSERT(strstr(out, "\"phase\":\"Prefill\"") != NULL);
+        free(out);
+    }
+    pthread_mutex_destroy(&s.kv_mu);
+    pthread_cond_destroy(&s.clients_cv);
+    test_cancel_server_destroy(&s);
+}
+
 /* /dashboard/stats exposes the KV disk store: kv_enabled plus, when the store
  * is configured, its path, budget, in-memory index snapshot, and the 7
  * cumulative activity counters. When unconfigured only kv_enabled:false is
@@ -32678,6 +32740,8 @@ static void ds4_server_unit_tests_run(void) {
     test_gate_silent_parked_sends_nothing();
     test_gate_two_releases_wake_two_waiters();
     test_gate_disconnect_while_parked();
+    test_dashboard_rate_windows();
+    test_dashboard_prefill_now_fields();
     test_dashboard_stats_gate_fields();
     test_decode_batch_limit(1);
     test_decode_batch_limit(4);
