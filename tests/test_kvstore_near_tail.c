@@ -241,7 +241,56 @@ static unsigned char *file_bytes(const char *path,size_t *n){
     fclose(f);
     return p;
 }
+static void test_rendered_candidate_fallback(void) {
+    char dir[] = "/tmp/ds4-kv-rendered-fallback-XXXXXX";
+    assert(mkdtemp(dir));
+    ds4_engine engine = {0};
+    ds4_session stored = {0}, loaded = {0};
+    ds4_tokens request = {0}, effective = {0};
+    ds4_kvstore k = {0};
+    ds4_kvstore_load_result result = {0};
+    assert(ds4_kvstore_open(&k, dir, 1, false, ds4_kvstore_default_options(),
+                            "kvstore-test", NULL, NULL));
+    for (int i = 0; i < 1200; i++) ds4_tokens_push(&request, i % 26);
+    for (int i = 0; i < 512; i++) ds4_tokens_push(&stored.tokens, request.v[i]);
+    assert(store(&k, &engine, &stored, "rendered", "cold"));
+    for (int i = 512; i < 768; i++) ds4_tokens_push(&stored.tokens, request.v[i]);
+    assert(store(&k, &engine, &stored, "raw", "cold"));
+    for (int i = 768; i < 1024; i++) ds4_tokens_push(&stored.tokens, request.v[i]);
+    stored.tokens.v[0] = 42; /* Byte key matches, actual token history does not. */
+    assert(store(&k, &engine, &stored, "rendered-long", "cold"));
+    char *bad = key_path(&k, "rendered-long");
+    assert(ds4_kvstore_try_load_text_keys_above(&k, &engine, &loaded,
+        "raw suffix", "rendered-long suffix", &request, 0, &effective,
+        &result, NULL, false) == 768);
+    assert(k.hits == 1 && k.misses == 0 && !access(bad, F_OK));
+    assert(effective.len > 768 && ds4_tokens_starts_with(&effective, &loaded.tokens));
+    ds4_kvstore_load_result_free(&result);
+    assert(ds4_kvstore_try_load_text_keys_above(&k, &engine, &loaded,
+        "other suffix", "rendered-long suffix", &request, 0, &effective,
+        &result, NULL, false) == 512);
+    assert(k.hits == 2 && k.misses == 0 && ds4_tokens_starts_with(&effective, &request));
+    ds4_kvstore_load_result_free(&result);
+    assert(ds4_kvstore_try_load_text_keys_above(&k, &engine, &loaded,
+        "other suffix", "rendered-long suffix", &request, 512, &effective,
+        &result, NULL, false) == 0);
+    assert(k.hits == 2 && k.misses == 1 && !result.path && effective.len == 0);
+    kv_cache_refresh(&k);
+    for (int i = 0; i < k.len; i++) {
+        if (!strcmp(k.entry[i].path, bad)) assert(k.entry[i].hits == 0);
+        assert(!unlink(k.entry[i].path));
+    }
+    free(bad);
+    ds4_kvstore_close(&k);
+    assert(!rmdir(dir));
+    ds4_tokens_free(&stored.tokens);
+    ds4_tokens_free(&loaded.tokens);
+    ds4_tokens_free(&request);
+    ds4_tokens_free(&effective);
+}
+
 int main(void){
+    test_rendered_candidate_fallback();
     strcpy(fixture_dir,"/tmp/ds4-kvstore-tail-XXXXXX");
     assert(mkdtemp(fixture_dir));
     ds4_engine e={

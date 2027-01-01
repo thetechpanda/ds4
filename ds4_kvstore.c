@@ -1617,15 +1617,14 @@ static int kv_text_candidate_cmp(const void *a, const void *b) {
  * prompt is read once however many checkpoints the directory holds. */
 static int kv_cache_find_prefix(ds4_kvstore *kc, const char *prompt_text,
                                  int model_id, int quant_bits, int ctx_size,
-                                 bool vision, int deeper_than) {
+                                 bool vision, int deeper_than, size_t before_bytes) {
     if (!prompt_text) return -1;
     const size_t prompt_bytes = strlen(prompt_text);
-    kv_cache_refresh(kc);
     kv_text_candidate *cand = kv_xmalloc((size_t)(kc->len ? kc->len : 1) * sizeof(cand[0]));
     int n = 0;
     for (int i = 0; i < kc->len; i++) {
         ds4_kvstore_entry *e = &kc->entry[i];
-        if (e->text_bytes > prompt_bytes ||
+        if (e->text_bytes > prompt_bytes || e->text_bytes >= before_bytes ||
             (e->ext_flags & DS4_KVSTORE_EXT_SESSION_TITLE) ||
             !!(e->ext_flags & DS4_KVSTORE_EXT_VISION) != vision) continue;
         if ((int)e->tokens < kc->opt.min_tokens ||
@@ -1675,34 +1674,24 @@ static int kv_cache_find_prefix(ds4_kvstore *kc, const char *prompt_text,
 
 int ds4_kvstore_find_text_prefix(ds4_kvstore *kc, const char *prompt_text,
                                  int model_id, int quant_bits, int ctx_size) {
-    return kv_cache_find_prefix(kc, prompt_text, model_id, quant_bits, ctx_size, false, 0);
+    kv_cache_refresh(kc);
+    return kv_cache_find_prefix(kc, prompt_text, model_id, quant_bits, ctx_size,
+                                false, 0, SIZE_MAX);
 }
 
-static int kv_cache_try_load(ds4_kvstore *kc, ds4_engine *engine,
-                              ds4_session *session, const char *prompt_text,
-                              ds4_tokens *effective_prompt,
-                              ds4_kvstore_load_result *result,
-                              const ds4_kvstore_trailer_hooks *hooks,
-                              bool responses_protocol, int deeper_than,
-                              const ds4_vision_span *expected, size_t expected_count) {
-    if (result) memset(result, 0, sizeof(*result));
-    if (effective_prompt) effective_prompt->len = 0;
-    if (!kc->enabled || !prompt_text) return 0;
-    const int quant_bits = ds4_engine_routed_quant_bits(engine);
-    if (!ds4_kvstore_quant_bits_supported(quant_bits)) return 0;
+/* Load one eligible candidate. Validate rendered-token matches before updating
+ * hit metadata or loading protocol trailers; the caller can try another key. */
+static int kv_cache_load_candidate(ds4_kvstore *kc, ds4_engine *engine,
+                                   ds4_session *session, const char *prompt_text,
+                                   ds4_tokens *effective_prompt,
+                                   ds4_kvstore_load_result *result,
+                                   const ds4_kvstore_trailer_hooks *hooks,
+                                   bool responses_protocol, int deeper_than,
+                                   const ds4_vision_span *expected, size_t expected_count,
+                                   int idx, const ds4_tokens *exact_prompt) {
     const int model_id = ds4_engine_model_id(engine);
     const size_t prompt_bytes = strlen(prompt_text);
     const bool vision = expected_count != 0;
-    int idx = kv_cache_find_prefix(kc, prompt_text, model_id, quant_bits,
-                                    ds4_session_ctx(session), vision, deeper_than);
-    if (idx < 0) {
-        kc->misses++;
-        kv_logf(kc, DS4_KVSTORE_LOG_DEBUG,
-                "%s: kv cache text lookup miss prompt_bytes=%zu entries=%d",
-                kv_log_name(kc), prompt_bytes, kc->len);
-        return 0;
-    }
-
     ds4_kvstore_entry e = kc->entry[idx];
     char *path = kv_xstrdup(e.path);
     const double load_t0 = kv_now_sec();
@@ -1769,9 +1758,17 @@ static int kv_cache_try_load(ds4_kvstore *kc, ds4_engine *engine,
                 : ds4_session_load_payload(session, fp, payload_bytes, err, sizeof(err))) == 0)
     {
         const ds4_tokens *loaded_tokens = ds4_session_tokens(session);
-        if (loaded_tokens && loaded_tokens->len == (int)hdr.tokens) {
+        if (loaded_tokens && loaded_tokens->len == (int)hdr.tokens &&
+            exact_prompt && !ds4_tokens_starts_with(exact_prompt, loaded_tokens)) {
+            ds4_session_invalidate(session);
+            kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
+                    "%s: kv cache rejected rendered-token candidate tokens=%u file=%s",
+                    kv_log_name(kc), hdr.tokens, path);
+        } else if (loaded_tokens && loaded_tokens->len == (int)hdr.tokens) {
             loaded = (int)hdr.tokens;
-            if (effective_prompt) {
+            if (effective_prompt && exact_prompt) {
+                ds4_tokens_copy(effective_prompt, exact_prompt);
+            } else if (effective_prompt) {
                 /* The cache lookup was by bytes, but the graph state is still
                  * the exact token history stored in the payload.  Build the
                  * prompt from that exact history and tokenize only the text
@@ -1839,12 +1836,72 @@ static int kv_cache_try_load(ds4_kvstore *kc, ds4_engine *engine,
             result->ext_flags = hdr.ext_flags;
             result->load_ms = load_ms;
             result->path = kv_xstrdup(path);
+            result->rendered_key = exact_prompt != NULL;
         }
     }
     free(images);
     free(cached_text);
     free(path);
     return loaded;
+}
+
+/* Search each representation in descending key length, comparing the best
+ * remaining candidate of each by token count. A rejected candidate is skipped
+ * for this lookup only, so its checkpoint remains available to other prompts. */
+static int kv_cache_try_load(ds4_kvstore *kc, ds4_engine *engine,
+                              ds4_session *session, const char *prompt_text,
+                              const char *rendered, const ds4_tokens *exact_prompt,
+                              ds4_tokens *effective_prompt,
+                              ds4_kvstore_load_result *result,
+                              const ds4_kvstore_trailer_hooks *hooks,
+                              bool responses_protocol, int deeper_than,
+                              const ds4_vision_span *expected, size_t expected_count) {
+    if (result) memset(result, 0, sizeof(*result));
+    if (effective_prompt) effective_prompt->len = 0;
+    if (!kc->enabled || !prompt_text) return 0;
+    const int quant_bits = ds4_engine_routed_quant_bits(engine);
+    if (!ds4_kvstore_quant_bits_supported(quant_bits)) return 0;
+    const int model_id = ds4_engine_model_id(engine);
+    const int ctx = ds4_session_ctx(session);
+    const bool vision = expected_count != 0;
+    if (rendered && (!exact_prompt || !strcmp(prompt_text, rendered))) rendered = NULL;
+    kv_cache_refresh(kc);
+    size_t raw_before = SIZE_MAX, rendered_before = SIZE_MAX;
+    while (true) {
+        const int raw = kv_cache_find_prefix(kc, prompt_text, model_id, quant_bits,
+                                            ctx, vision, deeper_than, raw_before);
+        const int alt = kv_cache_find_prefix(kc, rendered, model_id, quant_bits,
+                                            ctx, vision, deeper_than, rendered_before);
+        if (raw < 0 && alt < 0) break;
+        const bool use_rendered = alt >= 0 &&
+            (raw < 0 || kc->entry[alt].tokens > kc->entry[raw].tokens);
+        const int idx = use_rendered ? alt : raw;
+        const size_t bytes = kc->entry[idx].text_bytes;
+        const int loaded = kv_cache_load_candidate(kc, engine, session,
+            use_rendered ? rendered : prompt_text, effective_prompt, result,
+            hooks, responses_protocol, deeper_than, expected, expected_count,
+            idx, use_rendered ? exact_prompt : NULL);
+        if (loaded > 0) return loaded;
+        if (use_rendered) rendered_before = bytes;
+        else raw_before = bytes;
+    }
+    kc->misses++;
+    kv_logf(kc, DS4_KVSTORE_LOG_DEBUG,
+            "%s: kv cache text lookup miss prompt_bytes=%zu entries=%d",
+            kv_log_name(kc), strlen(prompt_text), kc->len);
+    return 0;
+}
+
+int ds4_kvstore_try_load_text_keys_above(ds4_kvstore *kc, ds4_engine *engine,
+                                         ds4_session *session, const char *prompt_text,
+                                         const char *rendered, const ds4_tokens *exact_prompt,
+                                         int deeper_than, ds4_tokens *effective_prompt,
+                                         ds4_kvstore_load_result *result,
+                                         const ds4_kvstore_trailer_hooks *hooks,
+                                         bool responses_protocol) {
+    return kv_cache_try_load(kc, engine, session, prompt_text, rendered, exact_prompt,
+                             effective_prompt, result, hooks, responses_protocol,
+                             deeper_than, NULL, 0);
 }
 
 int ds4_kvstore_try_load_text(ds4_kvstore *kc, ds4_engine *engine,
@@ -1863,8 +1920,9 @@ int ds4_kvstore_try_load_text_above(ds4_kvstore *kc, ds4_engine *engine,
                                     ds4_kvstore_load_result *result,
                                     const ds4_kvstore_trailer_hooks *hooks,
                                     bool responses_protocol) {
-    return kv_cache_try_load(kc, engine, session, prompt_text, effective_prompt,
-                              result, hooks, responses_protocol, deeper_than, NULL, 0);
+    return ds4_kvstore_try_load_text_keys_above(kc, engine, session, prompt_text, NULL, NULL,
+                                                deeper_than, effective_prompt, result, hooks,
+                                                responses_protocol);
 }
 
 int ds4_kvstore_try_load_vision(ds4_kvstore *kc, ds4_engine *engine,
@@ -1877,8 +1935,8 @@ int ds4_kvstore_try_load_vision(ds4_kvstore *kc, ds4_engine *engine,
         if (result) memset(result, 0, sizeof(*result));
         return 0;
     }
-    return kv_cache_try_load(kc, engine, session, prompt_text, NULL, result,
-                              hooks, responses_protocol, 0, images, image_count);
+    return kv_cache_try_load(kc, engine, session, prompt_text, NULL, NULL, NULL,
+                              result, hooks, responses_protocol, 0, images, image_count);
 }
 
 void ds4_kvstore_load_result_free(ds4_kvstore_load_result *result) {

@@ -136,6 +136,7 @@ typedef struct {
     uint8_t ext_flags;
     double load_ms;
     char *path;
+    bool rendered_key;
 } ds4_kvstore_load_result;
 
 ds4_kvstore_options ds4_kvstore_default_options(void);
@@ -244,6 +245,15 @@ int ds4_kvstore_try_load_text_above(ds4_kvstore *kc, ds4_engine *engine,
                                     ds4_kvstore_load_result *result,
                                     const ds4_kvstore_trailer_hooks *hooks,
                                     bool responses_protocol);
+/* Rendered keys require exact token-prefix validation. Raw keys retain the
+ * stored history and tokenize the suffix. Try eligible alternatives on failure. */
+int ds4_kvstore_try_load_text_keys_above(ds4_kvstore *kc, ds4_engine *engine,
+                                         ds4_session *session, const char *prompt_text,
+                                         const char *rendered, const ds4_tokens *exact_prompt,
+                                         int deeper_than, ds4_tokens *effective_prompt,
+                                         ds4_kvstore_load_result *result,
+                                         const ds4_kvstore_trailer_hooks *hooks,
+                                         bool responses_protocol);
 /* Only searches image checkpoints and validates the request's images.
  * The caller builds the multimodal suffix from result->text_bytes. */
 int ds4_kvstore_try_load_vision(ds4_kvstore *kc, ds4_engine *engine,

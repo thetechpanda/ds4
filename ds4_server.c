@@ -13087,8 +13087,9 @@ static int kv_cache_find_text_prefix(kv_disk_cache *kc, const char *prompt_text,
 }
 #endif
 
-static int kv_cache_try_load_text(server *s, server_slot *slot,
-                                  const char *prompt_text,
+static int kv_cache_try_load_keys(server *s, server_slot *slot,
+                                  const char *prompt_text, const char *rendered,
+                                  const ds4_tokens *exact_prompt,
                                   int deeper_than,
                                   ds4_tokens *effective_prompt,
                                   char **loaded_path_out,
@@ -13107,18 +13108,36 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
         ds4_session_invalidate(slot->session);
     }
     pthread_mutex_lock(&s->kv_mu);
-    int loaded = ds4_kvstore_try_load_text_above(&s->kv, s->engine, slot->session,
-                                                prompt_text, deeper_than, effective_prompt,
+    int loaded = ds4_kvstore_try_load_text_keys_above(&s->kv, s->engine, slot->session,
+                                                prompt_text, rendered, exact_prompt,
+                                                deeper_than, effective_prompt,
                                                 &lr, &hooks, responses_protocol);
     pthread_mutex_unlock(&s->kv_mu);
     server_prefill_leave(s);
     if (loaded > 0) {
         if (loaded_path_out && lr.path) *loaded_path_out = xstrdup(lr.path);
         if (loaded_ext_flags_out) *loaded_ext_flags_out = lr.ext_flags;
-        if (loaded_text_bytes_out) *loaded_text_bytes_out = lr.text_bytes;
+        /* Rendered-key byte offsets do not index the raw protocol text. */
+        if (loaded_text_bytes_out && !lr.rendered_key) *loaded_text_bytes_out = lr.text_bytes;
     }
     ds4_kvstore_load_result_free(&lr);
     return loaded;
+}
+
+static int kv_cache_try_load_text(server *s, server_slot *slot,
+                                  const char *prompt_text, int deeper_than,
+                                  ds4_tokens *effective_prompt, char **loaded_path_out,
+                                  uint8_t *loaded_ext_flags_out,
+                                  size_t *loaded_text_bytes_out, bool responses_protocol) {
+    return kv_cache_try_load_keys(s, slot, prompt_text, NULL, NULL, deeper_than,
+                                  effective_prompt, loaded_path_out, loaded_ext_flags_out,
+                                  loaded_text_bytes_out, responses_protocol);
+}
+
+static char *kv_cache_rendered_key(server *s, const request *req) {
+    if (!req || req->prompt.len <= 0 || req->api == API_RESPONSES) return NULL;
+    size_t bytes = 0;
+    return ds4_kvstore_render_tokens_text(s->engine, &req->prompt, &bytes);
 }
 
 static int kv_cache_try_load(server *s, server_slot *slot, const request *req,
@@ -13127,68 +13146,51 @@ static int kv_cache_try_load(server *s, server_slot *slot, const request *req,
                              char **loaded_path_out,
                              uint8_t *loaded_ext_flags_out,
                              size_t *loaded_text_bytes_out) {
-    /* Prompt text and rendered tokens can have different checkpoint depths
-     * when special-token spellings change on render. Prefer the deeper hit. */
-    char *rendered = NULL;
-    bool same = true;
-    bool rendered_first = false;
-    if (req && req->prompt.len > 0 && req->api != API_RESPONSES) {
-        size_t rendered_len = 0;
-        rendered = ds4_kvstore_render_tokens_text(s->engine, &req->prompt, &rendered_len);
-        same = !rendered ||
-               (req->prompt_text && strcmp(rendered, req->prompt_text) == 0);
-        if (!same && s->kv.enabled) {
-            const int model_id = ds4_engine_model_id(s->engine);
-            const int quant = ds4_engine_routed_quant_bits(s->engine);
-            const int ctx = ds4_session_ctx(slot->session);
-            pthread_mutex_lock(&s->kv_mu);
-            const int ip = req->prompt_text ?
-                ds4_kvstore_find_text_prefix(&s->kv, req->prompt_text,
-                                             model_id, quant, ctx) : -1;
-            const int ir = ds4_kvstore_find_text_prefix(&s->kv, rendered,
-                                                        model_id, quant, ctx);
-            rendered_first = ir >= 0 &&
-                (ip < 0 || s->kv.entry[ir].tokens > s->kv.entry[ip].tokens);
-            pthread_mutex_unlock(&s->kv_mu);
-        }
-    }
-    int loaded = 0;
-    if (!rendered_first) {
-        loaded = kv_cache_try_load_text(s, slot, req ? req->prompt_text : NULL,
+    char *rendered = kv_cache_rendered_key(s, req);
+    int loaded = kv_cache_try_load_keys(s, slot, req ? req->prompt_text : NULL,
+                                        rendered, req ? &req->prompt : NULL,
                                         deeper_than, effective_prompt, loaded_path_out,
                                         loaded_ext_flags_out, loaded_text_bytes_out,
                                         req && req->api == API_RESPONSES);
-        if (loaded > 0 || same) {
-            free(rendered);
-            return loaded > 0 ? loaded : 0;
-        }
-    }
-    loaded = kv_cache_try_load_text(s, slot, rendered, deeper_than, effective_prompt,
-                                    loaded_path_out, loaded_ext_flags_out,
-                                    loaded_text_bytes_out, false);
     free(rendered);
-    if (loaded <= 0) {
-        if (!rendered_first) return 0;
-        return kv_cache_try_load_text(s, slot, req->prompt_text, deeper_than, effective_prompt,
-                                      loaded_path_out, loaded_ext_flags_out,
-                                      loaded_text_bytes_out, false);
-    }
-    pthread_mutex_lock(&s->inference_mu);
-    const ds4_tokens *live = ds4_session_tokens(slot->session);
-    const bool exact = live && live->len == loaded && live->len <= req->prompt.len &&
-                       ds4_tokens_starts_with(&req->prompt, live);
-    if (exact) ds4_tokens_copy(effective_prompt, &req->prompt);
-    else ds4_session_invalidate(slot->session);
-    pthread_mutex_unlock(&s->inference_mu);
-    if (!exact) {
-        server_log(DS4_LOG_KVCACHE,
-                   "ds4-server: kv cache text hit did not match the request's tokens; rebuilding");
-        if (loaded_path_out) { free(*loaded_path_out); *loaded_path_out = NULL; }
-        if (loaded_ext_flags_out) *loaded_ext_flags_out = 0;
-        if (loaded_text_bytes_out) *loaded_text_bytes_out = 0;
-        return 0;
-    }
     return loaded;
+}
+
+/* Long continuations can justify looking up both disk key representations.
+ * Ordinary short suffixes never pay for this probe. */
+static bool live_reuse_could_lose_to_disk(int live_tokens, int prompt_tokens,
+                                          int min_tokens) {
+    return prompt_tokens - live_tokens > min_tokens;
+}
+
+static bool live_reuse_yields_to_disk(int live_tokens, int disk_tokens,
+                                      int min_tokens) {
+    return disk_tokens - live_tokens > min_tokens;
+}
+
+static int kv_cache_disk_best_tokens(server *s, server_slot *slot,
+                                     const request *req) {
+    if (!s->kv.enabled || !req->prompt_text || req->image_count != 0) return 0;
+    const int model = ds4_engine_model_id(s->engine);
+    const int quant = ds4_engine_routed_quant_bits(s->engine);
+    if (!ds4_kvstore_quant_bits_supported(quant)) return 0;
+    const int ctx = ds4_session_ctx(slot->session);
+    char *rendered = kv_cache_rendered_key(s, req);
+    pthread_mutex_lock(&s->kv_mu);
+    int idx = ds4_kvstore_find_text_prefix(&s->kv, req->prompt_text, model, quant, ctx);
+    int best = idx < 0 ? 0 : (int)s->kv.entry[idx].tokens;
+    if (rendered && strcmp(rendered, req->prompt_text)) {
+        idx = ds4_kvstore_find_text_prefix(&s->kv, rendered, model, quant, ctx);
+        if (idx >= 0 && (int)s->kv.entry[idx].tokens > best)
+            best = (int)s->kv.entry[idx].tokens;
+    }
+    pthread_mutex_unlock(&s->kv_mu);
+    free(rendered);
+    return best;
+}
+
+static bool live_rewind_discards_session(int old_pos, int rewind_to, int min_tokens) {
+    return old_pos >= min_tokens && rewind_to >= 0 && rewind_to < old_pos / 2;
 }
 
 /* The bytes of a multimodal request's rendered prompt before its first image
@@ -16701,6 +16703,13 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
         prompt_for_sync = &effective_prompt;
         break;
     case REUSE_MEMORY_REWIND: {
+        /* A large rewind discards a useful full frontier, just like an eviction. */
+        if (s->kv.enabled && live_rewind_discards_session(old_pos, reuse.reuse_tokens,
+                                                         s->kv.opt.min_tokens) &&
+            !kv_cache_store_current_scheduled(s, slot, "evict", j->req.prompt_text)) {
+            ds4_tokens_free(&effective_prompt);
+            return;
+        }
         pthread_mutex_lock(&s->inference_mu);
         ds4_session_rewind(slot->session, reuse.reuse_tokens);
         /* Rewinding mutates the session, so re-validate before trusting the
@@ -16732,6 +16741,20 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
         break;
     }
     case REUSE_MEMORY_TOKEN:
+        if (s->kv.enabled && !multimodal &&
+            !live_continuation_unavailable(&j->req, false) &&
+            live_reuse_could_lose_to_disk(reuse.reuse_tokens, j->req.prompt.len,
+                                          s->kv.opt.min_tokens)) {
+            const int disk = kv_cache_disk_best_tokens(s, slot, &j->req);
+            if (live_reuse_yields_to_disk(reuse.reuse_tokens, disk, s->kv.opt.min_tokens)) {
+                server_log(DS4_LOG_KVCACHE,
+                           "ds4-server: live token prefix %d skipped; disk cache offers %d tokens",
+                           reuse.reuse_tokens, disk);
+                cached = 0;
+                cache_source = "none";
+                break;
+            }
+        }
         live_materialized = true;
         cache_source = "memory-token";
         break;
@@ -28466,6 +28489,14 @@ static void test_live_prefix_rewind_target(void) {
     TEST_ASSERT(live_prefix_rewind_target(true, 17, 8, 7) == -1);
     TEST_ASSERT(live_prefix_rewind_target(true, 8, 8, 8) == -1);
     TEST_ASSERT(live_prefix_rewind_target(true, 17, 1, 1) == -1);
+    TEST_ASSERT(live_rewind_discards_session(5738, 27, 512));
+    TEST_ASSERT(!live_rewind_discards_session(5738, 2869, 512));
+    TEST_ASSERT(!live_rewind_discards_session(400, 10, 512));
+    TEST_ASSERT(live_reuse_could_lose_to_disk(30, 5726, 512));
+    TEST_ASSERT(!live_reuse_could_lose_to_disk(5700, 5726, 512));
+    TEST_ASSERT(live_reuse_yields_to_disk(30, 4096, 512));
+    TEST_ASSERT(!live_reuse_yields_to_disk(30, 542, 512));
+
 }
 
 static void test_http_request_read_errors(void) {
