@@ -489,6 +489,33 @@ bool ds4_kvstore_read_entry_file(const char *path, const char sha[41],
     return true;
 }
 
+static void kv_cache_prune_stale(ds4_kvstore *kc) {
+    if (kc->opt.stale_evict_max_age_seconds <= 0) return;
+    const uint64_t now = (uint64_t)time(NULL);
+    const uint64_t max_age = (uint64_t)kc->opt.stale_evict_max_age_seconds;
+    for (int i = 0; i < kc->len;) {
+        ds4_kvstore_entry *e = &kc->entry[i];
+        const uint64_t used_at = e->last_used ? e->last_used : e->created_at;
+        if (e->reason != DS4_KVSTORE_REASON_EVICT || !used_at ||
+            now <= used_at || now - used_at <= max_age) {
+            i++;
+            continue;
+        }
+        if (unlink(e->path) != 0) {
+            i++;
+            continue;
+        }
+        kc->evictions++;
+        kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
+                "%s: kv cache pruned stale evict tokens=%u age=%llus file=%s",
+                kv_log_name(kc), e->tokens, (unsigned long long)(now - used_at), e->path);
+        ds4_kvstore_entry_free(e);
+        memmove(kc->entry + i, kc->entry + i + 1,
+                (size_t)(kc->len - i - 1) * sizeof(kc->entry[0]));
+        kc->len--;
+    }
+}
+
 static void kv_cache_refresh(ds4_kvstore *kc) {
     if (!kc->enabled) return;
     ds4_kvstore_clear(kc);
@@ -504,6 +531,7 @@ static void kv_cache_refresh(ds4_kvstore *kc) {
         free(path);
     }
     closedir(d);
+    kv_cache_prune_stale(kc);
 }
 
 bool ds4_kvstore_touch_file(const char *path, uint32_t hits) {

@@ -79,6 +79,7 @@ typedef struct {
     int continued_interval_tokens;
     int boundary_trim_tokens;
     int boundary_align_tokens;
+    int stale_evict_max_age_seconds;
     ds4_kvstore_cold_anchor cold_anchor;
 } ds4_kvstore_options;
 
