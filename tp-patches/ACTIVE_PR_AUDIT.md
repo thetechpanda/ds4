@@ -75,6 +75,8 @@ promotion. The pinned 114-step replay matched source tree
 and `maintain.py --offline` matched Edge history and passed its server and
 Qwen memory checks. This is correctness evidence, not a speed result.
 
+The [Mistral launcher ledger](#mistral-5-nano-2-january-2027-local-launcher-pp-tuning) records the PP1/PP4 serving comparison and the new single-session checkpoint mode.
+
 ## 1 January 2027 — upstream refresh
 
 Fetched `antirez/ds4` main at `18495dccf94a1f15c5e3442437dcfc01f1649859` and all 73 tracked pull-request heads.
@@ -918,6 +920,31 @@ One server batch per configuration limits confidence. Main failed multi-slot
 generation. [Correctness and missing coverage](validation-20261223/README.md)
 remain separate. The [#1457](https://github.com/antirez/ds4/pull/1457)
 partial-local revision remains pinned at 96566febaa4e.
+
+### Mistral 5 Nano (2 January 2027 local launcher PP tuning)
+
+The ignored local `init.d/mistral5-nano.sh` now defaults to four admitted
+prefills in its 12-session, 262K-context, disk-cache profile. The old PP1
+default serialized complete prompts and prevented multi-prompt native initial
+burst packing. On Edge `346df8a9`, Apple M5 Max, Nano 95B Q8_0/MXFP4,
+12 concurrent 1K-input/512-output coding requests with MTP, four isolated
+PP1/PP4/PP4/PP1 runs used the launcher's exported tuning and fresh benchmark
+caches. Mean active PP was 993.00 → 1050.91 tokens/s (+5.8%) and mean TTFT
+11.522 → 10.864 s (−5.7%). Mean emitted output throughput was 166.25 →
+170.58 tokens/s; the run-to-run spread does not establish a TG gain. All
+48 requests succeeded. Logs and AIPerf output are under
+`/private/tmp/ds4-launch-pp-20270101/`.
+
+The same ignored launcher now accepts `MISTRAL_LIVE_CHECKPOINTS=1` with
+`CONCURRENT=1 BATCHED_SESSION=0`, omitting disk KV and passing
+`--mistral5-live-checkpoints`. An incompatible 12-session invocation exits
+with status 2. The single-session mode loaded the Nano model and answered
+`/v1/models` on an isolated port. A second edited chat request then rewound
+the resident prefix from 156 to 128 tokens, reported 128 cached prompt tokens
+and completed successfully (`/private/tmp/ds4-launch-live-request.log`). The
+smoke test used a 32-token prefill chunk to expose the checkpoint quickly;
+cache-reuse speed has not been measured. The regular 12-session profile retains disk KV and
+does not enable this mutually exclusive #1499 option.
 
 ### Mistral 5 Nano (1 January 2027 cache import)
 
