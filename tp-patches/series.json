@@ -4075,11 +4075,11 @@
     },
     "711": {
       "github_state": "open",
-      "integration": "merge-local",
+      "integration": "partial-local",
       "historical_source_head": "a2def2637af087e0fe3d7b8ee56147bf2547d602",
       "observed_head": "a2def2637af087e0fe3d7b8ee56147bf2547d602",
       "step": "0026.25-pr711-mistral-fixed-overhead.patch",
-      "head_review": "Account for the fixed recurrent state in Mistral checkpoint eviction density; adapted for the current Edge cache layout"
+      "head_review": "Mistral fixed payload accounting adapted; DeepSeek and Qwen portions of upstream PR omitted"
     },
     "814": {
       "github_state": "open",

@@ -38,7 +38,7 @@ checkpoint settings. No live model benchmark has been run for this candidate. Tr
 The isolated recipe now has 111 steps. PR #986 (`ba4b40eeac9a`), PR #711
 (`a2def2637af0`) and PR #814 (`a80811efd64a`) and PR #1373 (`a6afd26d689f`) each have an individual step.
 #711 uses the zero-row Mistral payload to account for fixed logits and GDP
-state. The 111-step patch application completed against pinned main. The candidate compiled and the model-free server suite passed after the server closed. An isolated Mistral Nano server at 32K context loaded the model, processed a 3,587-token prompt in 2.77 s, then reused 2,048 disk tokens on a 3,595-token follow-up in 1.42 s. This is a cache smoke check, not a matched 12-session performance comparison. PR #186 compression remains pending. The running server remains on the earlier
+state. The 111-step patch application completed against pinned main. The candidate compiled and the model-free server suite passed after the server closed. An isolated Mistral Nano server at 32K context loaded the model, processed a 3,587-token prompt in 2.77 s, then reused 2,048 disk tokens on a 3,595-token follow-up in 1.42 s. This is a cache smoke check, not a matched 12-session performance comparison. PR #186 compression is skipped at the user's request. PR #711 is partial-local because this candidate integrates Mistral payload accounting only. The running server remains on the earlier
 Edge binary.
 
 ## 1 January 2027 — upstream refresh

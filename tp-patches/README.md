@@ -43,7 +43,7 @@ Failed rendered-token validation tries the remaining eligible candidates before
 counting a hit. Step 0026.23 imports PR #1410, retaining healthy disk checkpoints
 when prompt synchronization is interrupted. The model-free cache and server
 fixtures cover these paths; matched Mistral cache measurements are pending.
-Steps 0026.24–0026.27 add checkpoint age weighting, Mistral fixed payload accounting, cold anchor priority and stale EVICT pruning. These steps have only passed patch application and await compilation and live Mistral validation.
+Steps 0026.24–0026.27 add checkpoint age weighting, Mistral fixed payload accounting, cold anchor priority and stale EVICT pruning. The 111-step replay, model-free server checks, and a two-request Mistral cache smoke check passed.
 The packaging commits maintain this directory.
 See the [upstream submission plan](MISTRAL_UPSTREAM.md).
 
