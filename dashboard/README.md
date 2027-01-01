@@ -22,7 +22,10 @@ is distributed over the measured interval of each reported chunk, and TG
 counts actual generated tokens. PP and TG are displayed separately.
 Window averages appear after the page has sampled for the full window.
 Per-slot PP and TG averages cover the current request. PP Now shows the
-latest prefill progress rate while it is recent and the slot is prefilling.
+latest measured prefill progress rate, updated at each progress callback and
+held until the request ends so short prompts and long prefill chunks are
+visible between browser polls. PP Avg divides the measured uncached tokens by
+the elapsed prefill time at the latest progress callback, or at completion.
 TG Now uses token deltas between browser polls and shows zero during a
 generation pause. Cells briefly change color when their measurements change.
 TTFT is measured from server queue admission to the first generated token.
@@ -30,7 +33,8 @@ It includes queue time and excludes delivery over the network. Idle slots and
 metrics awaiting their first measurement show a dash.
 
 The Request column shows prefill progress as a percentage of uncached prompt
-tokens while the slot is prefilling.
+tokens while the slot is prefilling. A request queued for prefill admission
+shows "Waiting for prefill" until its slot is admitted.
 
 Completed Sessions retains the 64 most recent finished requests with prefill
 or generation measurements in server memory. PP and TG minima and maxima are

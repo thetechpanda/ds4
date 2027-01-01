@@ -32482,18 +32482,77 @@ static void test_dashboard_prefill_now_fields(void) {
     char *out = test_dashboard_stats_response(&s);
     TEST_ASSERT(out != NULL);
     if (out) {
-        TEST_ASSERT(strstr(out, "\"pp_now_tps\":null") != NULL);
+        /* A single-chunk prompt must still have a measurement after prefill. */
+        TEST_ASSERT(strstr(out, "\"pp_now_tps\":666.667") != NULL);
         TEST_ASSERT(strstr(out, "\"pp_tps\":666.667") != NULL);
         free(out);
     }
-    /* Waiting for a new progress callback must expire a previous sample. */
+    /* A long in-flight chunk must not hide the last measurement or dilute
+     * the average with time whose token progress is not yet known. */
     slot.dashboard = (dashboard_slot_metrics){0};
-    dashboard_prefill(&s, &slot, 500, 1000, now - 2.5, now - 1.1, false);
+    dashboard_prefill(&s, &slot, 500, 1500, now - 4.0, now - 3.0, false);
+    dashboard_prefill(&s, &slot, 1000, 1500, now - 4.0, now - 2.5, false);
+    out = test_dashboard_stats_response(&s);
+    TEST_ASSERT(out != NULL);
+    if (out) {
+        TEST_ASSERT(strstr(out, "\"pp_now_tps\":1000.000") != NULL);
+        TEST_ASSERT(strstr(out, "\"pp_tps\":666.667") != NULL);
+        TEST_ASSERT(strstr(out, "\"phase\":\"Prefill\"") != NULL);
+        free(out);
+    }
+    dashboard_prefill(&s, &slot, 1500, 1500, now - 4.0, now - 2.0, false);
+    dashboard_prefill(&s, &slot, 1500, 1500, now - 4.0, now - 1.0, true);
+    slot.dashboard.tg_tokens = 1;
+    out = test_dashboard_stats_response(&s);
+    TEST_ASSERT(out != NULL);
+    if (out) {
+        TEST_ASSERT(strstr(out, "\"pp_now_tps\":1000.000") != NULL);
+        TEST_ASSERT(strstr(out, "\"pp_tps\":500.000") != NULL);
+        TEST_ASSERT(strstr(out, "\"phase\":\"Generating\"") != NULL);
+        free(out);
+    }
+    slot.running = NULL;
     out = test_dashboard_stats_response(&s);
     TEST_ASSERT(out != NULL);
     if (out) {
         TEST_ASSERT(strstr(out, "\"pp_now_tps\":null") != NULL);
+        TEST_ASSERT(strstr(out, "\"pp_tps\":null") != NULL);
+        free(out);
+    }
+    /* Queued prompts are distinguishable from admitted prefill work. */
+    slot.running = &j;
+    slot.dashboard = (dashboard_slot_metrics){0};
+    s.batched_mode = true;
+    slot.prefill_waiting = true;
+    dashboard_prefill(&s, &slot, 0, 1000, now, now, false);
+    out = test_dashboard_stats_response(&s);
+    TEST_ASSERT(out != NULL);
+    if (out) {
+        TEST_ASSERT(strstr(out, "\"phase\":\"Waiting for prefill\"") != NULL);
+        TEST_ASSERT(strstr(out, "\"pp_progress_pct\":null") != NULL);
+        TEST_ASSERT(strstr(out, "\"pp_now_tps\":null") != NULL);
+        free(out);
+    }
+    slot.prefill_waiting = false;
+    slot.prefill_admitted = true;
+    out = test_dashboard_stats_response(&s);
+    TEST_ASSERT(out != NULL);
+    if (out) {
         TEST_ASSERT(strstr(out, "\"phase\":\"Prefill\"") != NULL);
+        TEST_ASSERT(strstr(out, "\"pp_progress_pct\":0.000") != NULL);
+        free(out);
+    }
+    slot.prefill_admitted = false;
+    s.batched_mode = false;
+    /* A reused slot with a fully cached prompt has no current PP rate. */
+    slot.running = &j;
+    slot.dashboard = (dashboard_slot_metrics){0};
+    dashboard_prefill(&s, &slot, 0, 0, now - 1.0, now, true);
+    out = test_dashboard_stats_response(&s);
+    TEST_ASSERT(out != NULL);
+    if (out) {
+        TEST_ASSERT(strstr(out, "\"pp_now_tps\":null") != NULL);
+        TEST_ASSERT(strstr(out, "\"pp_tps\":null") != NULL);
         free(out);
     }
     pthread_mutex_destroy(&s.kv_mu);

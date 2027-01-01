@@ -40,7 +40,7 @@
             const server_slot *slot = &s->slots[i];
             const dashboard_slot_metrics *m = &slot->dashboard;
             const job *j = slot->running;
-            const double pp_time = (m->pp_end ? m->pp_end : sampled_at) - m->pp_start;
+            const double pp_time = (m->pp_end ? m->pp_end : m->pp_last) - m->pp_start;
             pp_total += m->pp_total;
             tg_total += m->tg_total;
             buf_printf(&slots, "%s{\"slot\":%d,\"request\":",
@@ -49,15 +49,21 @@
             else buf_puts(&slots, "null");
             buf_printf(&slots, ",\"pp_tokens\":%d,\"tg_tokens\":%d",
                        j ? m->pp_tokens : 0, j ? m->tg_tokens : 0);
+            const bool waiting_prefill = s->batched_mode && !m->pp_end &&
+                                         slot->prefill_waiting && !slot->prefill_admitted;
             const char *phase = !j ? "Idle" : j->req.kind == REQ_EMBEDDING ? "Embedding" :
                                 m->tg_tokens ? "Generating" : m->pp_end ? "Starting generation" :
+                                waiting_prefill ? "Waiting for prefill" :
                                 m->pp_start ? "Prefill" : "Preparing";
             buf_printf(&slots, ",\"phase\":\"%s\"", phase);
-            const bool prefilling = j && m->pp_start > 0 && !m->pp_end && m->pp_target > 0;
+            const bool prefilling = j && m->pp_start > 0 && !m->pp_end &&
+                                    m->pp_target > 0 && !waiting_prefill;
             const double progress = prefilling ? 100.0 * m->pp_tokens / m->pp_target : 0;
             dashboard_number(&slots, "pp_progress_pct", progress, prefilling);
-            dashboard_number(&slots, "pp_now_tps", m->pp_now,
-                             prefilling && m->pp_now > 0 && sampled_at - m->pp_last < 1.0);
+            /* Progress callbacks can be several seconds apart, or finish
+             * the entire prompt between polls. Keep the latest measured
+             * interval visible for the current request. */
+            dashboard_number(&slots, "pp_now_tps", m->pp_now, j && m->pp_now > 0);
             dashboard_number(&slots, "pp_tps", pp_time > 0 ? m->pp_tokens / pp_time : 0,
                              j && m->pp_tokens > 0);
             dashboard_number(&slots, "tg_tps", m->tg_elapsed > 0 ? m->tg_tokens / m->tg_elapsed : 0,
