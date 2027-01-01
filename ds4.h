@@ -339,6 +339,7 @@ bool ds4_engine_is_glm_dsa(ds4_engine *e);
 bool ds4_engine_is_glm53(ds4_engine *e);
 bool ds4_engine_is_qwen4(ds4_engine *e);
 bool ds4_engine_is_qwen4_35b(ds4_engine *e);
+uint64_t ds4_engine_checkpoint_fixed_overhead_bytes(ds4_engine *engine);
 bool ds4_engine_is_mistral5(ds4_engine *e);
 const char *ds4_engine_mistral5_model_id(ds4_engine *e);
 /* Qwen3.8 reasoning-effort system instruction for a think mode (NULL when none) */

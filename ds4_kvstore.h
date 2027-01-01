@@ -86,6 +86,7 @@ typedef struct {
     bool enabled;
     char *dir;
     uint64_t budget_bytes;
+    uint64_t fixed_overhead_bytes;
     bool reject_different_quant;
     ds4_kvstore_options opt;
     int continued_last_store_tokens;

@@ -567,6 +567,9 @@ static double kv_cache_eviction_score(const ds4_kvstore *kc,
                                      const ds4_tokens *live, uint64_t now,
                                      const ds4_kvstore_eviction_context *incoming) {
     double score = ds4_kvstore_entry_eviction_score(e, live, now, incoming);
+    if (kc->fixed_overhead_bytes && e->file_size > kc->fixed_overhead_bytes)
+        score *= (double)e->file_size /
+                 (double)(e->file_size - kc->fixed_overhead_bytes);
     if (kv_cache_recent_prefix_waypoint(kc, e, incoming)) {
         /* The base score discounts superseded continued checkpoints. Undo
          * that discount for the nearest four, then favor their recency. */

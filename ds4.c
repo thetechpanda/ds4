@@ -68878,6 +68878,15 @@ static uint64_t mistral5_payload_tensor_bytes(uint32_t rows) {
     return total;
 }
 
+uint64_t ds4_engine_checkpoint_fixed_overhead_bytes(ds4_engine *engine) {
+    if (!engine || !ds4_model_is_mistral5()) return 0;
+    /* The zero-row payload contains logits and recurrent GDP state; attention
+     * rows vary with checkpoint length and remain in the scoring denominator. */
+    return (uint64_t)DS4_SESSION_PAYLOAD_U32_FIELDS * sizeof(uint32_t) +
+           (uint64_t)DS4_N_VOCAB * sizeof(float) +
+           mistral5_payload_tensor_bytes(0);
+}
+
 /* Greedy decode keeps only the winning token on the host. Its logits remain
  * on the GPU: row 0 after a single token or rejection, row 1 after acceptance. */
 static bool m5_ensure_logits(ds4_session *s) {
